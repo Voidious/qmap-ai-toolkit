@@ -720,9 +720,15 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                              (0, -1, 0), upper[1] / sv, su=su, sv=sv, mist=mist)
             if is_x:
                 su, sv = (upper[1] - lower[1]) / pw, (upper[2] - lower[2]) / ph
+                if normal[0] < 0:
+                    return vface(normal, position, ftex, (0, -1, 0), upper[1] / su,
+                                 (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
                 return vface(normal, position, ftex, (0, 1, 0), -lower[1] / su,
                              (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
             su, sv = (upper[0] - lower[0]) / pw, (upper[2] - lower[2]) / ph
+            if normal[1] > 0:
+                return vface(normal, position, ftex, (-1, 0, 0), upper[0] / su,
+                             (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
             return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
                          (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
         if not local:
@@ -733,9 +739,19 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0)
             elif is_x:
+                if normal[0] < 0:
+                    return vface(normal, position, ftex,
+                                 (0, -1, 0), cw / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0,
+                                 (0, 0, -1), ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0,
+                                 su=1, sv=1, mist=mist)
                 offsets = (cw / 2.0 - (lower[1] + upper[1]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
             else:
+                if normal[1] > 0:
+                    return vface(normal, position, ftex,
+                                 (-1, 0, 0), cw / 2.0 + (lower[0] + upper[0]) / 2.0 + 0.0,
+                                 (0, 0, -1), ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0,
+                                 su=1, sv=1, mist=mist)
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
         elif world_u:
@@ -775,8 +791,26 @@ def detail_pieces():
     # brushes); the real ceiling wedge sits above the stepped Z over part of each cell, so wall
     # faces beside it must see room air up to top_z (with nocap=True) rather than falling back to
     # brush_text()'s ceiling texture on exposed triangular wall slivers under the slope.
-    wall_air = [[_air([(a, b, m) for a, b, m in cols[i][j] if m != 'ceil_slope']) for j in range(NY)]
-                for i in range(NX)]
+    # 'stair_step' is the midpoint-sampled 16u stand-in for off-grid stairs (run % C != 0): a cell
+    # straddling two steps can sit 16u above the lower real tread on part of the cell (run >= C so
+    # consecutive steps differ by at most 16u), so lower each 'stair_step' top by 16u in wall_air
+    # (dropping empty segments) so exposed wall slivers get room bands instead of ceiling fallbacks.
+    # 'lamp' is an 8u ceiling fixture box: ignore it in wall_air so an intentional wall-adjacent
+    # lamp() still lets the neighbouring wall anchor its 16u cornice to the true room ceiling
+    # above the fixture instead of dropping the cornice 8u out of phase.
+    def _wall_col(col):
+        out = []
+        for a, b, m in col:
+            if m in ('ceil_slope', 'lamp'):
+                continue
+            if m == 'stair_step':
+                if b - 16 > a:
+                    out.append((a, b - 16, m))
+                continue
+            out.append((a, b, m))
+        return out
+
+    wall_air = [[_air(_wall_col(cols[i][j])) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
 
     def solid_at(i, j, z):
@@ -788,10 +822,12 @@ def detail_pieces():
         g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+        if fm != 'stair_step' and any(m2 == 'stair_step' and b2 - 16 == f for (a2, b2), m2 in mats.items()):
+            fm = 'stair_step'
         has_slope = cm == 'ceil_slope' or any(
             m2 == 'ceil_slope' and a2 < c and b2 > f for (a2, b2), m2 in mats.items()
         )
-        nocap = (not g['cornice']) or cm == 'bridge' or has_slope or (p, q, c) in NOCAP
+        nocap = (not g['cornice']) or cm in ('bridge', 'lamp') or has_slope or (p, q, c) in NOCAP
         tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
@@ -804,7 +840,7 @@ def detail_pieces():
         bh = g['base_h']
         if fm == 'bridge' or bh <= 0:
             foot = None
-        elif fm == 'stair' and th not in STEP_KICK:
+        elif fm in ('stair', 'stair_step') and th not in STEP_KICK:
             rf = room_floor(p, q, f)
             foot = rf + bh if rf + bh > f else None     # level with the room floor; steps climb in front
         else:
@@ -854,8 +890,8 @@ def detail_pieces():
     for i in range(NX):
         for j in range(NY):
             for a, b, m in cols[i][j]:
-                if m in ('ramp', 'diag', 'ceil_slope'):
-                    continue                              # stand-ins: ramp / prism / sloped-ceil brush is written instead
+                if m in ('ramp', 'diag', 'ceil_slope', 'stair_step'):
+                    continue                              # stand-ins: ramp / prism / sloped-ceil / off-grid stair brush is written instead
                 own = {(f, c): room_theme(i, j, f, zmap) for f, c in air[i][j]}
                 ztop = next((t for (f, c), t in own.items() if f == b), None)
                 zbot = next((t for (f, c), t in own.items() if c == a), None)
@@ -987,6 +1023,73 @@ def detail_pieces():
             if ov > 0 and (best is None or ov > best[0]):
                 best = (ov, f, c)
         return info(p, q, best[1], best[2]) if best else None
+
+    # ---- off-grid stairs (e.g. run=24 on C=16): exact step brushes emitted outside the 16u grid ----
+    offgrid_stairs = OFFGRID_STAIRS if 'OFFGRID_STAIRS' in globals() else ()
+    for sr_all, axis, z_from, z_to, s_rev, run, base, s_flank in offgrid_stairs:
+        x0, y0, x1, y1 = sr_all
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        pi = min(max(int((mx - XMIN) // C), 0), NX - 1)
+        pj = min(max(int((my - YMIN) // C), 0), NY - 1)
+        nt = air_info(mx, my, z_from, z_to + 64) or {'th': zmap[pi][pj] or 'room'}
+        th = nt['th']
+        wall_top, wall_bot, wall_side = textures('wall', th, 'wall')
+        wall_yo = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
+        n_steps = (z_to - z_from) // 16
+
+        def _offgrid_step_box(bx0, by0, bz0, bx1, by1, bz1, top_t, bot_t, side_t, side_yo):
+            fx, fy = (0, 0)
+            if top_t in FLOOR_OFFSET:
+                fx, fy = FLOOR_OFFSET[top_t]
+            elif _is_q2_mode() and top_t.rsplit('/', 1)[-1] in FLOOR_OFFSET:
+                fx, fy = FLOOR_OFFSET[top_t.rsplit('/', 1)[-1]]
+            fs = [
+                sface((-1, 0, 0), (bx0, by0, bz0), side_t, 0, side_yo),
+                sface((0, -1, 0), (bx0, by0, bz0), side_t, 0, side_yo),
+                sface((0, 0, -1), (bx0, by0, bz0), bot_t, fx, fy),
+                sface((0, 0, 1), (bx1, by1, bz1), top_t, fx, fy),
+                sface((0, 1, 0), (bx1, by1, bz1), side_t, 0, side_yo),
+                sface((1, 0, 0), (bx1, by1, bz1), side_t, 0, side_yo),
+            ]
+            return '{\n' + '\n'.join(fs) + '\n}'
+
+        def _emit_offgrid_step(step_r, h_top, mat_top):
+            bx0, by0, bx1, by1 = step_r
+            zb_eff = BOT if base is None else base
+            if zb_eff >= z_from:
+                step_bot = min(zb_eff, h_top - 16)
+            else:
+                low_standin = [
+                    a for ci, cj in _rect_midpoint_cells(step_r)
+                    for a, _b, m in cols[ci][cj]
+                    if m == 'stair_step' and a < z_from
+                ]
+                step_bot = min(low_standin) if low_standin else min(z_from, h_top - 16)
+            if h_top - 16 > step_bot:
+                EXTRA['world'].append(_offgrid_step_box(
+                    bx0, by0, step_bot, bx1, by1, h_top - 16,
+                    wall_top, wall_bot, wall_side, wall_yo,
+                ))
+            st_top, st_bot, st_side = textures(mat_top, th, None)
+            EXTRA['skin'].append(_offgrid_step_box(
+                bx0, by0, h_top - 16, bx1, by1, h_top,
+                st_top, st_bot, st_side, h_top % 128,
+            ))
+
+        s_flanks = s_flank if isinstance(s_flank, tuple) else ((s_flank,) if s_flank else ())
+        for k in range(n_steps):
+            h = z_from + 16 * ((n_steps - k) if s_rev else (k + 1))
+            step_r = ((x0 + run * k, y0, x0 + run * (k + 1), y1) if axis == 'x'
+                      else (x0, y0 + run * k, x1, y0 + run * (k + 1)))
+            _emit_offgrid_step(step_r, h, 'stair')
+            for sf in s_flanks:
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    fr = {'-x': (step_r[0] - s, step_r[1], step_r[0] - s + 16, step_r[3]),
+                          '+x': (step_r[2] + s - 16, step_r[1], step_r[2] + s, step_r[3]),
+                          '-y': (step_r[0], step_r[1] - s, step_r[2], step_r[1] - s + 16),
+                          '+y': (step_r[0], step_r[3] + s - 16, step_r[2], step_r[3] + s)}[sf]
+                    _emit_offgrid_step(fr, h - s, 'flank')
 
     ramp_tex = RAMP_TEX if 'RAMP_TEX' in globals() else {}
     for rr, axis, sg, z0, z1, bands in RAMPS:
@@ -1575,7 +1678,8 @@ def brushes():
         own = _own_corner(kind)
         box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
         for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
-            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+            for d in decals:   # (an off-grid edge: _split_offgrid_decals)
+                x0, y0, x1, y1, z, t = d[:6]
                 if at != z or kind == 'sky':
                     continue
                 if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
@@ -1644,7 +1748,8 @@ def _split_offgrid_decals(bs):
     each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
     (brushes() tests the whole block against the rect)."""
     for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
-        for x0, y0, x1, y1, z, t in decals:
+        for d in decals:
+            x0, y0, x1, y1, z, t = d[:6]
             if all(v % C == 0 for v in (x0, y0, x1, y1)):
                 continue
             nb = []
@@ -1806,7 +1911,7 @@ def wall_ribs():
                 if not g['ribs']:
                     continue
                 fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
-                if fm in ('ramp', 'stair', 'bridge', 'perch'):
+                if fm in ('ramp', 'stair', 'stair_step', 'bridge', 'perch'):
                     continue
                 if any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
                        for r, _, _, rz0, _, _ in RAMPS):
@@ -1817,8 +1922,12 @@ def wall_ribs():
                 bh = g['base_h']
                 has_foot = bh > 0 and (th in STEP_KICK or room_floor(i, j, f) >= f)
                 z0 = f + bh if has_foot else f
-                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (i, j, c) in NOCAP
-                z1 = c - 16 if not nocap else c
+                c_eff = c
+                if cm == 'lamp':
+                    c_eff = next((b2 for (a2, b2), m2 in mats.items() if a2 == c and m2 == 'lamp'), c)
+                    cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c_eff), None)
+                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope', 'lamp') or (i, j, c_eff) in NOCAP
+                z1 = c_eff - 16 if not nocap else c_eff
                 if z1 - z0 < 48:
                     continue
                 for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -2145,9 +2254,9 @@ def write_map(path):
                           fy_[1], fx_[1], '}'])
     if decals:
         if q2:
-            q2_mist_brushes.extend(panel(*d) for d in decals)
+            q2_mist_brushes.extend(panel(*d[:8]) for d in decals)
         else:
-            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d[:8]) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
         if fixture.get('shape') == 'pit':
@@ -2180,7 +2289,7 @@ def write_map(path):
             if not q2:
                 pad = profile_brush(
                     [(x0, pad_z), (x1, pad_z), (x1, pad_z + 4), (x0, pad_z + 4)],
-                    'x', y0, y1, fixture.get('warp', '*bk_tele'), local=False, mist=True,
+                    'x', y0, y1, fixture.get('warp', globals().get('TELE_WARP_TEX', '*bk_tele')), local=False, mist=True,
                 )
                 parts.append(ent({'classname': 'func_illusionary'}, pad))
             if fixture.get('frame') and not fixture.get('plinth', 0):
@@ -2712,8 +2821,12 @@ def _dump_surface_textures():
 
     active_mats = {
         m for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
-        if m not in (None, 'diag', 'ramp', 'clip')
+        if m not in (None, 'diag', 'ramp', 'stair_step', 'clip')
     }
+    if globals().get('OFFGRID_STAIRS'):
+        active_mats.add('stair')
+        if any(entry[7] for entry in OFFGRID_STAIRS):
+            active_mats.add('flank')
     sample_th = sorted_themes[0]
     for m in sorted(active_mats):
         try:
@@ -2764,6 +2877,17 @@ def dump_data(path=None):
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
+    def _inlay_record(d, ceiling):
+        x0, y0, x1, y1, z, t = d[:6]
+        rec = {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': ceiling}
+        if len(d) > 6 and d[6]:
+            rec['seamless'] = True
+        return rec
+    inlays = [
+        _inlay_record(d, False) for d in (FLOOR_DECALS if 'FLOOR_DECALS' in globals() else ())
+    ] + [
+        _inlay_record(d, True) for d in (CEIL_DECALS if 'CEIL_DECALS' in globals() else ())
+    ]
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
                'sym': SYM if 'SYM' in globals() else 'none',
@@ -2786,7 +2910,7 @@ def dump_data(path=None):
                'tele_dests': dict(TELE_DESTS) if 'TELE_DESTS' in globals() else {},
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
-               'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'decals': decals, 'inlays': inlays, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'path_corners': PATH_CORNERS if 'PATH_CORNERS' in globals() else [],
                'prism_groups': pgroups,
@@ -2802,6 +2926,9 @@ def dump_data(path=None):
                'wiring_warnings': wiring_warnings(),
                'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+    lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
+    if lmeta:
+        payload['liquid_meta'] = lmeta
     if q2:
         if pstart is not None:
             sx, sy, sz, sang = pstart[:4]

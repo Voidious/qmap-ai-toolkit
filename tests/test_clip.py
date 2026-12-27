@@ -275,6 +275,291 @@ spawn(416, 0, 128, 180, 's2')
                     self.assertEqual(chk['blocked_stairs'], [])
                     self.assertEqual(chk['stair_feet'], [])
 
+    def test_stairs_offgrid_run_24_clip_and_unclipped_all_sym_and_q2(self):
+        """Regression test for CDEFG-184: stairs(..., run=24, clip=True/False) works on C=16."""
+        # 1. Exact tdm_switchback_b1 repro: 10 steps x run=24 = 240u, rev=True, clip=True
+        repro_layout = """
+XMIN, XMAX, YMIN, YMAX = -1024, 1024, -768, 768
+carve((384, -640, 896, -256), -32, 256, 'hall', sym=False)
+fill((384, -640, 528, -256), BOT, 128, None, sym=False)
+stairs(528, -512, 768, -384, 'x', -32, 128, run=24, rev=True, clip=True, sym=False)
+spawn(832, -448, -32, 180, 's_bot', sym=False)
+spawn(448, -448, 128, 0, 's_top', sym=False)
+"""
+        ns_repro = _load_template('none', layout_src=repro_layout, items_src='', bounds=None)
+        self.assertEqual(len(ns_repro['OFFGRID_STAIRS']), 1)
+        self.assertEqual(len(ns_repro['CLIPS']), 2)
+        self.assertEqual(ns_repro['CLIPS'][0], {
+            'kind': 'ramp', 'rect': [744, -512, 760, -384], 'axis': 'x', 'sign': -1,
+            'z0': -16, 'z1': 0, 'z_base': -16,
+        })
+        self.assertEqual(ns_repro['CLIPS'][1], {
+            'kind': 'ramp', 'rect': [552, -512, 744, -384], 'axis': 'x', 'sign': -1,
+            'z0': 0, 'z1': 128, 'z_base': -16,
+        })
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_repro, td, 'stairs_run24_repro')
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['blocked_stairs'], [])
+            self.assertEqual(chk['stair_feet'], [])
+            self.assertEqual(chk['floating_clips'], [])
+            self.assertEqual(chk['stair_warnings'], [])
+            self.assertEqual(texcheck.audit(mp, wad_paths=[])['findings'], [])
+            # Verify 10 distinct 24u-wide tread brushes in func_group (FLOOR_MINLIGHT skin)
+            _, brushes, _ = texcheck.map_data(mp)
+            tread_brushes = [
+                b for b in brushes
+                if b['classname'] == 'func_group'
+                and abs((b['upper'][0] - b['lower'][0]) - 24.0) < 1e-3
+                and abs((b['upper'][2] - b['lower'][2]) - 16.0) < 1e-3
+            ]
+            self.assertEqual(len(tread_brushes), 10)
+
+        # 2. Both axes, rev=False/True, clip=True/False, odd step count (n=3, len=72), all SYM modes, Q1 & Q2
+        sym_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((256, -128, 448, 128), BOT, 64, None)
+stairs(160, -128, 256, 128, 'x', 0, 64, run=24, clip=True)
+fill((64, 336, 256, 448), BOT, 48, None)
+stairs(64, 264, 256, 336, 'y', 0, 48, run=24, clip=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+spawn(352, 0, 64, 180, 's2')
+spawn(160, 384, 48, 270, 's3')
+"""
+        for game_mode in ('q1', 'q2'):
+            for sym_mode in ('none', 'rotate', 'mirror'):
+                with self.subTest(game=game_mode, sym=sym_mode), tempfile.TemporaryDirectory() as td:
+                    prefix = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                    ns = _load_template(sym_mode, layout_src=prefix + sym_layout, items_src='')
+                    mp, _, data = _build_and_dump(ns, td, f'stairs_run24_{game_mode}_{sym_mode}')
+                    _, warnings, _ = _parse_map_clean(mp)
+                    self.assertEqual(warnings, [])
+                    chk = check.check_map(data, quiet=True)
+                    self.assertEqual(chk['problems'], [])
+                    self.assertEqual(chk['blocked_stairs'], [])
+                    self.assertEqual(chk['stair_feet'], [])
+                    self.assertEqual(chk['floating_clips'], [])
+                    if game_mode == 'q1':
+                        self.assertEqual(texcheck.audit(mp, wad_paths=[])['findings'], [])
+
+        # 3. Stacked floor base=z_from (clean) vs base=None punching through lower air (warns cleanly)
+        stacked_base = """
+carve((-256, -256, 256, 256), 0, 112, 'lower', sym=False)
+carve((-256, -256, 256, 256), 128, 320, 'upper', sym=False)
+fill((160, -64, 256, 64), 128, 192, None, sym=False)
+stairs(64, -64, 160, 64, 'x', 128, 192, run=24, base={base_arg}, clip=True, sym=False)
+spawn(-128, 0, 128, 0, 's_up', sym=False)
+spawn(208, 0, 192, 180, 's_hi', sym=False)
+spawn(-128, 0, 0, 0, 's_lo', sym=False)
+"""
+        ns_ok_stack = _load_template('none', layout_src=stacked_base.format(base_arg='128'), items_src='')
+        self.assertEqual(ns_ok_stack['STAIR_WARNINGS'], [])
+        chk_ok_stack = check.check_map(ns_ok_stack['dump_data'](), quiet=True)
+        self.assertEqual(chk_ok_stack['blocked_stairs'], [])
+        self.assertEqual(chk_ok_stack['floating_clips'], [])
+
+        ns_punch = _load_template('none', layout_src=stacked_base.format(base_arg='None'), items_src='')
+        self.assertEqual(len(ns_punch['STAIR_WARNINGS']), 1)
+
+        # 4. Later carve() over an off-grid run=24 clipped stair is still caught by blocked_stairs
+        carved_layout = """
+carve((-256, -128, 320, 128), 0, 256, 'hall', sym=False)
+fill((192, -128, 320, 128), BOT, 128, None, sym=False)
+stairs(0, -128, 192, 128, 'x', 0, 128, run=24, clip=True, sym=False)
+carve((48, -64, 144, 64), 0, 256, 'hall', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(256, 0, 128, 180, 's2', sym=False)
+"""
+        chk_carved = check.check_map(_load_template('none', layout_src=carved_layout, items_src='')['dump_data'](), quiet=True)
+        self.assertTrue(any('carved away' in msg for msg in chk_carved['blocked_stairs']), chk_carved['blocked_stairs'])
+
+        # 5. Open flank with run=24 (clip=False) works cleanly, and run < C raises ValueError
+        flank_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((96, -64, 224, 64), BOT, 64, None, sym=False)
+stairs(0, -64, 96, 64, 'x', 0, 64, run=24, flank='+y', clip=False, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(160, 0, 64, 180, 's2', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns_fl = _load_template('none', layout_src=flank_layout, items_src='')
+            mp_fl, _, data_fl = _build_and_dump(ns_fl, td, 'stairs_run24_flank')
+            _, warnings_fl, _ = _parse_map_clean(mp_fl)
+            self.assertEqual(warnings_fl, [])
+            chk_fl = check.check_map(data_fl, quiet=True)
+            self.assertEqual(chk_fl['problems'], [])
+            self.assertEqual(chk_fl['blocked_stairs'], [])
+
+        ns_err = _load_template('none', layout_src="carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)\n", items_src='')
+        with self.assertRaises(ValueError):
+            ns_err['stairs'](0, -64, 48, 64, 'x', 0, 64, run=12, sym=False)
+
+    def test_stairs_offgrid_side_wall_textures_and_kickplate(self):
+        """Walls beside off-grid stairs never get ceiling-texture fallbacks and keep the room kickplate past step 0."""
+        for run in (20, 24, 28, 40):
+            length = 4 * run
+            for axis in ('x', 'y'):
+                for rev in (False, True):
+                    with self.subTest(run=run, axis=axis, rev=rev), tempfile.TemporaryDirectory() as td:
+                        if axis == 'x':
+                            layout = f"""
+carve((-128, -64, {length + 128}, 64), 0, 256, 'hall', sym=False)
+fill(({length}, -64, {length + 128}, 64), BOT, 64, None, sym=False)
+stairs(0, -64, {length}, 64, 'x', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(-64, 0, 0, 0, 's1', sym=False)
+spawn({length + 64}, 0, 64, 180, 's2', sym=False)
+""" if not rev else f"""
+carve((-128, -64, {length + 128}, 64), 0, 256, 'hall', sym=False)
+fill((-128, -64, 0, 64), BOT, 64, None, sym=False)
+stairs(0, -64, {length}, 64, 'x', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn({length + 64}, 0, 0, 180, 's1', sym=False)
+spawn(-64, 0, 64, 0, 's2', sym=False)
+"""
+                        else:
+                            layout = f"""
+carve((-64, -128, 64, {length + 128}), 0, 256, 'hall', sym=False)
+fill((-64, {length}, 64, {length + 128}), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, {length}, 'y', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, {length + 64}, 64, 270, 's2', sym=False)
+""" if not rev else f"""
+carve((-64, -128, 64, {length + 128}), 0, 256, 'hall', sym=False)
+fill((-64, -128, 64, 0), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, {length}, 'y', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(0, {length + 64}, 0, 270, 's1', sym=False)
+spawn(0, -64, 64, 90, 's2', sym=False)
+"""
+                        ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+                        base_tex = ns['textures']('wall', 'hall', 'base')[2]
+                        wall_tex = ns['textures']('wall', 'hall', 'wall')[2]
+                        ceil_tex = ns['textures']('wall', 'hall', 'wall')[1]
+                        mp, _, _ = _build_and_dump(ns, td, f'offgrid_wall_{run}_{axis}_{rev}')
+                        _, brushes, _ = texcheck.map_data(mp)
+
+                        # Collect wall faces on both lateral walls facing into the stair hall (-64 -> +n, +64 -> -n)
+                        side_faces = {-64: [], 64: []}
+                        perp_idx = 1 if axis == 'x' else 0
+                        along_idx = 0 if axis == 'x' else 1
+                        for b in brushes:
+                            if b['classname'] != 'worldspawn':
+                                continue
+                            for f in b['faces']:
+                                n_perp = float(f.normal[perp_idx])
+                                if abs(n_perp) < 0.99:
+                                    continue
+                                verts = f.vertices
+                                p_coord = float(verts[:, perp_idx].mean())
+                                if abs(p_coord - (-64.0)) < 0.1 and n_perp > 0.99:
+                                    side_faces[-64].append((
+                                        float(verts[:, along_idx].min()),
+                                        float(verts[:, along_idx].max()),
+                                        float(verts[:, 2].min()),
+                                        float(verts[:, 2].max()),
+                                        f.texture,
+                                    ))
+                                elif abs(p_coord - 64.0) < 0.1 and n_perp < -0.99:
+                                    side_faces[64].append((
+                                        float(verts[:, along_idx].min()),
+                                        float(verts[:, along_idx].max()),
+                                        float(verts[:, 2].min()),
+                                        float(verts[:, 2].max()),
+                                        f.texture,
+                                    ))
+
+                        # Sample every 4u along each real step tread, 8u above the tread on both side walls
+                        for k in range(4):
+                            h_k = 16 * ((4 - k) if rev else (k + 1))
+                            s0, s1 = run * k, run * (k + 1)
+                            z_probe = h_k + 8.0
+                            exp_tex = base_tex if h_k == 16 else wall_tex
+                            for side in (-64, 64):
+                                s_probe = s0 + 2.0
+                                while s_probe < s1:
+                                    hits = [
+                                        tex for a0, a1, z0, z1, tex in side_faces[side]
+                                        if a0 <= s_probe <= a1 and z0 <= z_probe <= z1
+                                    ]
+                                    self.assertTrue(hits, f'missing wall face at s={s_probe} z={z_probe} side={side}')
+                                    for tex in hits:
+                                        self.assertNotEqual(tex, ceil_tex,
+                                                            f'ceiling texture on wall at s={s_probe} z={z_probe} side={side}')
+                                        self.assertEqual(tex, exp_tex,
+                                                         f'expected {exp_tex} got {tex} at s={s_probe} z={z_probe} side={side}')
+                                    s_probe += 4.0
+
+    def test_stairs_offgrid_mirror_centered_no_duplicate_brushes(self):
+        """Self-symmetric off-grid stairs under SYM='mirror' (centered on x=0) do not emit duplicate brushes."""
+        layout = """
+carve((-256, -128, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, 96, 64, 256), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, 96, 'y', 0, 64, run=24, sym=True)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, 176, 64, 270, 's2', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_template('mirror', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual(len(ns['OFFGRID_STAIRS']), 1)
+            self.assertEqual(len(ns['STAIRS']), 1)
+            mp, _, data = _build_and_dump(ns, td, 'offgrid_mirror_center')
+            _, brushes, _ = texcheck.map_data(mp)
+            step_boxes = [
+                (
+                    b['classname'],
+                    tuple(round(float(v), 2) for v in b['lower']),
+                    tuple(round(float(v), 2) for v in b['upper']),
+                )
+                for b in brushes
+                if abs(float(b['lower'][0]) - (-64.0)) < 0.1
+                and abs(float(b['upper'][0]) - 64.0) < 0.1
+                and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1
+            ]
+            # 4 tread skins (func_group) + 3 base risers (worldspawn) = 7 unique brushes (never 14)
+            self.assertEqual(len(step_boxes), 7, step_boxes)
+            self.assertEqual(len(set(step_boxes)), 7, step_boxes)
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['blocked_stairs'], [])
+
+        # Centered mirror off-grid stairs with flank='-x' still emit both -x and +x flanks without duplicating main steps
+        layout_flank = """
+carve((-256, -128, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, 96, 64, 256), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, 96, 'y', 0, 64, run=24, flank='-x', sym=True)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, 176, 64, 270, 's2', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns_f = _load_template('mirror', layout_src=layout_flank, items_src='', bounds='auto')
+            self.assertEqual(len(ns_f['OFFGRID_STAIRS']), 1)
+            self.assertEqual(ns_f['OFFGRID_STAIRS'][0][7], ('-x', '+x'))
+            mp_f, _, data_f = _build_and_dump(ns_f, td, 'offgrid_mirror_center_flank')
+            _, brushes_f, _ = texcheck.map_data(mp_f)
+            main_boxes = [
+                (
+                    b['classname'],
+                    tuple(round(float(v), 2) for v in b['lower']),
+                    tuple(round(float(v), 2) for v in b['upper']),
+                )
+                for b in brushes_f
+                if abs(float(b['lower'][0]) - (-64.0)) < 0.1
+                and abs(float(b['upper'][0]) - 64.0) < 0.1
+                and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1
+            ]
+            self.assertEqual(len(main_boxes), 7, main_boxes)
+            self.assertEqual(len(set(main_boxes)), 7, main_boxes)
+            flank_neg_x = [b for b in brushes_f if b['classname'] == 'func_group' and float(b['upper'][0]) <= -63.9
+                           and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1]
+            flank_pos_x = [b for b in brushes_f if b['classname'] == 'func_group' and float(b['lower'][0]) >= 63.9
+                           and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1]
+            self.assertEqual(len(flank_neg_x), 6)  # 0 + 1 + 2 + 3 flank steps
+            self.assertEqual(len(flank_pos_x), 6)
+            chk_f = check.check_map(data_f, quiet=True)
+            self.assertEqual(chk_f['problems'], [])
+            self.assertEqual(chk_f['blocked_stairs'], [])
+
 
 class TestClipCheckPy(unittest.TestCase):
     def test_clipped_stairs_walkable_and_low_ceiling_clip_ramp_caught(self):

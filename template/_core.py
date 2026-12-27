@@ -47,6 +47,7 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 # tell apart in a layout build. A visual pass replaces this mapping and the texture generator.
 # =========================================================================
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
+_AUTO_ZONES = {}                  # theme -> zone assigned by zone() (eligible to relocate if 'blue'/'red' claims z0/z7)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
 TEXSET = 'bktex'                  # Q2 only: per-map texture dir relative to textures/ (e.g. 'bktex', map shortname, or None -> NAME)
@@ -74,17 +75,65 @@ def map_tex(name):
     return clean if '/' in clean else f'{_q2_texset()}/{clean}'
 
 
+def _pick_least_used_zone(exclude):
+    pool = [z for z in BK_ZONES if z not in exclude] or list(BK_ZONES)
+    counts = {z: 0 for z in pool}
+    for v in ZONE_OF.values():
+        if v in counts:
+            counts[v] += 1
+    return min(pool, key=lambda z: counts[z])
+
+
 def zone(th):
     """Blockout colour zone of a theme. Themes named in ZONE_OF keep their zone; 'blue' and 'red'
-    get the blue and red zones; the rest take the remaining zones in the order they are carved."""
+    always claim the blue ('z0') and red ('z7') zones (relocating any earlier auto-assigned neutral
+    themes off that slot); the rest take the remaining zones ('z1'..'z6') in carve order, then
+    unlock any unused 'z0'/'z7' slots (giving 8 distinct zones on non-CTF maps) before assigning
+    the least-used non-team zone round-robin."""
     if th not in ZONE_OF:
         fixed = {'blue': 'z0', 'red': 'z7'}
-        if th in fixed and fixed[th] not in ZONE_OF.values():
-            ZONE_OF[th] = fixed[th]
+        if th in fixed:
+            pick = fixed[th]
+            ZONE_OF[th] = pick
+            _AUTO_ZONES[th] = pick
+            displaced = [t for t, z in list(ZONE_OF.items())
+                         if t != th and z == pick and _AUTO_ZONES.get(t) == z and t not in fixed]
+            if displaced:
+                team_zones = {ZONE_OF[t] for t in fixed if t in ZONE_OF}
+                for other in displaced:
+                    new_z = _pick_least_used_zone(team_zones)
+                    reused = new_z in ZONE_OF.values()
+                    ZONE_OF[other] = new_z
+                    _AUTO_ZONES[other] = new_z
+                    if reused:
+                        print(
+                            f'note: zone({other!r}) moved to blockout zone {new_z!r} after '
+                            f'{th!r} claimed {pick!r} (set ZONE_OF explicitly to control sharing)',
+                            file=sys.stderr,
+                        )
+            if any(t != th and z == pick for t, z in ZONE_OF.items()):
+                print(
+                    f'note: zone({th!r}) sharing blockout zone {pick!r} with an earlier theme '
+                    f'(set ZONE_OF explicitly to avoid sharing)',
+                    file=sys.stderr,
+                )
         else:
-            used = set(ZONE_OF.values()) | {'z0', 'z7'}
-            free = [z for z in BK_ZONES if z not in used] or list(BK_ZONES)
-            ZONE_OF[th] = free[0]
+            assigned = set(ZONE_OF.values())
+            free = [z for z in BK_ZONES if z not in (assigned | {'z0', 'z7'})]
+            if not free:
+                free = [z for z in BK_ZONES if z not in assigned]
+            if free:
+                ZONE_OF[th] = free[0]
+            else:
+                team_zones = {ZONE_OF[t] for t in fixed if t in ZONE_OF}
+                pick = _pick_least_used_zone(team_zones)
+                ZONE_OF[th] = pick
+                print(
+                    f'note: zone({th!r}) reusing blockout zone {pick!r} '
+                    f'(all {len(BK_ZONES)} BK_ZONES assigned; set ZONE_OF explicitly to control sharing)',
+                    file=sys.stderr,
+                )
+            _AUTO_ZONES[th] = ZONE_OF[th]
     return ZONE_OF[th]
 
 
@@ -121,8 +170,16 @@ def textures(kind, th, role):
     return tuple(map_tex(t) for t in trio)
 
 
-EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts
+EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts, teleporter frames
+LIQUID_TEX = '*water_bk'          # default liquid() texture ('*water..', '*slime..', '*lava..' in Q1; map_tex strips '*' in Q2)
+TELE_WARP_TEX = '*bk_tele'        # default tele_gate/tele_recess/tele_pit/tele_pad/tele_pair warp curtain/pad
+TELE_MAT_TEX = 'bk_telemat'       # default tele_* threshold & exit mat inlay
+PLAT_TEX = 'bk_tread'             # default plat() and train() deck texture
+BUTTON_TEX = 'bk_wlamp'           # default button() and door(button=...) activation face texture
+DOOR_TEX = 'bk_door'              # default door(), episode_gate(), and boss_gate() face texture (distinct from wall bk_base)
+SECRET_DOOR_TEX = 'bk_base'       # default secret_door() face texture (world-aligned wall disguise; separate from DOOR_TEX)
 MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
+_DEFAULT = object()               # sentinel distinguishing omitted tele_* texture args from explicit None (omit)
 
 
 def fixture_tex(th):
@@ -338,16 +395,68 @@ def fill(r, z0, z1, mat, sym=True):
 
 
 STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
+OFFGRID_STAIRS = []  # (rect, axis, z_from, z_to, rev, run, base, flank): off-grid stair flights
+
+
+def _rect_overlap_cells(r):
+    """Yield (i, j) grid cells whose 16u square overlaps rect r=(x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = r
+    ci0 = max(0, int(math.floor((x0 - XMIN) / C)))
+    ci1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+    cj0 = max(0, int(math.floor((y0 - YMIN) / C)))
+    cj1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+    for ci in range(ci0, ci1):
+        cx0 = XMIN + ci * C
+        if cx0 >= x1 or cx0 + C <= x0:
+            continue
+        for cj in range(cj0, cj1):
+            cy0 = YMIN + cj * C
+            if cy0 >= y1 or cy0 + C <= y0:
+                continue
+            yield ci, cj
+
+
+def _rect_midpoint_cells(r):
+    """Yield (i, j) grid cells whose midpoint (cx_m, cy_m) falls in [x0, x1) x [y0, y1)."""
+    x0, y0, x1, y1 = r
+    ci0 = max(0, int(math.floor((x0 - XMIN) / C)))
+    ci1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+    cj0 = max(0, int(math.floor((y0 - YMIN) / C)))
+    cj1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+    for ci in range(ci0, ci1):
+        cx_m = XMIN + ci * C + 0.5 * C
+        if not (x0 <= cx_m < x1):
+            continue
+        for cj in range(cj0, cj1):
+            cy_m = YMIN + cj * C + 0.5 * C
+            if not (y0 <= cy_m < y1):
+                continue
+            yield ci, cj
 
 
 def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None, clip=False):
     """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
     Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
     (or base=BOT explicitly if punching through a lower room is intentional).
+    Supports integer runs >= C (default 16); off-grid runs such as run=24 emit exact step brushes
+    outside the 16u column grid with matching grid stand-ins for check.py.
     Pass clip=True to add an invisible player-clip ramp flush across the step noses (z_from+16
     to z_to, strictly inside the stair footprint with a 16u 45-degree step-0->step-1 lead-in
     bevel so foot landings stay untouched and players never snag the >18u step-height limit;
     requires run >= 24 and flank=None)."""
+    if axis not in ('x', 'y'):
+        raise ValueError(f"stairs({(x0, y0, x1, y1)}): axis must be 'x' or 'y', got {axis!r}")
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (x0, y0, x1, y1, z_from, z_to)):
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): bounds and z_from/z_to must be integers')
+    if not (XMIN < x0 < x1 < XMAX and YMIN < y0 < y1 < YMAX):
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): bounds outside map limits')
+    if z_to <= z_from or (z_to - z_from) % 16 != 0:
+        raise ValueError(
+            f'stairs({(x0, y0, x1, y1)}): z_to - z_from must be a positive multiple of 16 '
+            f'(got {z_from}->{z_to})'
+        )
+    if isinstance(run, bool) or not isinstance(run, int) or run < C:
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): run must be an integer >= {C} (got run={run!r})')
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
@@ -378,7 +487,7 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
         lower_spans = []
         seen_cells = set()
         for cr in check_rects:
-            for ci, cj in cells(cr):
+            for ci, cj in _rect_overlap_cells(cr):
                 if (ci, cj) in seen_cells:
                     continue
                 seen_cells.add((ci, cj))
@@ -397,28 +506,64 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
     for rr in _both(ft, sym):
         stair_feet.append((rr, z_from))
-    STAIRS.append(((x0, y0, x1, y1), axis, z_from, z_to, bool(rev), run))
+    rect = (x0, y0, x1, y1)
+    STAIRS.append((rect, axis, z_from, z_to, bool(rev), run))
     if symmetric(sym):
+        r_sym = rot(rect)
         flip = SYM == 'rotate' or axis == 'x'
-        STAIRS.append((rot((x0, y0, x1, y1)), axis, z_from, z_to, (not rev) if flip else bool(rev), run))
-    for k in range(n):
-        h = z_from + 16 * ((n - k) if rev else (k + 1))
-        if axis == 'x':
-            r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
-        else:
-            r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
-        # b9: only the top 16 of each step is 'stair' (tread + riser texture); the mass
-        # underneath is plain structure, so buried or exposed sides get proper wall texturing
-        fill(r, BOT if base is None else base, h - 16, None, sym)
-        fill(r, h - 16, h, 'stair', sym)
-        # side treads on an open flank: every step is walkable from the side (agora fix, built in)
-        if flank:
-            for cc in range(1, (h - z_from) // 16):
-                s = 16 * cc
-                rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
-                      '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
-                fill(rr, BOT if base is None else base, h - s - 16, None, sym)
-                fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+        sym_rev = (not rev) if flip else bool(rev)
+        if (r_sym, sym_rev) != (rect, bool(rev)):
+            STAIRS.append((r_sym, axis, z_from, z_to, sym_rev, run))
+    offgrid = (run % C != 0) or any(v % C != 0 for v in rect)
+    if not offgrid:
+        for k in range(n):
+            h = z_from + 16 * ((n - k) if rev else (k + 1))
+            if axis == 'x':
+                r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
+            else:
+                r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
+            # b9: only the top 16 of each step is 'stair' (tread + riser texture); the mass
+            # underneath is plain structure, so buried or exposed sides get proper wall texturing
+            fill(r, BOT if base is None else base, h - 16, None, sym)
+            fill(r, h - 16, h, 'stair', sym)
+            # side treads on an open flank: every step is walkable from the side (agora fix, built in)
+            if flank:
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                          '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
+                    fill(rr, BOT if base is None else base, h - s - 16, None, sym)
+                    fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+    else:
+        zb = BOT if base is None else base
+        copies = [(rect, bool(rev), flank)]
+        if symmetric(sym):
+            r_sym = rot(rect)
+            flip = SYM == 'rotate' or axis == 'x'
+            sym_rev = (not rev) if flip else bool(rev)
+            sym_flank = SIDE_ROT[flank] if flank else None
+            if (r_sym, sym_rev) == (rect, bool(rev)):
+                if sym_flank != flank:
+                    copies[0] = (rect, bool(rev), (flank, sym_flank))
+            else:
+                copies.append((r_sym, sym_rev, sym_flank))
+        for sr_all, s_rev, s_flank in copies:
+            sx0, sy0, sx1, sy1 = sr_all
+            OFFGRID_STAIRS.append((sr_all, axis, z_from, z_to, s_rev, run, base, s_flank))
+            s_flanks = s_flank if isinstance(s_flank, tuple) else ((s_flank,) if s_flank else ())
+            for k in range(n):
+                h = z_from + 16 * ((n - k) if s_rev else (k + 1))
+                r = ((sx0 + run * k, sy0, sx0 + run * (k + 1), sy1) if axis == 'x'
+                     else (sx0, sy0 + run * k, sx1, sy0 + run * (k + 1)))
+                for ci, cj in _rect_midpoint_cells(r):
+                    _fill_air(ci, cj, zb, h, 'stair_step')
+                for sf in s_flanks:
+                    for cc in range(1, (h - z_from) // 16):
+                        s = 16 * cc
+                        rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                              '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[sf]
+                        for ci, cj in _rect_midpoint_cells(rr):
+                            _fill_air(ci, cj, zb, h - s, 'stair_step')
     if clip and n >= 2:
         if axis == 'x':
             bevel_r = (x1 - run, y0, x1 - run + 16, y1) if rev else (x0 + run - 16, y0, x0 + run, y1)
@@ -715,10 +860,10 @@ def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
 
 def _lamp_spot(r, x, y, ceil, reach=160):
     """Nearest spot to (x, y) inside r where a ceiling lamp's box and its light are both in air
-    (call room_lamps after the room's pillars, baffles, sloped ceilings, and trusses).
-    None if nothing within reach."""
+    with at least a 16u wall-clearance border (call room_lamps after the room's pillars, baffles,
+    sloped ceilings, and trusses). None if nothing within reach."""
     def clear(px, py):
-        if not (r[0] + 16 <= px <= r[2] - 16 and r[1] + 16 <= py <= r[3] - 16):
+        if not (r[0] + 32 <= px <= r[2] - 32 and r[1] + 32 <= py <= r[3] - 32):
             return False
         z_eff = ceil_height_at(px, py, ceil, half=16)
         z_mount = int(math.floor(z_eff)) if z_eff < ceil - 1e-3 else ceil
@@ -744,6 +889,23 @@ def _lamp_spot(r, x, y, ceil, reach=160):
                     fl_below = [b for a, b, m in cols[i][j] if b <= z_mount - 48]
                     if not fl_below or z_mount - max(fl_below) < 96:
                         return False
+        # Require a 1-cell (16u) non-solid cardinal border around the 32x32 lamp box at
+        # [z_mount - 8, z_mount] so nudged lamps never sit flush against room walls, pillars, or
+        # baffles (preventing cornice interference and jammed ceiling fixtures).
+        for qx, qy in (
+            (px - 32, py - 16), (px - 32, py),
+            (px + 16, py - 16), (px + 16, py),
+            (px - 16, py - 32), (px, py - 32),
+            (px - 16, py + 16), (px, py + 16),
+        ):
+            bi, bj = (qx - XMIN) // C, (qy - YMIN) // C
+            if not (0 <= bi < NX and 0 <= bj < NY):
+                return False
+            for a, b, m in cols[bi][bj]:
+                if m == 'ceil_slope':
+                    continue
+                if a < z_mount and b > z_mount - 8:
+                    return False
         return True
     for d in range(0, reach + 1, 16):
         ring = sorted({(x + dx, y + dy) for dx in range(-d, d + 1, 16) for dy in (-d, d)} |
@@ -1124,6 +1286,7 @@ def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=
 
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
+LIQUID_META = {}   # liquids index -> optional dict(open_sides=[...], waterfall=True)
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
 TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=..., dest=..., drop_in=...)
 TELE_DESTS = {}    # targetname -> dict(dx=..., dy=..., dz=..., ang=..., drop_in=bool) for shared destinations
@@ -1385,12 +1548,35 @@ def ambient(kind, x, y, z, sym=True, *,
         AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
-def liquid(r, z0, z1, tex='*water_bk', sym=True):
-    """Water / slime / lava volume.
+def liquid(r, z0, z1, tex=None, sym=True, open_sides=None, waterfall=False):
+    """Water / slime / lava volume (`tex` defaults to `LIQUID_TEX`).
     In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
-    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
-    for rr in _both(r, sym):
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'.
+    Span wall-to-wall across a sealed basin (letting qbsp clip against solid islands/stairs) rather than
+    splitting into partial sub-boxes. Pass open_sides=('-x', ...) or waterfall=True to opt out of
+    check.py / texcheck.py uncontained-liquid vertical-face checks for intentional waterfalls."""
+    if tex is None:
+        tex = LIQUID_TEX
+    if not isinstance(waterfall, bool):
+        raise ValueError(f'waterfall must be bool, got {waterfall!r}')
+    norm_sides = None
+    if open_sides is not None:
+        raw_sides = (open_sides,) if isinstance(open_sides, str) else tuple(open_sides)
+        for s in raw_sides:
+            if s not in SIDE_ROT:
+                raise ValueError(f'invalid open_sides entry {s!r}; expected one of {tuple(SIDE_ROT)}')
+        norm_sides = tuple(sorted(set(raw_sides)))
+    for copy_idx, rr in enumerate(_both(r, sym)):
+        li = len(liquids)
         liquids.append((rr, z0, z1, tex))
+        meta = {}
+        if waterfall:
+            meta['waterfall'] = True
+        if norm_sides:
+            sides_use = tuple(sorted({SIDE_ROT[s] for s in norm_sides})) if copy_idx == 1 else norm_sides
+            meta['open_sides'] = list(sides_use)
+        if meta:
+            LIQUID_META[li] = meta
 
 
 def _resolve_tele_dest(dx, dy, dz, ang, dest=None, drop_in=False, *, is_copy=False, grid_16=False):
@@ -1503,7 +1689,7 @@ def teleporter(r, z, dx=None, dy=None, dz=None, ang=None, sym=True, height=None,
     not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
     silent=True sets spawnflag 2; drop_in=True (Q1 only) marks an elevated mid-air arrival."""
     if height is not None:
-        assert math.isfinite(height) and height >= 16, height
+        assert math.isfinite(height) and height >= 8, height
     tflags = _int_spawnflags(spawnflags)
     if player_only:
         tflags |= TELE_PLAYER_ONLY
@@ -1752,40 +1938,71 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
 
 def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
+              warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True, dest=None, drop_in=False):
     """64u slipgate against a wall: non-solid arch, mats, beacon, plus an aligned swirl curtain
     and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad backed by a 2u
     non-solid back-wall `warp` panel starting at `z + 8` (clear of the 8u pad; pass `warp=None`
-    in Q2 to omit) in Q2.
+    in Q2 to omit) in Q2. `warp`/`frame`/`mat` default to `TELE_WARP_TEX`/`EDGE_TEX`/`TELE_MAT_TEX`.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
     Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
 
 def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
-                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
+                warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True, dest=None, drop_in=False):
     """As tele_gate(), carving a sealed 64-deep recess into the named wall (plus an interior
     recess light centered over the pad in Q2). No automatic exit carving."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
 
 def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
-             warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True,
-             dest=None, drop_in=False, exit_mat=True):
-    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
+             warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True,
+             dest=None, drop_in=False, exit_mat=True, inset=0):
+    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad (or centered 64x64
+    floor mat under Q2's fixed 64x64 `misc_teleporter` `dmspot` pad), matched trigger,
     optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
     trenches), beacon light, and optional 64x64 exit mat.
 
-    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (in Q2, 64x64 matches the
-      fixed 64x64 `misc_teleporter` pad footprint).
+    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (`64x64` stays valid for
+      `depth=0` flush pads and Q2's fixed 64x64 `misc_teleporter` pad; for Q1 walk-and-fall
+      recessed drop-in wells (`depth > 0`), `>= 96x96` — or `>= 80x80` — is recommended since a
+      `64x64` pit leaves only a `32x32` center drop window for a `32x32` player hull. Note that
+      a `96x96` pit with its default `16u` non-solid rim collar occupies a `128x128` dry
+      footprint).
     - `depth`: `0` for a flush pad on floor `z`, or a positive multiple of 16 (`16`, `32`, ...)
       to carve a sealed recessed well `[z - depth, z]` using theme `th` (propagating `TEAM_PAIR`).
+    - `height`: Q1 `trigger_teleport` brush height above `pit_floor = z - depth` (min `16` when
+      `depth == 0`, min `8` when `depth > 0`). Defaults keep recessed trigger tops clearly below
+      `z` (`depth=0 -> 32`, `depth=16 -> 8`, `depth=32 -> 16`, `depth >= 48 -> min(32, depth - 16)`)
+      so walking flat on the rim/collar never fires prematurely (`depth=32, height=16` gives a
+      `16u` drop margin).
+    - `inset`: optional non-negative integer horizontal inset (Q1 `trigger_teleport` shrunk inward
+      on all 4 sides inside `rect`, keeping trigger >= `32x32`; useful on `>= 80x80` pits, e.g.
+      `inset=8` or `inset=16`).
     - Pass `dest=name` to target a shared `tele_dest()`, and/or `drop_in=True` (Q1 only) for an
       elevated mid-air arrival. Returns a list of placed pit rects."""
     bounds = _mechanic_rect(rect)
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     if (bounds[2] - bounds[0]) < 64 or (bounds[3] - bounds[1]) < 64:
         raise ValueError(f'tele_pit rect must be at least 64x64, got {bounds!r}')
     if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z % 16 != 0:
@@ -1797,18 +2014,29 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
     pit_floor = z - depth
     if pit_floor <= BOT:
         raise ValueError(f'tele_pit floor {pit_floor} must sit above BOT={BOT}')
+    min_h = 8 if depth > 0 else 16
     if height is not None:
-        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < 16:
-            raise ValueError(f'tele_pit height must be finite >= 16, got {height!r}')
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < min_h:
+            raise ValueError(f'tele_pit height must be finite >= {min_h}, got {height!r}')
         trig_h = int(height) if float(height).is_integer() else float(height)
     elif depth == 0:
         trig_h = 32
     elif depth == 16:
-        trig_h = 16
+        trig_h = 8
     elif depth == 32:
-        trig_h = 24
+        trig_h = 16
     else:
-        trig_h = 32
+        trig_h = min(32, depth - 16)
+    if isinstance(inset, bool) or not isinstance(inset, (int, float)) or not math.isfinite(inset) or inset < 0 or not float(inset).is_integer():
+        raise ValueError(f'tele_pit inset must be a non-negative integer, got {inset!r}')
+    inset = int(inset)
+    if inset > 0:
+        pw, ph = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        if pw - 2 * inset < 32 or ph - 2 * inset < 32:
+            raise ValueError(
+                f'tele_pit inset={inset} shrinks trigger below 32x32 '
+                f'({pw - 2 * inset}x{ph - 2 * inset} from {pw}x{ph})'
+            )
     if _is_q2_mode():
         assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
@@ -1846,19 +2074,23 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
             dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
         )
+        cx = (r_copy[0] + r_copy[2]) // 2
+        cy = (r_copy[1] + r_copy[3]) // 2
         if depth > 0:
             carve(r_copy, pit_floor, z, th_copy, door=True, nocap=True, noarch=True, sym=False)
         if _is_q2_mode() and mat is not None:
-            inlay(r_copy, pit_floor, mat, sym=False)
+            inlay((cx - 32, cy - 32, cx + 32, cy + 32), pit_floor, mat, sym=False)
         index = len(teleports)
+        trig_rect = (
+            (r_copy[0] + inset, r_copy[1] + inset, r_copy[2] - inset, r_copy[3] - inset)
+            if inset else r_copy
+        )
         if use_dest is not None:
-            teleporter(r_copy, pit_floor, dest=use_dest, sym=False, height=trig_h)
+            teleporter(trig_rect, pit_floor, dest=use_dest, sym=False, height=trig_h)
         else:
-            teleporter(r_copy, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
+            teleporter(trig_rect, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
         if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
             inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
-        cx = (r_copy[0] + r_copy[2]) // 2
-        cy = (r_copy[1] + r_copy[3]) // 2
         lights.append((cx, cy, z + 24, round(220 * LIGHT_SCALE)))
         pad = 16 if frame is not None else 0
         FIXTURE_EXCLUSIONS.append(
@@ -1866,7 +2098,7 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         )
         TELE_FIXTURES.append(dict(
             index=index, shape='pit', rect=list(r_copy), center=[cx, cy],
-            z=z, pit_floor=pit_floor, depth=depth, height=trig_h,
+            z=z, pit_floor=pit_floor, depth=depth, height=trig_h, inset=inset,
             warp=warp, frame=frame,
         ))
         placed.append(r_copy)
@@ -1874,8 +2106,8 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
 
 
 def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
-             plinth=0, mat='bk_telemat', frame='bk_trim',
-             warp='*bk_tele', sym=True, dest=None, exit_mat=True):
+             plinth=0, mat=_DEFAULT, frame=_DEFAULT,
+             warp=_DEFAULT, sym=True, dest=None, exit_mat=True):
     """Q2-native freestanding teleporter pad / plinth helper.
 
     Centers a 64x64 `misc_teleporter` `dmspot` pad cleanly on a 64x64 floor mat (or stepped
@@ -1884,7 +2116,14 @@ def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
     24u climb) with optional 16u non-solid rim collar (`frame=None` to omit), beacon light, and
     centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a matching flush/plinth
     horizontal pad using `warp` (unused in Q2, where `misc_teleporter` renders its own `dmspot`
-    model and particles). Returns a list of placed `(cx, cy)` centers."""
+    model and particles). `mat`/`frame`/`warp` default to `TELE_MAT_TEX`/`EDGE_TEX`/`TELE_WARP_TEX`.
+    Returns a list of placed `(cx, cy)` centers."""
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v % 16 != 0 for v in (cx, cy, z)):
         raise ValueError(f'tele_pad (cx, cy, z) must be finite multiples of 16, got {(cx, cy, z)!r}')
     cx, cy, z = int(cx), int(cy), int(z)
@@ -1980,16 +2219,23 @@ def _sym_tele_end(spec):
 
 
 def tele_pair(a, b=None, recess=True, th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+              warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True):
     """Two-way slipgate linking portal `a` <-> portal `b` (recessed by default, or flush with recess=False).
     Each endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a dict with required
     `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
-    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
+    `mat`, `ang`, `exit_offset`). `warp`/`frame`/`mat` default to `TELE_WARP_TEX`/`EDGE_TEX`/`TELE_MAT_TEX`.
+    Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
     its own symmetric twin across the map. Snaps both across-wall centres to 32 mod 64 before
     placing each arrival cleanly in front of the partner portal (clear of its trigger/Q2 pad,
     facing outward; optional per-end `ang` overrides the outward arrival angle at that portal)
     and omits separate exit mats (the partner portal's threshold mat marks the arrival at the
     default offsets, and Q2 also places a visible `misc_teleporter_dest` pad). Returns a list of `(center_a, center_b)` pairs."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     defaults = dict(
         th=th, recess=recess, height=height, warp=warp, frame=frame, mat=mat,
         ang=None, exit_offset=None,
@@ -2095,7 +2341,7 @@ def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
     return opts
 
 
-def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread', sym=True,
+def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex=None, sym=True,
          targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False,
          center=None, tex_px=64, accel=None, decel=None, lip=None, dmg=None):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
@@ -2105,13 +2351,15 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
     speed/accel/decel by 0.1 into 10 Hz per-frame units; Q2 refuses effective accel == decel == speed
     because Move_Begin runs unscaled at 0.1 * speed u/s). With `targetname`, the plat starts raised and disabled until
     triggered, then lowers; low_trigger=True sets PLAT_LOW_TRIGGER (1).
-    Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
+    Only the top deck (+Z) gets `tex` (defaults to `PLAT_TEX`); the 4 vertical skirts and underside default to `EDGE_TEX`
     (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
     WAD `(width, height)` `tex_px`), `center=128`/`(w, h)`, or `MOVER_TEX_CENTER[tex]` centers a
     single-slab deck texture at 1:1 scale on the top face; `fit=True` stretches a single tile of
     `tex` independently along U and V via Valve 220 (anisotropic scaling — unlike
     `prism(..., fit_u=True)` which rounds to whole tiles, or `panel()` which scales uniformly)."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = PLAT_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     q2 = _is_q2_mode()
@@ -2161,8 +2409,10 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
 
 
 def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, lip=4, sounds=2,
-                          tex='bk_wlamp', accel=None, decel=None):
+                          tex=None, accel=None, decel=None):
     bounds = _mechanic_rect(rect, grid=1)
+    if tex is None:
+        tex = BUTTON_TEX
     _solid_fixture_texture(tex)
     direction = _mover_direction(angle)
     assert angle >= 0, 'buttons must face horizontally'
@@ -2195,7 +2445,7 @@ def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, li
 
 
 def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, sounds=2,
-           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False,
+           delay=None, message=None, targetname=None, killtarget=None, tex=None, sym=False,
            side_tex=None, fit=False, center=None, tex_px=64, accel=None, decel=None):
     """Standalone func_button firing `target` (a door, secret_door, plat, train, trigger_relay, etc.).
     Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
@@ -2204,10 +2454,12 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, so
     per-frame Think_AccelMove).
     Mount flush against solid non-sky geometry across the button's full back footprint (check.py
     flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
-    `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
+    `tex` (defaults to `BUTTON_TEX`); the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
     `center=` (or `MOVER_TEX_CENTER`) and `fit=True` (with WAD `(width, height)` `tex_px`) apply to
     the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
+    if tex is None:
+        tex = BUTTON_TEX
     bounds, travel, eff_wait = _validate_button_spec(
         rect, z0, z1, angle, health=health, speed=speed,
         wait=wait, lip=lip, sounds=sounds, tex=tex, accel=accel, decel=decel,
@@ -2233,13 +2485,13 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, so
         FIXTURE_EXCLUSIONS.append((b_rect, z0 - 16, z1 + 16))
 
 
-def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
+def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex=None, button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
          not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False,
          accel=None, decel=None, crusher=False, nomonster=False, animated=False, animated_fast=False,
          team=None):
-    """Sliding func_door; default touch-open. Optional button dict (or list/tuple of button dicts for
+    """Sliding func_door (`tex` defaults to `DOOR_TEX`); default touch-open. Optional button dict (or list/tuple of button dicts for
     two-sided / multi-switch MP doors): rect,z0,z1,angle,health (0=touch, >0=shootable).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
@@ -2259,6 +2511,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
     that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
@@ -2348,7 +2602,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 btn['rect'], btn['z0'], btn['z1'], btn['angle'],
                 health=btn.get('health', 0), speed=btn.get('speed', 40),
                 wait=btn.get('wait'), lip=btn.get('lip', 4),
-                sounds=btn.get('sounds', 2), tex=btn.get('tex', 'bk_wlamp'),
+                sounds=btn.get('sounds', 2), tex=(BUTTON_TEX if btn.get('tex') is None else btn['tex']),
                 accel=btn.get('accel'), decel=btn.get('decel'),
             )
             b_tex_opts = _mover_tex_options(
@@ -2421,7 +2675,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 switch_keys['health'] = switch['health']
             MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
                                delta=tuple(component * button_travel for component in direction),
-                               tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys, **btn_tex_opts))
+                               tex=(BUTTON_TEX if switch.get('tex') is None else switch['tex']),
+                               keys=switch_keys, **btn_tex_opts))
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
@@ -2429,9 +2684,9 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
                 first_down=False, no_shoot=False, yes_shoot=False, always_shoot=False,
                 spawnflags=0, target=None, targetname=None, killtarget=None, delay=None,
-                message=None, tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
+                message=None, tex=None, sym=False, side_tex=None, fit=False, center=None,
                 tex_px=64, world_u=None):
-    """Two-stage func_door_secret (Q1 & Q2): moves back/sideways (or down) by t_width, then slides
+    """Two-stage func_door_secret (Q1 & Q2, `tex` defaults to `SECRET_DOOR_TEX`): moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC and Q2 g_func.c). Opens only when shot or triggered (touch only displays `message` via
     secret_touch / door_touch). Untargeted doors are always shootable; setting `targetname` disables
@@ -2447,6 +2702,8 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
     `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = SECRET_DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u, default_world_u=True)
@@ -2544,7 +2801,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
 
 
 def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=False,
-          block_stops=False, targetname=None, noise=None, loop=True, tex='bk_tread',
+          block_stops=False, targetname=None, noise=None, loop=True, tex=None,
           sym=False, spawnflags=0, side_tex=None, fit=False, center=None, tex_px=64):
     """Moving `func_train` platform following a chain of `path_corner` waypoints (Q2 g_func.c).
 
@@ -2552,7 +2809,7 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
     inline brush-model mins/maxs by +/-1 in bsp_template.c:244-248, so the solid brush sits 1u
     inward at `(x + 1, y + 1, z + 1)`), `(x, y, z, wait)`, or a dict
     `{'origin': (x, y, z), 'wait': 0, 'teleport': False, 'targetname': None}`.
-    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100.
+    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100, `tex` defaults to `PLAT_TEX`.
     Currently Quake 2 (`GAME=q2`) only."""
     if not _is_q2_mode():
         raise ValueError(
@@ -2560,6 +2817,8 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
             '(Q1 func_train/path_corner do not support Q2 spawnflags and check.py models Q2 trains)'
         )
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = PLAT_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     z0, z1, speed = _num_val(z0), _num_val(z1), _num_val(speed)
@@ -2648,15 +2907,17 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
             ))
 
 
-def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
+def episode_gate(rect, z0, z1, episode, tex=None, targetname=None,
                  spawnflags=0, not_dm=False, sym=False,
                  side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
-    """Brush func_episodegate for start.bsp hubs: starts OPEN/absent when !(serverflags & bits),
+    """Brush func_episodegate for start.bsp hubs (`tex` defaults to `DOOR_TEX`): starts OPEN/absent when !(serverflags & bits),
     and appears SOLID once the player holds the matching episode rune(s) to block re-entry.
     Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2)).
     Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
     `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
@@ -2683,14 +2944,16 @@ def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
-def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
+def boss_gate(rect, z0, z1, tex=None, targetname=None,
               spawnflags=0, not_dm=False, sym=False,
               side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
-    """Brush func_bossgate for start.bsp hubs: starts SOLID blocking the finale portal until all
+    """Brush func_bossgate for start.bsp hubs (`tex` defaults to `DOOR_TEX`): starts SOLID blocking the finale portal until all
     four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears.
     Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
     `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
@@ -2908,19 +3171,28 @@ def trigger_counter(x, y, z, targetname, target=None, count=2, no_message=False,
     _add_point_trigger('trigger_counter', x, y, z, keys, sym=sym)
 
 
-decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-solid panels
+decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px[, freestanding]): non-solid panels
 
 
-def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
+def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True, freestanding=False):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
     r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
     brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
     width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
-    the other team's banner)."""
-    decals.append((*r[:2], z0, *r[2:], z1, tex, tex_px))
+    the other team's banner). check.py verifies continuous solid wall backing behind one broad
+    face unless freestanding=True (for intentional mid-air hanging banners)."""
+    if not isinstance(freestanding, bool):
+        raise ValueError(f'freestanding must be bool, got {freestanding!r}')
+    entry = (*r[:2], z0, *r[2:], z1, tex, tex_px, True) if freestanding else (*r[:2], z0, *r[2:], z1, tex, tex_px)
+    decals.append(entry)
     if symmetric(sym):
         rr = rot(r)
-        decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
+        copy_entry = (
+            (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px, True)
+            if freestanding
+            else (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px)
+        )
+        decals.append(copy_entry)
 
 
 pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
@@ -3215,19 +3487,23 @@ def perch(r, z, depth=16, sym=True):
 
 
 # --- sky, inlays ------------------------------------------------------------------------------
-FLOOR_DECALS = []   # (x0, y0, x1, y1, z, texture): floor tops at z over the rect take this texture,
+FLOOR_DECALS = []   # (x0, y0, x1, y1, z, texture[, seamless]): floor tops at z over the rect take this texture,
 CEIL_DECALS = []    # anchored to the rect's own corner (a medallion, a rose, a dome painting)
 FLOOR_OFFSET = {}   # texture -> (s, t) offsets: centre a floor pattern on its room (see GUIDE)
 
 
-def inlay(r, z, tex, ceiling=False, sym=True):
+def inlay(r, z, tex, ceiling=False, sym=True, seamless=False):
     """Floor (or ceiling) inlay: the surface at height z over rect r gets texture tex, starting at
     the rect's corner - so a 128 medallion fits a 128 plinth exactly. The rect's edges may sit
     off the 16-unit grid: the brushes it partly covers are cut at its edges. A crate, stand or
-    pad takes the inlay only when the rect covers it wholly."""
+    pad takes the inlay only when the rect covers it wholly. Set seamless=True for plain repeating
+    floor/ceiling textures so texcheck.py skips panel-tile-fraction on this inlay."""
+    if not isinstance(seamless, bool):
+        raise ValueError(f'seamless must be bool, got {seamless!r}')
     for rr in _both(r, sym):
         assert all(float(v).is_integer() for v in rr), rr   # brush_text() writes %d plane points
-        (CEIL_DECALS if ceiling else FLOOR_DECALS).append((*rr, z, tex))
+        entry = (*rr, z, tex, True) if seamless else (*rr, z, tex)
+        (CEIL_DECALS if ceiling else FLOOR_DECALS).append(entry)
 
 
 def oculus(r, z, sym=True):
@@ -3303,7 +3579,7 @@ def split_halves(themes):
                 theme[i][j] += '_r'
             if (i, j) in rooms:
                 rooms[(i, j)] = [(z0, z1, th + '_r' if th in themes else th, d) for z0, z1, th, d in rooms[(i, j)]]
-    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
+    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, _AUTO_ZONES, ZONE_GRAMMAR):
         for th in themes:
             if th in d:
                 d[th + '_r'] = d[th]

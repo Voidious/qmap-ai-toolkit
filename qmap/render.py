@@ -14,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 import bsp as bspfile
+import q2tex
 
 PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp'), 'rb').read(), np.uint8).reshape(256, 3).astype(np.float32)
 
@@ -130,10 +131,160 @@ def load_q2_png_texture(name, search_roots):
             try:
                 with Image.open(candidate) as im:
                     return np.asarray(im.convert('RGB'), dtype=np.float32)
-            except OSError as error:
+            except (OSError, SyntaxError, ValueError) as error:
                 warnings.warn(f'{candidate}: cannot read PNG texture ({error})', stacklevel=2)
                 return None
     return None
+
+
+def _q2_skybox_env_dirs(search_roots):
+    """Yield candidate Q2 `env/` directories in asset search priority order."""
+    seen = set()
+    for root, allow_direct in search_roots:
+        abs_root = Path(os.path.abspath(root))
+        candidates = [abs_root / 'env']
+        if allow_direct and abs_root.name.lower() == 'env':
+            candidates.append(abs_root)
+        for env_dir in candidates:
+            key = os.path.normcase(os.path.abspath(env_dir))
+            if key not in seen:
+                seen.add(key)
+                yield env_dir
+
+
+def load_q2_skybox(sky_name, search_roots):
+    """Load local Q2 `env/<sky>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg,jpeg}` skybox faces.
+
+    Returns a dict mapping loaded face names (`rt`, `bk`, `lf`, `ft`, `up`, `dn`) to
+    `(H, W, 3)` float32 RGB arrays, or `None` when no local skybox files are found (e.g.
+    stock `unit1_`). Partial or unreadable local face sets emit a warning and keep any
+    valid faces (falling back to the 2D `SURF_SKY` surface texture on missing faces).
+    """
+    if not isinstance(sky_name, str):
+        return None
+    clean = sky_name.strip()
+    if not clean or '/' in clean or '\\' in clean or '..' in clean or any(ch.isspace() for ch in clean):
+        return None
+    sky_lower = clean.lower()
+    stem_to_face = {f'{sky_lower}{face}': face for face in q2tex.Q2_SKY_FACES}
+    ext_rank = {ext: idx for idx, ext in enumerate(q2tex.Q2_SKY_EXTS)}
+    found_dir = None
+    found_files = {}
+    for env_dir in _q2_skybox_env_dirs(search_roots):
+        if not env_dir.is_dir():
+            continue
+        try:
+            entries = sorted(env_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        matched = {}
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            if ext not in ext_rank:
+                continue
+            face = stem_to_face.get(entry.stem.lower())
+            if face is None:
+                continue
+            prev = matched.get(face)
+            if prev is None or ext_rank[ext] < ext_rank[prev.suffix.lower()]:
+                matched[face] = entry
+        if matched:
+            found_dir = env_dir
+            found_files = matched
+            break
+    if not found_files:
+        return None
+    missing = [face for face in q2tex.Q2_SKY_FACES if face not in found_files]
+    if missing:
+        warnings.warn(
+            f"{found_dir}: Q2 skybox '{clean}' missing face(s): {', '.join(missing)}",
+            stacklevel=2,
+        )
+    faces = {}
+    for face in q2tex.Q2_SKY_FACES:
+        fpath = found_files.get(face)
+        if fpath is None:
+            continue
+        try:
+            with Image.open(fpath) as im:
+                faces[face] = np.asarray(im.convert('RGB'), dtype=np.float32)
+        except (OSError, SyntaxError, ValueError) as error:
+            warnings.warn(
+                f"{fpath}: cannot read Q2 skybox face '{face}' ({error})",
+                stacklevel=2,
+            )
+    return faces if faces else None
+
+
+def _sample_skybox_face(face_img, u, v):
+    """Bilinearly sample a `(H, W, 3)` skybox face at image-space `u, v` in `[-1, 1]`."""
+    h, w = face_img.shape[:2]
+    fx = np.clip((u + 1.0) * 0.5 * (w - 1), 0.0, max(w - 1, 0))
+    fy = np.clip((v + 1.0) * 0.5 * (h - 1), 0.0, max(h - 1, 0))
+    x0 = np.floor(fx).astype(int)
+    y0 = np.floor(fy).astype(int)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    wx = (fx - x0)[..., None]
+    wy = (fy - y0)[..., None]
+    return (
+        face_img[y0, x0] * (1.0 - wx) * (1.0 - wy)
+        + face_img[y0, x1] * wx * (1.0 - wy)
+        + face_img[y1, x0] * (1.0 - wx) * wy
+        + face_img[y1, x1] * wx * wy
+    )
+
+
+def sample_q2_skybox(skybox, rays, *, fallback=None):
+    """Sample a Q2 6-face skybox cubemap along world-space ray directions `rays` (`(..., 3)`).
+
+    Uses Quake 2's `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
+    orientation (matching `q2tex.skybox_face_dirs` and `q2tex.save_q2_skybox`):
+      - `rt` (+X): `u = -ry / |rx|`, `v = -rz / |rx|`
+      - `lf` (-X): `u = +ry / |rx|`, `v = -rz / |rx|`
+      - `bk` (+Y): `u = +rx / |ry|`, `v = -rz / |ry|`
+      - `ft` (-Y): `u = -rx / |ry|`, `v = -rz / |ry|`
+      - `up` (+Z): `u = -ry / |rz|`, `v = +rx / |rz|`
+      - `dn` (-Z): `u = -ry / |rz|`, `v = -rx / |rz|`
+    """
+    rays_arr = np.asarray(rays, dtype=np.float64)
+    orig_shape = rays_arr.shape[:-1]
+    flat = rays_arr.reshape(-1, 3)
+    if fallback is not None:
+        out = np.asarray(fallback, dtype=np.float64).reshape(-1, 3).copy()
+    else:
+        r_len = np.linalg.norm(flat, axis=1, keepdims=True)
+        rz_norm = np.clip(flat[:, 2:3] / np.maximum(r_len, 1e-9), 0.0, 1.0)
+        out = Q2_SKY_HORIZON * (1.0 - rz_norm) + Q2_SKY_ZENITH * rz_norm
+
+    if not skybox or len(flat) == 0:
+        return out.reshape(orig_shape + (3,))
+
+    rx, ry, rz = flat[:, 0], flat[:, 1], flat[:, 2]
+    ax, ay, az = np.abs(rx), np.abs(ry), np.abs(rz)
+    valid = np.maximum(np.maximum(ax, ay), az) > 1e-12
+
+    x_dom = valid & (ax >= ay) & (ax >= az)
+    y_dom = valid & (~x_dom) & (ay >= az)
+    z_dom = valid & (~x_dom) & (~y_dom)
+
+    face_specs = (
+        ('rt', x_dom & (rx >= 0.0), ax, -ry, -rz),
+        ('lf', x_dom & (rx < 0.0), ax, ry, -rz),
+        ('bk', y_dom & (ry >= 0.0), ay, rx, -rz),
+        ('ft', y_dom & (ry < 0.0), ay, -rx, -rz),
+        ('up', z_dom & (rz >= 0.0), az, -ry, rx),
+        ('dn', z_dom & (rz < 0.0), az, -ry, -rx),
+    )
+    for face_name, mask, denom, u_num, v_num in face_specs:
+        face_img = skybox.get(face_name)
+        if face_img is None or not mask.any():
+            continue
+        inv_d = 1.0 / denom[mask]
+        out[mask] = _sample_skybox_face(face_img, u_num[mask] * inv_d, v_num[mask] * inv_d)
+    return out.reshape(orig_shape + (3,))
 
 
 class BSP:
@@ -179,6 +330,8 @@ class BSP:
         self.leaves = raw.leaves['contents'].tolist()
         md = raw.models
         self.missing_textures = set()
+        self.sky_name = None
+        self.skybox = None
         if self.is_q2:
             self.light_rgb = (
                 self.light[:(len(self.light) // 3) * 3].reshape(-1, 3)
@@ -195,17 +348,24 @@ class BSP:
             ]
             search_roots = []
             for d in _normalize_tex_dirs(tex_dirs):
-                search_roots.append((d, True))
-                search_roots.append((d.parent, False))
-            bsp_dir = self.path.parent
+                d_abs = Path(os.path.abspath(d))
+                search_roots.append((d_abs, True))
+                search_roots.append((d_abs.parent, False))
+            bsp_dir = Path(os.path.abspath(self.path)).parent
             search_roots.append((bsp_dir, True))
             search_roots.append((bsp_dir.parent, False))
             for d in _normalize_tex_dirs(fallback_tex_dirs):
-                search_roots.append((d, True))
-                search_roots.append((d.parent, False))
+                d_abs = Path(os.path.abspath(d))
+                search_roots.append((d_abs, True))
+                search_roots.append((d_abs.parent, False))
             q2_env = os.environ.get('Q2_PATH')
             if q2_env:
                 search_roots.append((Path(q2_env), True))
+            world_ent = next((kv for kv in raw.entities if kv.get('classname', '').lower() == 'worldspawn'), {})
+            raw_sky = world_ent.get('sky', '').strip()
+            self.sky_name = raw_sky or None
+            if self.sky_name:
+                self.skybox = load_q2_skybox(self.sky_name, search_roots)
             ti = raw.texinfo
             ti_names = raw.texinfo_names()
             self.tex = []
@@ -570,7 +730,14 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
             sky = bool(flags & Q2_SURF_SKY)
             liquid = bool(flags & Q2_SURF_WARP)
             no_lightmap = bool(flags & Q2_SURF_NOLM_MASK)
-            if tex is None:
+            if sky and getattr(bsp, 'skybox', None):
+                col = np.zeros(S.shape + (3,), dtype=np.float64)
+                fb = None
+                if len(bsp.skybox) < len(q2tex.Q2_SKY_FACES) and tex is not None:
+                    h, w = tex.shape[:2]
+                    fb = tex[np.floor(T[ok]).astype(int) % h, np.floor(S[ok]).astype(int) % w].astype(np.float64)
+                col[ok] = sample_q2_skybox(bsp.skybox, R[ok], fallback=fb)
+            elif tex is None:
                 if sky:
                     r_len = np.linalg.norm(R, axis=2, keepdims=True)
                     rz = np.clip(R[..., 2:3] / np.maximum(r_len, 1e-9), 0.0, 1.0)
@@ -621,7 +788,14 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
             else:
                 h, w = tex.shape
                 texture_s, texture_t = liquid_uv(P, vs, w, h) if liquid else (S, T)
-                idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
+                if sky and w == 2 * h:
+                    u = np.floor(texture_s).astype(int) % h
+                    v = np.floor(texture_t).astype(int) % h
+                    fg = tex[v, u]
+                    bg = tex[v, h + u]
+                    idxs = np.where(fg != 0, fg, bg)
+                else:
+                    idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
                 col = PAL[idxs] if liquid or sky else palette[idxs]
             if sky:
                 shade = np.ones(S.shape + (3,))

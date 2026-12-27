@@ -1,4 +1,14 @@
+"""Strip func_detail_illusionary entities from a .map file.
+
+Usage: python3 strip_ill.py in.map out.map"""
 import sys
+
+if any(a in ('-h', '--help') for a in sys.argv[1:]):
+    print((__doc__ or '').strip())
+    sys.exit(0)
+if len(sys.argv) != 3:
+    print('usage: strip_ill.py in.map out.map', file=sys.stderr)
+    sys.exit(2)
 t=open(sys.argv[1]).read(); out=[]; i=0; depth=0; start=0
 # split top-level entities by brace depth
 ents=[]; cur=[]

@@ -30,6 +30,7 @@ for _p in (str(QMAP_DIR), str(REPO_ROOT / 'tests')):
 import check  # noqa: E402
 import games  # noqa: E402
 import q2tex  # noqa: E402
+import texcheck  # noqa: E402
 
 # Valve 220 brush face line: 3 plane pts + tex + [ u ] [ v ] rot sx sy [contents flags value]
 VALVE220_FACE_RE = re.compile(
@@ -1614,6 +1615,89 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         d_q2_drop['tele_meta'] = {'0': {'drop_in': True}}
         findings = check.check_mechanics(d_q2_drop, game='q2')
         self.assertTrue(any('not supported in Quake 2' in f for f in findings), findings)
+
+    def test_q2_tele_pit_centers_64x64_mat_on_all_pit_sizes_with_clean_texcheck(self):
+        # Q2 misc_teleporter always places a fixed 64x64 dmspot pad at the pit center;
+        # tele_pit() must center a single 64x64 mat inlay under the pad regardless of pit size
+        # (including non-multiple-of-64 sizes like 80x80 and 96x96) so the ringed mat texture
+        # is never cropped and texcheck.py reports zero panel-tile-fraction findings.
+        import numpy as np
+
+        cases = [
+            # (rect, depth, expected_mat_rect)
+            ((-416, -224, -352, -160), 0,  [-416, -224, -352, -160]),  # 64x64 flush
+            ((-416,  -96, -336,  -16), 32, [-408,  -88, -344,  -24]),  # 80x80 recessed (off-16-grid mat)
+            ((-416,   48, -320,  144), 32, [-400,   64, -336,  128]),  # 96x96 recessed
+            ((-224, -224, -112, -112), 0,  [-200, -200, -136, -136]),  # 112x112 flush (off-16-grid mat)
+            ((-224,   16,  -96,  144), 32, [-192,   48, -128,  112]),  # 128x128 recessed
+            ((  96,  -32,  192,   32), 32, [ 112,  -32,  176,   32]),  # 96x64 rectangular recessed
+        ]
+        pit_lines = [
+            f"tele_pit({rect!r}, 0, th='room', depth={depth}, dest='q2_exit', sym=False)"
+            for rect, depth, _ in cases
+        ]
+        layout = "\n".join([
+            "carve((-512, -320, 512, 320), 0, 256, 'room', sym=False)",
+            "player_start(384, -192, 0, 180)",
+            "spawn(384, -192, 0, 180, 's1', sym=False)",
+            "spawn(384, 192, 0, 180, 's2', sym=False)",
+            "tele_dest('q2_exit', 320, 0, 0, 180, mat='bk_telemat', sym=False)",
+            *pit_lines,
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            # Generate minimal 64x64 Q2 PNGs + sidecars so texcheck knows exact texture dimensions.
+            tex_dir = pathlib.Path(td) / 'textures' / 'bktex'
+            img64 = np.full((64, 64, 3), 128, dtype=np.uint8)
+            img128 = np.full((128, 128, 3), 128, dtype=np.uint8)
+            for name in ('bk_telemat', 'bk_flr', 'bk_ceil', 'bk_trim', 'bk_light', 'bk_z0_flr', 'bk_z0_ceil'):
+                q2tex.save_q2(tex_dir, name, img64, preset='floor')
+            for name in ('bk_base', 'bk_z0_wall'):
+                q2tex.save_q2(tex_dir, name, img128, preset='solid_wall')
+
+            _map_text, data = _run_template(layout_src=layout, items_src='', game='q2', work_dir=td)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['mechanics'], [])
+
+            mat_inlays = [
+                (inlay['rect'], inlay['z'])
+                for inlay in data['inlays']
+                if inlay['tex'].endswith('bk_telemat')
+            ]
+            # 1 exit mat from tele_dest + 6 centered 64x64 pit mats
+            expected = [([288, -32, 352, 32], 0)] + [
+                (exp_rect, -depth) for _rect, depth, exp_rect in cases
+            ]
+            self.assertEqual(mat_inlays, expected)
+            for mrect, _mz in mat_inlays:
+                self.assertEqual(mrect[2] - mrect[0], 64)
+                self.assertEqual(mrect[3] - mrect[1], 64)
+
+            map_path = pathlib.Path(td) / 'mymap_b1.map'
+            report = texcheck.audit(map_path, search_paths=[td])
+            frac_findings = [f for f in report['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(frac_findings, [], frac_findings)
+
+        # Also verify symmetry modes (rotate & mirror) place centered 64x64 mats on both copies.
+        for sym_mode in ('rotate', 'mirror'):
+            sym_layout = "\n".join([
+                "carve((-448, -256, -64, 256), 0, 256, 'west', sym=True)",
+                "carve((-64, -96, 64, 96), 0, 256, 'mid', sym=False)",
+                "player_start(-384, 0, 0, 0)",
+                "spawn(-384, -128, 0, 0, 's1', sym=True)",
+                "tele_dest('sym_exit', -320, 128, 0, 0, mat='bk_telemat', sym=True)",
+                "tele_pit((-256, -64, -160, 32), 0, th='west', depth=32, dest='sym_exit', sym=True)",
+            ])
+            _mt, sym_data = _run_template(layout_src=sym_layout, items_src='', game='q2', sym=sym_mode)
+            pit_mats = [
+                inlay['rect'] for inlay in sym_data['inlays']
+                if inlay['tex'].endswith('bk_telemat') and inlay['z'] == -32
+            ]
+            self.assertEqual(len(pit_mats), 2, (sym_mode, pit_mats))
+            for mrect in pit_mats:
+                self.assertEqual(mrect[2] - mrect[0], 64, (sym_mode, mrect))
+                self.assertEqual(mrect[3] - mrect[1], 64, (sym_mode, mrect))
 
     def test_q2_check_mover_keys_and_spawnflags_from_g_func(self):
         # 1. Valid Q2 movers: func_plat (speed/accel/decel/lip/height/PLAT_LOW_TRIGGER=1),

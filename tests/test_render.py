@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -9,18 +10,20 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import warnings
+import zlib
 
 import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qmap'))
+import q2tex
 import render
 import view_sheet
 
 
 def write_bsp(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
-              texture='stone', indices=None, shifts=(0, 0), hidden=False, back_contents=-2,
+              texture='stone', indices=None, tex_size=(16, 16), shifts=(0, 0), hidden=False, back_contents=-2,
               tree_copies=1):
     """A textured wall at x=0, solid behind it, air in front; 3x3 luxels."""
     lumps = [b''] * 15
@@ -28,8 +31,9 @@ def write_bsp(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
     if hidden:
         lumps[0] = b'{"classname" "worldspawn"}{"classname" "trigger_teleport" "model" "*1"}\0'
     lumps[1] = struct.pack('<4fi', 1, 0, 0, 0, 0)
-    pixels = bytes([16] * 256) if indices is None else bytes(indices)
-    lumps[2] = struct.pack('<ii', 1, 8) + struct.pack('<16sII4I', texture.encode(), 16, 16, 40, 0, 0, 0) + pixels
+    tw, th = tex_size
+    pixels = bytes([16] * (tw * th)) if indices is None else bytes(indices)
+    lumps[2] = struct.pack('<ii', 1, 8) + struct.pack('<16sII4I', texture.encode(), tw, th, 40, 0, 0, 0) + pixels
     lumps[3] = b''.join(struct.pack('<3f', *point) for point in [(0, -16, -16), (0, 16, -16), (0, 16, 16), (0, -16, 16)])
     lumps[5] = struct.pack('<i2h6h2H', 0, -2, -1, -32, -32, -32, 32, 32, 32, 0, 1)
     lumps[6] = struct.pack('<8fii', 0, 1, 0, shifts[0], 0, 0, -1, shifts[1], 0, 0)
@@ -140,6 +144,46 @@ class TestRenderer(RendererFixture):
             with self.subTest(texture=texture):
                 write_bsp(self.path, texture=texture, lighting=bytes(9))
                 np.testing.assert_array_equal(self.image()[16, 16], render.PAL[16])
+
+    def test_q1_dual_layer_sky_composites_index_zero_over_background(self):
+        # Standard 256x128 Q1 dual-layer sky: left 128x128 foreground (index 0 = transparent),
+        # right 128x128 opaque background. Columns u < 64 have fg=0 (transparent -> show bg=200),
+        # columns u >= 64 have fg=35 (opaque cloud -> show fg=35).
+        fg = np.zeros((128, 128), dtype=np.uint8)
+        fg[:, 64:] = 35
+        bg = np.full((128, 128), 200, dtype=np.uint8)
+        dual = np.concatenate([fg, bg], axis=1)
+
+        # Facing -X (yaw=180) at wall x=0 (y=-16..16): S = y + shift_s.
+        # Shift S by 64 so y < 0 hits u in [48..63] (fg=0 -> bg=200) and y > 0 hits u in [64..79] (fg=35).
+        for texture, shift_s in (('sky_storm', 64), ('SKY_STORM', 64 + 128)):
+            with self.subTest(texture=texture, shift_s=shift_s):
+                write_bsp(self.path, texture=texture, tex_size=(256, 128),
+                          indices=dual.tobytes(), shifts=(shift_s, 0), lighting=bytes(9))
+                img, meta = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 33, 33, return_meta=True)
+                arr = np.asarray(img)
+                # Left of center (y < 0 -> u < 64): transparent fg=0 falls through to bg=200 (not PAL[0] black!)
+                np.testing.assert_array_equal(arr[16, 8], render.PAL[200])
+                # Right of center (y > 0 -> u >= 64): opaque fg=35 overrides bg
+                np.testing.assert_array_equal(arr[16, 24], render.PAL[35])
+                self.assertTrue(meta['sky_mask'][16, 8])
+                self.assertTrue(meta['sky_mask'][16, 24])
+                self.assertFalse(meta['floor_mask'].any())
+
+        # All-zero foreground (like template/texgen_blockout.py sky_bk) renders purely background with no black holes
+        fg_empty = np.zeros((128, 128), dtype=np.uint8)
+        sky_bk = np.concatenate([fg_empty, bg], axis=1)
+        write_bsp(self.path, texture='sky_bk', tex_size=(256, 128), indices=sky_bk.tobytes(), lighting=bytes(9))
+        arr_bk = self.image()
+        np.testing.assert_array_equal(arr_bk[16, 16], render.PAL[200])
+        self.assertFalse(np.all(arr_bk == 0, axis=-1).any())
+
+        # Non-sky 256x128 wall texture is NOT composited (samples raw 256-wide array normally)
+        write_bsp(self.path, texture='wide_wall', tex_size=(256, 128),
+                  indices=dual.tobytes(), shifts=(64, 0), light_offset=-1, lighting=b'')
+        arr_wall = np.asarray(render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 33, 33))
+        # At shift_s=64, y < 0 hits raw col [48..63] which has index 0 (black), NOT composited with bg=200
+        np.testing.assert_array_equal(arr_wall[16, 8], [0, 0, 0])
 
     def test_black_rgb_falls_back_and_saturation_preserves_hue(self):
         write_lit(self.path, [0, 0, 0, 255, 16, 8] + [255, 16, 8] * 7)
@@ -563,12 +607,13 @@ def _pack_bsp38(lumps, *, qbism=False):
 
 def write_bsp38(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
                 texture='bktex/stone', tex_flags=0, shifts=(0.0, 0.0), scales=(1.0, 1.0),
-                hidden=False, back_contents=1, qbism=False):
+                hidden=False, back_contents=1, qbism=False, sky=None):
     """A Q2 BSP38 wall at x=0 (y=-16..16, z=-16..16), solid behind it, air in front; 3x3 RGB luxels."""
     lumps = [b''] * 19
-    lumps[0] = b'{"classname" "worldspawn"}\0'
+    sky_kv = f' "sky" "{sky}"' if sky else ''
+    lumps[0] = f'{{"classname" "worldspawn"{sky_kv}}}\0'.encode('latin1')
     if hidden:
-        lumps[0] = b'{"classname" "worldspawn"}{"classname" "trigger_push" "model" "*1"}\0'
+        lumps[0] = f'{{"classname" "worldspawn"{sky_kv}}}{{"classname" "trigger_push" "model" "*1"}}\0'.encode('latin1')
     lumps[1] = struct.pack('<4fi', 1.0, 0.0, 0.0, 0.0, 0)
     verts = [(0.0, -16.0, -16.0), (0.0, 16.0, -16.0), (0.0, 16.0, 16.0), (0.0, -16.0, 16.0)]
     lumps[2] = b''.join(struct.pack('<3f', *p) for p in verts)
@@ -1027,6 +1072,314 @@ class TestQ2Renderer(unittest.TestCase):
         self.assertGreater(rep['summary'][1]['floor_lm_p05_min'], 50.0)
         with Image.open(out_sheet) as sheet_img:
             self.assertEqual(sheet_img.size, (96, 130))
+
+    def test_bsp38_skybox_cubemap_projection_and_fallbacks(self):
+        # Smooth directional sky encoding world (dx, dy, dz) uniquely in RGB so any
+        # face swap, rotation, or axis flip produces a large measurable error.
+        def sample_sky(dx, dy, dz):
+            r = np.clip(np.rint(128.0 + 100.0 * dx), 0, 255)
+            g = np.clip(np.rint(128.0 + 100.0 * dy), 0, 255)
+            b = np.clip(np.rint(128.0 + 100.0 * dz), 0, 255)
+            return np.stack([r, g, b], axis=-1).astype(np.uint8)
+
+        # Build an enclosed 6-face SURF_SKY cube room ([-64, 64]^3, inward-facing planes)
+        # with an air leaf at the origin so cameras can inspect all 6 faces, edges, and corners.
+        def write_sky_cube_bsp38(out_path, *, sky='custom_', texture='bktex/sky_bk'):
+            lumps = [b''] * 19
+            sky_kv = f' "sky" "{sky}"' if sky else ''
+            lumps[0] = f'{{"classname" "worldspawn"{sky_kv}}}\0'.encode('latin1')
+            # 6 inward-facing planes: +X wall (n=-X, d=-64), -X wall (n=+X, d=-64), etc.
+            plane_specs = [
+                (-1.0, 0.0, 0.0, -64.0, 0),  # +X wall -> rt
+                (1.0, 0.0, 0.0, -64.0, 0),   # -X wall -> lf
+                (0.0, -1.0, 0.0, -64.0, 1),  # +Y wall -> bk
+                (0.0, 1.0, 0.0, -64.0, 1),   # -Y wall -> ft
+                (0.0, 0.0, -1.0, -64.0, 2),  # +Z ceil -> up
+                (0.0, 0.0, 1.0, -64.0, 2),   # -Z floor -> dn
+            ]
+            lumps[1] = b''.join(struct.pack('<4fi', *p) for p in plane_specs)
+            s = 64.0
+            face_quads = [
+                [(s, -s, -s), (s, s, -s), (s, s, s), (s, -s, s)],      # +X
+                [(-s, s, -s), (-s, -s, -s), (-s, -s, s), (-s, s, s)],  # -X
+                [(-s, s, -s), (s, s, -s), (s, s, s), (-s, s, s)],      # +Y
+                [(s, -s, -s), (-s, -s, -s), (-s, -s, s), (s, -s, s)],  # -Y
+                [(-s, -s, s), (s, -s, s), (s, s, s), (-s, s, s)],      # +Z
+                [(-s, s, -s), (s, s, -s), (s, -s, -s), (-s, -s, -s)],  # -Z
+            ]
+            verts = [v for quad in face_quads for v in quad]
+            lumps[2] = b''.join(struct.pack('<3f', *v) for v in verts)
+            # Single air leaf (-1 -> leaf 0) as headnode so every point inside is air
+            lumps[4] = b''
+            tex_bytes = texture.encode('latin1')[:31].ljust(32, b'\0')
+            lumps[5] = struct.pack(
+                '<8fii32si',
+                1.0, 0.0, 0.0, 0.0,
+                0.0, 1.0, 0.0, 0.0,
+                render.Q2_SURF_SKY, 0, tex_bytes, -1,
+            )
+            lumps[6] = b''.join(
+                struct.pack('<HhihH4Bi', pi, 0, pi * 4, 4, 0, 255, 255, 255, 255, -1)
+                for pi in range(6)
+            )
+            lumps[7] = b''
+            lumps[8] = struct.pack('<ihh6h4H', 0, 0, 0, -64, -64, -64, 64, 64, 64, 0, 0, 0, 0)
+            edges = []
+            for fi in range(6):
+                base = fi * 4
+                edges.extend([(base + i, base + (i + 1) % 4) for i in range(4)])
+            lumps[11] = b''.join(struct.pack('<HH', a, b) for a, b in edges)
+            lumps[12] = struct.pack(f'<{len(edges)}i', *range(len(edges)))
+            lumps[13] = struct.pack('<9f3i', -64.0, -64.0, -64.0, 64.0, 64.0, 64.0, 0.0, 0.0, 0.0, -1, 0, 6)
+            p = Path(out_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(_pack_bsp38(lumps))
+            return p
+
+        # 1) Save a seamless TGA skybox in mod/env/ and compile a BSP under mod/maps/
+        #    alongside a bright-magenta 2D SURF_SKY PNG (which the cubemap must override).
+        mod_dir = self.root / 'skymod'
+        env_dir = mod_dir / 'env'
+        q2tex.save_q2_skybox(env_dir, 'custom_', sample_sky, size=64, fmt='tga')
+        write_q2_png(mod_dir / 'textures' / 'bktex' / 'sky_bk.png', np.full((16, 16, 3), [255, 0, 255], dtype=np.uint8))
+        cube_bsp_path = write_sky_cube_bsp38(mod_dir / 'maps' / 'skyroom.bsp', sky='custom_')
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            cube_bsp = render.BSP(cube_bsp_path)
+        self.assertEqual(caught, [])
+        self.assertEqual(cube_bsp.sky_name, 'custom_')
+        self.assertIsNotNone(cube_bsp.skybox)
+        self.assertEqual(set(cube_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES))
+
+        # Running from inside maps/ with a bare relative filename must still resolve
+        # ../env/ skyboxes and ../textures/ wall PNGs (abspath parent-dir fix).
+        rel_wall_path = write_bsp38(
+            mod_dir / 'maps' / 'relwall.bsp',
+            texture='bktex/sky_bk',
+            lighting=bytes([128, 128, 128] * 9),
+        )
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(mod_dir / 'maps')
+            with warnings.catch_warnings(record=True) as caught_rel:
+                warnings.simplefilter('always')
+                rel_sky_bsp = render.BSP(cube_bsp_path.name)
+                rel_wall_bsp = render.BSP(rel_wall_path.name)
+        finally:
+            os.chdir(orig_cwd)
+        self.assertEqual(caught_rel, [])
+        self.assertIsNotNone(rel_sky_bsp.skybox)
+        self.assertEqual(set(rel_sky_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES))
+        self.assertEqual(rel_wall_bsp.missing_textures, set())
+        rel_wall_px = self._render_wall(rel_wall_bsp, intensity=1.0)[16, 16]
+        np.testing.assert_allclose(rel_wall_px, np.array([255, 0, 255]) * 128 / 255, atol=2)
+
+        # 2) Verify all 6 cardinal directions, cube-edge straddles, and a 3-face corner render
+        #    matching exact directional sky colours with zero cube-edge seams.
+        W, H, fov = 48, 36, 90.0
+        f = (W / 2) / np.tan(np.radians(fov) / 2)
+        px, py = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
+        dx_scr = (px - W / 2) / f
+        dy_scr = -(py - H / 2) / f
+        views = [
+            ('rt (+X)', 0.0, 0.0),
+            ('bk (+Y)', 90.0, 0.0),
+            ('lf (-X)', 180.0, 0.0),
+            ('ft (-Y)', -90.0, 0.0),
+            ('up (+Z)', 0.0, -90.0),
+            ('dn (-Z)', 0.0, 90.0),
+            ('rt-up edge', 0.0, -45.0),
+            ('rt-bk-up corner', 45.0, -35.264),
+            ('lf-ft-dn corner', -135.0, 35.264),
+        ]
+        for label, yaw, pitch in views:
+            with self.subTest(view=label):
+                img, meta = render.render(
+                    cube_bsp, (0.0, 0.0, 0.0), yaw, pitch, fov, W, H,
+                    preset='q2pro', camera_check='error', return_meta=True,
+                )
+                arr = np.asarray(img, dtype=np.float64)
+                fwd, right, up = render.camera_basis(yaw, pitch)
+                rays = fwd[None, None, :] + dx_scr[..., None] * right[None, None, :] + dy_scr[..., None] * up[None, None, :]
+                unit = rays / np.linalg.norm(rays, axis=2, keepdims=True)
+                expected = sample_sky(unit[..., 0], unit[..., 1], unit[..., 2]).astype(np.float64)
+                max_err = float(np.abs(arr - expected).max())
+                self.assertLessEqual(max_err, 3.0, f'{label}: max RGB error {max_err}')
+                self.assertTrue(meta['sky_mask'].all())
+                self.assertFalse(meta['floor_mask'].any())
+
+        # Check adjacent-pixel smoothness directly across the rt-up seam (horizontal mid-row)
+        seam_img = np.asarray(
+            render.render(cube_bsp, (0.0, 0.0, 0.0), 0.0, -45.0, 90.0, 64, 64, preset='q2pro', camera_check='off'),
+            dtype=np.float64,
+        )
+        row_jump = float(np.abs(seam_img[31, :, :] - seam_img[32, :, :]).max())
+        self.assertLess(row_jump, 5.0)
+
+        # Rotating `up` by 90 degrees breaks seam continuity visibly in render()
+        bad_skybox = dict(cube_bsp.skybox)
+        bad_skybox['up'] = np.rot90(bad_skybox['up'], k=1)
+        bad_bsp = render.BSP(cube_bsp_path)
+        bad_bsp.skybox = bad_skybox
+        bad_seam_img = np.asarray(
+            render.render(bad_bsp, (0.0, 0.0, 0.0), 0.0, -45.0, 90.0, 64, 64, preset='q2pro', camera_check='off'),
+            dtype=np.float64,
+        )
+        self.assertGreater(float(np.abs(bad_seam_img[31, :, :] - bad_seam_img[32, :, :]).max()), 40.0)
+
+        # 3) views.py / view_sheet.make_sheet(--preset q2pro) projects the cubemap onto SURF_SKY
+        sheet_png = self.root / 'sky_sheet.png'
+        cams = [('rt-bk-up corner', (0.0, 0.0, 0.0), 45.0, -35.264)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            view_sheet.make_sheet(
+                cube_bsp_path, sheet_png, cams,
+                width=48, height=36, fov=90.0, preset='q2pro', strict=True,
+            )
+        with Image.open(sheet_png) as sim:
+            # First tile sits at left=0, top=header(52)+label(42)=94
+            tile = np.asarray(sim.crop((0, 94, 48, 94 + 36)), dtype=np.float64)
+        fwd, right, up = render.camera_basis(45.0, -35.264)
+        rays = fwd[None, None, :] + dx_scr[..., None] * right[None, None, :] + dy_scr[..., None] * up[None, None, :]
+        unit = rays / np.linalg.norm(rays, axis=2, keepdims=True)
+        expected_tile = sample_sky(unit[..., 0], unit[..., 1], unit[..., 2]).astype(np.float64)
+        self.assertLessEqual(float(np.abs(tile - expected_tile).max()), 3.0)
+
+        # 4) Stock / absent skybox (e.g. unit1_) falls back silently to 2D SURF_SKY PNG, then gradient
+        stock_bsp_path = write_sky_cube_bsp38(mod_dir / 'maps' / 'stock_sky.bsp', sky='unit1_')
+        with patch.dict('os.environ', {'Q2_PATH': ''}):
+            with warnings.catch_warnings(record=True) as caught_stock:
+                warnings.simplefilter('always')
+                stock_bsp = render.BSP(stock_bsp_path)
+            self.assertEqual(caught_stock, [])
+            self.assertIsNone(stock_bsp.skybox)
+            stock_img = np.asarray(render.render(stock_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 32, 32, camera_check='off'))
+            np.testing.assert_array_equal(stock_img[16, 16], [255, 0, 255])
+
+            # Without any 2D SURF_SKY PNG either, falls back cleanly to blue sky gradient
+            grad_dir = self.root / 'grad_only'
+            grad_bsp_path = write_sky_cube_bsp38(grad_dir / 'grad.bsp', sky='unit1_', texture='bktex/missing_sky')
+            grad_bsp = render.BSP(grad_bsp_path)
+            self.assertIsNone(grad_bsp.skybox)
+            grad_img = np.asarray(render.render(grad_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 32, 32, camera_check='off'))
+            self.assertGreater(grad_img[16, 16, 2], grad_img[16, 16, 0])
+
+        # 5) PNG and PCX formats, TGA-over-PNG extension priority, Q2_PATH & --texdir resolution
+        png_root = self.root / 'png_sky'
+        q2tex.save_q2_skybox(png_root / 'env', 'pngsky_', sample_sky, size=32, fmt='png')
+        iso_bsp = write_sky_cube_bsp38(self.root / 'iso_sky' / 'map.bsp', sky='pngsky_')
+        with patch.dict('os.environ', {'Q2_PATH': str(png_root)}):
+            env_bsp = render.BSP(iso_bsp)
+        self.assertIsNotNone(env_bsp.skybox)
+        env_img = np.asarray(render.render(env_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 33, 33, camera_check='off'))
+        # Center looks along +X -> sample_sky(1, 0, 0) = (228, 128, 128)
+        np.testing.assert_allclose(env_img[16, 16], [228, 128, 128], atol=3)
+
+        # PCX skybox + TGA overriding PCX when both exist in --texdir
+        pcx_root = self.root / 'pcx_sky'
+        (pcx_root / 'env').mkdir(parents=True)
+        for face in q2tex.Q2_SKY_FACES:
+            im = Image.fromarray(
+                np.full((16, 16, 3), [60, 140, 210], dtype=np.uint8), mode='RGB'
+            ).convert('P', palette=Image.Palette.ADAPTIVE, dither=Image.Dither.NONE)
+            im.save(pcx_root / 'env' / f'pcxsky_{face}.pcx', format='PCX')
+        # Add a higher-priority TGA for rt only with a distinct colour (and uppercase extension)
+        Image.fromarray(np.full((16, 16, 3), [210, 90, 40], dtype=np.uint8), mode='RGB').save(
+            pcx_root / 'env' / 'PCXSKY_RT.TGA', format='TGA'
+        )
+        pcx_bsp_path = write_sky_cube_bsp38(self.root / 'iso_sky' / 'pcx.bsp', sky='pcxsky_')
+        pcx_bsp = render.BSP(pcx_bsp_path, tex_dirs=[pcx_root / 'env'])
+        self.assertIsNotNone(pcx_bsp.skybox)
+        rt_px = np.asarray(render.render(pcx_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        bk_px = np.asarray(render.render(pcx_bsp, (0.0, 0.0, 0.0), 90.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(rt_px, [210, 90, 40], atol=2)
+        np.testing.assert_allclose(bk_px, [60, 140, 210], atol=2)
+
+        # 6) Partial skybox (missing `up`) warns, projects remaining 5 faces, and falls back to 2D PNG on `up`
+        part_root = self.root / 'partial_sky'
+        q2tex.save_q2_skybox(part_root / 'env', 'part_', sample_sky, size=32, fmt='tga')
+        (part_root / 'env' / 'part_up.tga').unlink()
+        write_q2_png(part_root / 'textures' / 'bktex' / 'sky_bk.png', np.full((16, 16, 3), [20, 220, 60], dtype=np.uint8))
+        part_bsp_path = write_sky_cube_bsp38(part_root / 'part.bsp', sky='part_')
+        with self.assertWarnsRegex(UserWarning, r"missing face\(s\): up"):
+            part_bsp = render.BSP(part_bsp_path)
+        self.assertEqual(set(part_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
+        # Looking +X hits loaded `rt` cubemap face
+        part_rt = np.asarray(render.render(part_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(part_rt, [228, 128, 128], atol=3)
+        # Looking straight up (+Z) hits missing `up` face -> falls back to 2D green PNG
+        part_up = np.asarray(render.render(part_bsp, (0.0, 0.0, 0.0), 0.0, -90.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_array_equal(part_up, [20, 220, 60])
+
+        # Partial skybox WITHOUT any 2D SURF_SKY PNG falls back to the blue sky gradient
+        # on missing faces while still projecting loaded cubemap faces
+        part_grad_root = self.root / 'partial_sky_grad'
+        q2tex.save_q2_skybox(part_grad_root / 'env', 'partg_', sample_sky, size=32, fmt='tga')
+        (part_grad_root / 'env' / 'partg_up.tga').unlink()
+        (part_grad_root / 'env' / 'partg_lf.tga').unlink()
+        part_grad_bsp_path = write_sky_cube_bsp38(
+            part_grad_root / 'partg.bsp', sky='partg_', texture='bktex/missing_sky',
+        )
+        with self.assertWarnsRegex(UserWarning, r"missing face\(s\): lf, up|missing face\(s\): up, lf"):
+            part_grad_bsp = render.BSP(part_grad_bsp_path)
+        self.assertEqual(set(part_grad_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'lf', 'up'})
+        # Loaded `rt` face (+X) still uses cubemap
+        pg_rt = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(pg_rt, [228, 128, 128], atol=3)
+        # Missing `up` (+Z) -> Q2_SKY_ZENITH; missing `lf` (-X horizon) -> Q2_SKY_HORIZON
+        pg_up = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 0.0, -90.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        pg_lf = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 180.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(pg_up, render.Q2_SKY_ZENITH, atol=2)
+        np.testing.assert_allclose(pg_lf, render.Q2_SKY_HORIZON, atol=2)
+
+        # Corrupt face file warns and falls back cleanly without crashing
+        (part_root / 'env' / 'part_up.tga').write_bytes(b'not a valid tga image')
+        with self.assertWarnsRegex(UserWarning, r"cannot read Q2 skybox face 'up'"):
+            corrupt_bsp = render.BSP(part_bsp_path)
+        self.assertEqual(set(corrupt_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
+
+        # Damaged PNGs that trigger Pillow ValueError (truncated pHYs) or SyntaxError
+        # (broken post-IDAT chunk) warn and fall back cleanly in both load_q2_skybox()
+        # and load_q2_png_texture().
+        def _png_chunk(tag, body):
+            return struct.pack('>I4s', len(body), tag) + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
+
+        ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        z_pixels = zlib.compress(b'\x00' + b'\x80\x80\x80' * 2 + b'\x00' + b'\x80\x80\x80' * 2)
+        damaged_pngs = {
+            'value_error': b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'pHYs', b'\x00\x00'),
+            'syntax_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels[:4])
+                + struct.pack('>I4s', 1, b'\x01\x02\x03\x04') + b'\x00' * 5
+            ),
+        }
+        (part_root / 'env' / 'part_up.tga').unlink()
+        bad_wall_root = self.root / 'damaged_wall_png'
+        bad_wall_bsp_path = write_bsp38(
+            bad_wall_root / 'wall.bsp',
+            texture='bktex/damaged',
+            lighting=bytes([128, 128, 128] * 9),
+        )
+        bad_wall_png = bad_wall_root / 'textures' / 'bktex' / 'damaged.png'
+        bad_wall_png.parent.mkdir(parents=True, exist_ok=True)
+        for label, payload in damaged_pngs.items():
+            with self.subTest(damaged_png=label):
+                (part_root / 'env' / 'part_up.png').write_bytes(payload)
+                with self.assertWarnsRegex(UserWarning, r"cannot read Q2 skybox face 'up'"):
+                    dmg_sky_bsp = render.BSP(part_bsp_path)
+                self.assertEqual(set(dmg_sky_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
+
+                bad_wall_png.write_bytes(payload)
+                with warnings.catch_warnings(record=True) as caught_wall:
+                    warnings.simplefilter('always')
+                    dmg_wall_bsp = render.BSP(bad_wall_bsp_path)
+                wall_msgs = [str(w.message) for w in caught_wall]
+                self.assertTrue(
+                    any('cannot read PNG texture' in m for m in wall_msgs),
+                    f'expected unreadable PNG warning, got {wall_msgs!r}',
+                )
+                self.assertIn('bktex/damaged', dmg_wall_bsp.missing_textures)
+                np.testing.assert_allclose(self._render_wall(dmg_wall_bsp, intensity=1.0)[16, 16], [64, 64, 64], atol=2)
 
 
 if __name__ == '__main__':

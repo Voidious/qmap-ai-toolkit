@@ -103,7 +103,9 @@ if [ "$GAME" = "q2" ]; then
     fi
     [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     if [ "${TEXCHECK:-0}" = "1" ]; then
-        python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"
+        TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json")
+        [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
+        python3 "$QMAP/texcheck.py" "${TEXCHECK_ARGS[@]}"
     fi
     if [ "$PAK" != "0" ]; then
         PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
@@ -151,6 +153,8 @@ else
         [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     fi
     if [ "${TEXCHECK:-0}" = "1" ]; then
-        python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --report "$N.texcheck.json"
+        TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --report "$N.texcheck.json")
+        [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
+        python3 "$QMAP/texcheck.py" "${TEXCHECK_ARGS[@]}"
     fi
 fi

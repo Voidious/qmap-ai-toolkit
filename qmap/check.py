@@ -2,9 +2,9 @@
 
 - every spawn stands on floor with player clearance, spacing, mutual sightlines, and clearance from active MP brush movers (`func_plat` pits/shafts, closed/swept doors, gates, buttons, `func_train` paths), active `trigger_hurt` volumes, and Q2 `64x64` `dmspot` pads (SP starts checked against initial mover solids only in `--mode sp`)
 - walking/jumping/swimming/teleport/push graph: every spawn reaches every other (`clip()` brushes apply to `PLAYER_AIR` while keeping visual `AIR` / sightlines unblocked)
-- liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement
+- liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement; vertical liquid faces bordering open air are flagged under `UNCONTAINED LIQUIDS:` (opt out with `open_sides=` / `waterfall=True`)
 - unreached floor at all heights (excluding hook-only perches)
-- item floor margins, reachability, overlaps, and hook-only perches
+- item floor margins, reachability, overlaps (including teleporter source pads/collars/frames and destinations), and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width (exempting SP secret alcoves and touch `func_button` alcoves)
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
@@ -13,11 +13,11 @@
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
 - arch_door trims: verifies `arch_door(..., trim=True)` ring brushes (`z1 + 10`) do not protrude above walkable upper floors
-- panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms
+- panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms, and have continuous solid non-sky wall backing behind at least one broad face (unless `freestanding=True`)
 - sky curtains: vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
 - leftover blockout textures: warns when a map mixes custom non-blockout textures with leftover `bk_*` / `*bk_tele` / `sky_bk` / `*_bk` blockout textures on world surfaces, `EDGE_TEX`, wall lamps, inlays, movers, liquids, decals, arch trims, teleporter fixtures, or architectural primitives
-- runtime mechanics: conservative swept storage, clip-aware `PLAYER_AIR` player-hull checks (rider headroom, touch-button stances, `tele_pit` opening headroom, teleporter source/exit stances, exit runways & ledge-drop margins, and Q1 elevated `drop_in` clearance/arc), visual-only structural backing/enclosure (`func_button`, `tele_recess`, `tele_gate`, `tele_pit`) & shootable-button exposure, room-side outer frame and threshold mat clearance, and destination-vs-trigger loop checks
+- runtime mechanics: conservative swept storage, clip-aware `PLAYER_AIR` player-hull checks (rider headroom, touch-button stances, `tele_pit` opening headroom & recessed trigger depth, teleporter source/exit stances, exit runways & ledge-drop margins, and Q1 elevated `drop_in` clearance/arc), visual-only structural backing/enclosure (`func_button`, `tele_recess`, `tele_gate`, `tele_pit`) & shootable-button exposure, room-side outer frame and threshold mat clearance, and destination-vs-trigger loop checks
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, per-skill monster HP vs. non-secret usable ammo nominal damage ratio budget audit, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` & `tele_pad()` checks, Q2 `g_func.c` mover / `func_train` checks, OpenRA2 per-arena scoping, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
@@ -1226,7 +1226,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         else:
             mount_sources = []
 
-        backing_mats = ('wall', 'ramp', 'stair', 'flank')
+        backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank')
         best_grid = None
         for f, zlo, zhi in floor_bands:
             mounted_planes = []
@@ -1960,11 +1960,12 @@ def check_arch_trims(d, game=None):
 
 def check_panels(d):
     """Detect `panel()` decals (`decals`) clipped by flat ceilings, sloped/vaulted ceilings, grid
-    solids, or prisms.
+    solids, or prisms, or lacking continuous solid wall backing behind either broad face.
 
     Skips coarse 16u `'ceil_slope'` and `'diag'` stand-ins in `cols` and tests exact `sloped_ceils`
     planes and `prisms` polygons so panels mounted cleanly under sloped eaves or beside chamfers
-    do not false-positive.
+    do not false-positive. Pass `freestanding=True` on `panel()` to opt out of wall backing for
+    intentional mid-air hanging banners.
     """
     decals = d.get('decals') or []
     if not decals:
@@ -1977,8 +1978,103 @@ def check_panels(d):
     prisms = d.get('prisms') or []
     findings = []
 
+    def _has_broad_face_backing(axis, face_coord, side_sign, u0, u1, pz0_req, pz1_req):
+        if u1 - u0 <= 1e-6 or pz1_req - pz0_req <= 1e-6:
+            return False
+        n_probe = face_coord + side_sign * 0.25
+        u_origin = ymin if axis == 0 else xmin
+        cuts = [u0, u1]
+        k0 = math.floor((u0 - u_origin + 1e-6) / cell) + 1
+        k1 = math.ceil((u1 - u_origin - 1e-6) / cell)
+        for k in range(k0, k1):
+            cu = u_origin + k * cell
+            if u0 + 1e-6 < cu < u1 - 1e-6:
+                cuts.append(cu)
+        for P, pz0, pz1, _pkind in prisms:
+            if pz1 <= pz0_req + 0.01 or pz0 >= pz1_req - 0.01 or len(P) < 3:
+                continue
+            for p_a, p_b in zip(P, P[1:] + P[:1]):
+                na, nb = p_a[axis], p_b[axis]
+                ua_e, ub_e = p_a[1 - axis], p_b[1 - axis]
+                if (na - n_probe) * (nb - n_probe) <= 1e-12:
+                    dn = nb - na
+                    if abs(dn) > 1e-9:
+                        t = (n_probe - na) / dn
+                        if -1e-6 <= t <= 1.0 + 1e-6:
+                            u_hit = ua_e + t * (ub_e - ua_e)
+                            if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                cuts.append(u_hit)
+                    elif abs(na - n_probe) <= 1e-6:
+                        for u_hit in (ua_e, ub_e):
+                            if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                cuts.append(u_hit)
+        for sc in sloped_ceils:
+            sr = sc[0]
+            s_n0, s_n1 = (sr[0], sr[2]) if axis == 0 else (sr[1], sr[3])
+            if not (s_n0 - 1e-6 <= n_probe <= s_n1 + 1e-6):
+                continue
+            s_u0, s_u1 = (sr[1], sr[3]) if axis == 0 else (sr[0], sr[2])
+            for u_hit in (s_u0, s_u1):
+                if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                    cuts.append(u_hit)
+        cuts.sort()
+        uniq = [cuts[0]]
+        for c in cuts[1:]:
+            if c - uniq[-1] > 1e-5:
+                uniq.append(c)
+        for ua, ub in zip(uniq, uniq[1:]):
+            if ub - ua <= 1e-5:
+                continue
+            um = (ua + ub) / 2.0
+            px, py = (n_probe, um) if axis == 0 else (um, n_probe)
+            spans = []
+            gi = math.floor((px - xmin) / cell)
+            gj = math.floor((py - ymin) / cell)
+            if 0 <= gi < nx and 0 <= gj < ny:
+                for a, b, m in cols[gi][gj]:
+                    if m in NON_SUPPORT_MATS or m in ('ceil_slope', 'diag'):
+                        continue
+                    if a < pz1_req - 0.01 and b > pz0_req + 0.01:
+                        spans.append((max(pz0_req, float(a)), min(pz1_req, float(b))))
+            for P, pz0, pz1, _pkind in prisms:
+                if pz1 <= pz0_req + 0.01 or pz0 >= pz1_req - 0.01:
+                    continue
+                if poly_pt_dist(P, px, py) <= 1e-6:
+                    spans.append((max(pz0_req, float(pz0)), min(pz1_req, float(pz1))))
+            for sc in sloped_ceils:
+                sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+                if not (sr[0] - 1e-6 <= px <= sr[2] + 1e-6 and sr[1] - 1e-6 <= py <= sr[3] + 1e-6):
+                    continue
+                su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+                u_pos = px if s_axis == 'x' else py
+                run = su1 - su0
+                if run <= 1e-6:
+                    continue
+                z_sl = (
+                    s_zlo + (s_zhi - s_zlo) * (u_pos - su0) / run
+                    if s_sg > 0
+                    else s_zlo + (s_zhi - s_zlo) * (su1 - u_pos) / run
+                )
+                if z_sl < pz1_req - 0.01 and s_topz > pz0_req + 0.01:
+                    spans.append((max(pz0_req, float(z_sl)), min(pz1_req, float(s_topz))))
+            if not spans:
+                return False
+            spans.sort()
+            cur_a, cur_b = spans[0]
+            if cur_a > pz0_req + 0.01:
+                return False
+            for sa, sb in spans[1:]:
+                if sa > cur_b + 0.01:
+                    return False
+                if sb > cur_b:
+                    cur_b = sb
+            if cur_b < pz1_req - 0.01:
+                return False
+        return True
+
     for idx, dc in enumerate(decals):
         x0, y0, z0, x1, y1, z1, tex = dc[:7]
+        freestanding = bool(dc[8]) if len(dc) > 8 else False
         x0, x1 = (float(min(x0, x1)), float(max(x0, x1)))
         y0, y1 = (float(min(y0, y1)), float(max(y0, y1)))
         z0, z1 = (float(min(z0, z1)), float(max(z0, z1)))
@@ -2037,11 +2133,227 @@ def check_panels(d):
                 reasons.append(f'clips prism #{pidx} ({pkind or "wall"}, z={pz0:g}..{pz1:g})')
                 break
 
+        if not freestanding and not oob:
+            if x1 - x0 <= y1 - y0:
+                backed = (
+                    _has_broad_face_backing(0, x0, -1, y0, y1, z0, z1)
+                    or _has_broad_face_backing(0, x1, 1, y0, y1, z0, z1)
+                )
+            else:
+                backed = (
+                    _has_broad_face_backing(1, y0, -1, x0, x1, z0, z1)
+                    or _has_broad_face_backing(1, y1, 1, x0, x1, z0, z1)
+                )
+            if not backed:
+                reasons.append(
+                    'lacks continuous solid wall backing behind either broad face '
+                    '(add backing wall or pass freestanding=True)'
+                )
+
         if reasons:
             findings.append(
                 f'panel #{idx} {tex!r} ({x0:g},{y0:g},{z0:g})..({x1:g},{y1:g},{z1:g}): '
                 + '; '.join(reasons)
             )
+    return findings
+
+
+def check_liquids(d, game=None):
+    """Detect uncontained `liquid()` vertical faces bordering open air.
+
+    For each valid liquid volume `(rect, z0, z1, tex)` in `liquids`, inspects all 4 vertical
+    edges across `[z0, z1]`. Any edge segment where the liquid interior is not buried in solid
+    and the immediately adjacent exterior contains open air (neither grid solid, prism, sloped
+    ceiling, nor another liquid of the same kind covering that Z band) is reported so freestanding
+    "aquarium walls" are caught before playtesting. Opt out intentional waterfalls via
+    `liquid(..., open_sides=...)` or `liquid(..., waterfall=True)` (`liquid_meta`).
+    """
+    raw_liquids = d.get('liquids') or []
+    if not raw_liquids:
+        return []
+    gname, _gspec = resolve_game(d, game=game)
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    cols = d['cols']
+    sloped_ceils = d.get('sloped_ceils') or []
+    prisms = d.get('prisms') or []
+    liq_contents_map = d.get('liquid_contents') if isinstance(d.get('liquid_contents'), dict) else {}
+    liq_meta_map = d.get('liquid_meta') if isinstance(d.get('liquid_meta'), dict) else {}
+
+    parsed = []
+    for idx, entry in enumerate(raw_liquids):
+        r, lz0, lz1, tex = entry[:4]
+        lz0_f, lz1_f = float(lz0), float(lz1)
+        if lz1_f <= lz0_f:
+            continue
+        raw_contents = entry[4] if len(entry) > 4 else liq_contents_map.get(tex)
+        kind = liquid_kind(tex, game=gname, contents=raw_contents)
+        if kind is None:
+            continue
+        x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
+        y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
+        if x1 <= x0 + 1e-6 or y1 <= y0 + 1e-6:
+            continue
+        lmeta = liq_meta_map.get(str(idx)) or liq_meta_map.get(idx) or {}
+        parsed.append((idx, (x0, y0, x1, y1), lz0_f, lz1_f, tex, kind, lmeta))
+    if not parsed:
+        return []
+
+    def _sub_intervals(base, subs):
+        cur = list(base)
+        for sa, sb in subs:
+            if sb <= sa + 0.01:
+                continue
+            nxt = []
+            for ba, bb in cur:
+                if sb <= ba + 0.01 or sa >= bb - 0.01:
+                    nxt.append((ba, bb))
+                else:
+                    if sa > ba + 0.01:
+                        nxt.append((ba, sa))
+                    if sb < bb - 0.01:
+                        nxt.append((sb, bb))
+            cur = nxt
+            if not cur:
+                break
+        return cur
+
+    def _solid_spans(px, py, z0, z1):
+        gi = math.floor((px - xmin) / cell)
+        gj = math.floor((py - ymin) / cell)
+        if not (0 <= gi < nx and 0 <= gj < ny):
+            return [(z0, z1)]
+        spans = []
+        for a, b, m in cols[gi][gj]:
+            if m in ('ceil_slope', 'diag', 'lamp'):
+                continue
+            if a < z1 - 0.01 and b > z0 + 0.01:
+                spans.append((max(z0, float(a)), min(z1, float(b))))
+        for P, pz0, pz1, _pkind in prisms:
+            if pz1 <= z0 + 0.01 or pz0 >= z1 - 0.01:
+                continue
+            if poly_pt_dist(P, px, py) <= 1e-6:
+                spans.append((max(z0, float(pz0)), min(z1, float(pz1))))
+        for sc in sloped_ceils:
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            if not (sr[0] - 1e-6 <= px <= sr[2] + 1e-6 and sr[1] - 1e-6 <= py <= sr[3] + 1e-6):
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            u_pos = px if s_axis == 'x' else py
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            z_sl = (
+                s_zlo + (s_zhi - s_zlo) * (u_pos - su0) / run
+                if s_sg > 0
+                else s_zlo + (s_zhi - s_zlo) * (su1 - u_pos) / run
+            )
+            if z_sl < z1 - 0.01 and s_topz > z0 + 0.01:
+                spans.append((max(z0, float(z_sl)), min(z1, float(s_topz))))
+        return spans
+
+    def _same_liquid_spans(px, py, z0, z1, kind, skip_idx):
+        spans = []
+        for oidx, (ox0, oy0, ox1, oy1), olz0, olz1, _otex, okind, _ometa in parsed:
+            if oidx == skip_idx or okind != kind:
+                continue
+            if (ox0 - 1e-6 <= px <= ox1 + 1e-6 and oy0 - 1e-6 <= py <= oy1 + 1e-6
+                    and olz0 < z1 - 0.01 and olz1 > z0 + 0.01):
+                spans.append((max(z0, olz0), min(z1, olz1)))
+        return spans
+
+    findings = []
+    for idx, (x0, y0, x1, y1), lz0, lz1, tex, kind, lmeta in parsed:
+        if lmeta.get('waterfall'):
+            continue
+        allowed_open = set(lmeta.get('open_sides') or ())
+        edges = (
+            ('-x', 0, x0, -1, y0, y1),
+            ('+x', 0, x1, 1, y0, y1),
+            ('-y', 1, y0, -1, x0, x1),
+            ('+y', 1, y1, 1, x0, x1),
+        )
+        for side_name, axis, edge_coord, out_sign, u0, u1 in edges:
+            if side_name in allowed_open or u1 - u0 <= 1e-6:
+                continue
+            in_n = edge_coord - out_sign * 0.25
+            out_n = edge_coord + out_sign * 0.25
+            u_origin = ymin if axis == 0 else xmin
+            cuts = [u0, u1]
+            k0 = math.floor((u0 - u_origin + 1e-6) / cell) + 1
+            k1 = math.ceil((u1 - u_origin - 1e-6) / cell)
+            for k in range(k0, k1):
+                cu = u_origin + k * cell
+                if u0 + 1e-6 < cu < u1 - 1e-6:
+                    cuts.append(cu)
+            for oidx, (ox0, oy0, ox1, oy1), olz0, olz1, _otex, okind, _ometa in parsed:
+                if oidx == idx or okind != kind or olz1 <= lz0 + 0.01 or olz0 >= lz1 - 0.01:
+                    continue
+                on0, on1 = (ox0, ox1) if axis == 0 else (oy0, oy1)
+                if not (on0 - 1e-6 <= out_n <= on1 + 1e-6):
+                    continue
+                ou0, ou1 = (oy0, oy1) if axis == 0 else (ox0, ox1)
+                for cu in (ou0, ou1):
+                    if u0 + 1e-6 < cu < u1 - 1e-6:
+                        cuts.append(cu)
+            for P, pz0, pz1, _pkind in prisms:
+                if pz1 <= lz0 + 0.01 or pz0 >= lz1 - 0.01 or len(P) < 3:
+                    continue
+                for n_line in (in_n, out_n):
+                    for p_a, p_b in zip(P, P[1:] + P[:1]):
+                        na, nb = p_a[axis], p_b[axis]
+                        ua_e, ub_e = p_a[1 - axis], p_b[1 - axis]
+                        if (na - n_line) * (nb - n_line) <= 1e-12:
+                            dn = nb - na
+                            if abs(dn) > 1e-9:
+                                t = (n_line - na) / dn
+                                if -1e-6 <= t <= 1.0 + 1e-6:
+                                    u_hit = ua_e + t * (ub_e - ua_e)
+                                    if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                        cuts.append(u_hit)
+                            elif abs(na - n_line) <= 1e-6:
+                                for u_hit in (ua_e, ub_e):
+                                    if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                        cuts.append(u_hit)
+            cuts.sort()
+            uniq = [cuts[0]]
+            for c in cuts[1:]:
+                if c - uniq[-1] > 1e-5:
+                    uniq.append(c)
+
+            runs = []
+            for ua, ub in zip(uniq, uniq[1:]):
+                if ub - ua <= 1e-5:
+                    continue
+                um = (ua + ub) / 2.0
+                in_x, in_y = (in_n, um) if axis == 0 else (um, in_n)
+                out_x, out_y = (out_n, um) if axis == 0 else (um, out_n)
+                active = _sub_intervals([(lz0, lz1)], _solid_spans(in_x, in_y, lz0, lz1))
+                if not active:
+                    continue
+                contained = (
+                    _solid_spans(out_x, out_y, lz0, lz1)
+                    + _same_liquid_spans(out_x, out_y, lz0, lz1, kind, idx)
+                )
+                exposed = _sub_intervals(active, contained)
+                if not exposed:
+                    continue
+                ez0 = min(a for a, _ in exposed)
+                ez1 = max(b for _, b in exposed)
+                if runs and ua <= runs[-1][1] + 1e-4:
+                    prev = runs[-1]
+                    runs[-1] = (prev[0], ub, min(prev[2], ez0), max(prev[3], ez1))
+                else:
+                    runs.append((ua, ub, ez0, ez1))
+            axis_lbl = 'x' if axis == 0 else 'y'
+            span_lbl = 'y' if axis == 0 else 'x'
+            for ru0, ru1, rez0, rez1 in runs:
+                findings.append(
+                    f'liquid #{idx} {tex!r} ({kind}) uncontained {side_name} face at '
+                    f'{axis_lbl}={edge_coord:g}, {span_lbl} {ru0:g}..{ru1:g}, '
+                    f'z {rez0:g}..{rez1:g} borders open air '
+                    f'(extend liquid() wall-to-wall into solid, or pass open_sides=({side_name!r},) / waterfall=True)'
+                )
     return findings
 
 
@@ -2850,7 +3162,7 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena'):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena', notes=None):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
@@ -3415,6 +3727,31 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                         f"teleporter #{index}: tele_pit recessed enclosure breached on {', '.join(breaches)} "
                         f"(need >= {cell}u solid seal around/below pit at z={pit_floor}..{rim_z})"
                     )
+                if not is_q2:
+                    tmeta_p = (d.get('tele_meta') or {}).get(str(index)) or (d.get('tele_meta') or {}).get(index) or {}
+                    trig_h = tmeta_p.get('height')
+                    if trig_h is None:
+                        trig_h = fixture.get('height')
+                    if trig_h is None:
+                        trig_h = 72
+                    trig_top = float(pit_floor) + float(trig_h)
+                    if trig_top >= float(rim_z) - SP_TRIGGER_HURT_Z_PAD - 1e-6:
+                        findings.append(
+                            f'teleporter #{index}: recessed tele_pit (depth={depth}) has trigger top at '
+                            f'z={trig_top:g} >= rim_z - {SP_TRIGGER_HURT_Z_PAD:g} '
+                            f'({float(rim_z) - SP_TRIGGER_HURT_Z_PAD:g}) '
+                            f'(Quake SV_LinkEdict +/-1u absbox growth triggers prematurely when walking flat on '
+                            f'the rim/collar; reduce height below {depth - SP_TRIGGER_HURT_Z_PAD:g} so trigger '
+                            f'sits more than {SP_TRIGGER_HURT_Z_PAD:g}u below rim_z)'
+                        )
+                    elif notes is not None:
+                        pw_p, ph_p = px1 - px0, py1 - py0
+                        if min(pw_p, ph_p) < 80:
+                            notes.append(
+                                f'teleporter #{index}: recessed tele_pit is {pw_p}x{ph_p} '
+                                f'(only {min(pw_p, ph_p) - 32}u center drop window for a 32x32 player hull; '
+                                f'use >= 96x96 — or >= 80x80 — for reliable sprint drop-in, or depth=0 for a flush 64x64 pad)'
+                            )
             if fixture.get('frame'):
                 px0, py0, px1, py1 = prect
                 collar_checks = (
@@ -4424,21 +4761,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         th = _tele_height(tidx)
         tz0, tz1 = float(z), float(z) + th
         TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
-        for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
-            for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
-                TELEPORTS[(i, j, z)] = dest
         i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
         i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
         j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
         j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
         for i in range(i0, i1):
-            cx_ = XMIN + i * C + C / 2.0
-            if not (r[0] <= cx_ < r[2]):
+            cx0 = XMIN + i * C
+            if min(cx0 + C, r[2]) - max(cx0, r[0]) < C / 2.0 - 1e-6:
                 continue
             for j in range(j0, j1):
-                cy_ = YMIN + j * C + C / 2.0
-                if not (r[1] <= cy_ < r[3]):
+                cy0 = YMIN + j * C
+                if min(cy0 + C, r[3]) - max(cy0, r[1]) < C / 2.0 - 1e-6:
                     continue
+                TELEPORTS[(i, j, z)] = dest
                 TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
                 for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
@@ -10643,6 +10978,129 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for sp in spawns:
                 if abs(it[3] - sp[2]) < 48 and math.dist(it[1:3], sp[:2]) < 72:
                     iprob.append(f'{it[5]} at {it[1:4]} sits on spawn {sp[4]}')
+        # Item vs teleporter source pads/triggers/collars/frames and destinations
+        tele_src_zones = []
+        tele_dest_map = {}
+        dest_half = 32.0 if is_q2 else 16.0
+        dest_note = '64x64 Q2 dmspot' if is_q2 else '32x32 landing hull'
+        fixture_by_idx = {
+            fx['index']: fx for fx in (d.get('tele_fixtures') or []) if 'index' in fx
+        }
+        for tidx, entry in enumerate(d.get('teleports') or []):
+            tr, tz = entry[0], float(entry[1])
+            tx0, ty0, tx1, ty1 = float(tr[0]), float(tr[1]), float(tr[2]), float(tr[3])
+            fx = fixture_by_idx.get(tidx)
+            gkey = ('tele_src', tidx)
+            if fx is None:
+                zrect = (tx0, ty0, tx1, ty1)
+                if is_q2:
+                    tcx, tcy = (tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0
+                    zrect = (min(tx0, tcx - 32.0), min(ty0, tcy - 32.0),
+                             max(tx1, tcx + 32.0), max(ty1, tcy + 32.0))
+                tele_src_zones.append((
+                    zrect, tz,
+                    f'teleporter #{tidx} source ({tx0:g},{ty0:g})..({tx1:g},{ty1:g})',
+                    gkey,
+                ))
+            elif fx.get('shape') == 'pad':
+                px0, py0, px1, py1 = (float(v) for v in fx['rect'])
+                pad_z = float(fx.get('pad_z', fx['z']))
+                has_collar = bool(fx.get('frame')) and not fx.get('plinth', 0)
+                if has_collar:
+                    crect = (min(tx0, px0 - 16.0), min(ty0, py0 - 16.0),
+                             max(tx1, px1 + 16.0), max(ty1, py1 + 16.0))
+                    desc = f'tele_pad #{tidx} / 16u collar ({px0:g},{py0:g})..({px1:g},{py1:g})'
+                else:
+                    crect = (min(tx0, px0), min(ty0, py0), max(tx1, px1), max(ty1, py1))
+                    desc = f'tele_pad #{tidx} ({px0:g},{py0:g})..({px1:g},{py1:g})'
+                tele_src_zones.append((crect, pad_z, desc, gkey))
+            elif fx.get('shape') == 'pit':
+                px0, py0, px1, py1 = (float(v) for v in fx['rect'])
+                rim_z = float(fx['z'])
+                pit_floor = float(fx.get('pit_floor', rim_z - fx.get('depth', 0)))
+                pit_rect = (min(tx0, px0), min(ty0, py0), max(tx1, px1), max(ty1, py1))
+                tele_src_zones.append((
+                    pit_rect, pit_floor,
+                    f'tele_pit #{tidx} ({px0:g},{py0:g})..({px1:g},{py1:g})',
+                    gkey,
+                ))
+                if fx.get('frame'):
+                    tele_src_zones.append((
+                        (px0 - 16.0, py0 - 16.0, px1 + 16.0, py1 + 16.0), rim_z,
+                        f'tele_pit #{tidx} 16u rim collar ({px0:g},{py0:g})..({px1:g},{py1:g})',
+                        gkey,
+                    ))
+            else:
+                fkind = 'tele_recess' if fx.get('recess') else 'tele_gate'
+                n_axis = 0 if fx['side'].endswith('x') else 1
+                n_sign = -1 if fx['side'].startswith('-') else 1
+                wall = float(fx['center'][n_axis])
+                across = float(fx['center'][1 - n_axis])
+                fz = float(fx['z'])
+                frame_depth = 8.0 if fx.get('recess') else 16.0
+                n0, n1 = sorted((wall, wall - n_sign * frame_depth))
+                frame_rect = (
+                    (n0, across - 48.0, n1, across + 48.0)
+                    if n_axis == 0
+                    else (across - 48.0, n0, across + 48.0, n1)
+                )
+                tele_src_zones.append((frame_rect, fz, f'{fkind} #{tidx} outer frame', gkey))
+                tele_src_zones.append(((tx0, ty0, tx1, ty1), tz, f'{fkind} #{tidx} trigger', gkey))
+                if is_q2 and not fx.get('recess'):
+                    pad_n = wall - n_sign * 32.0
+                    gpx, gpy = (pad_n, across) if n_axis == 0 else (across, pad_n)
+                    tele_src_zones.append((
+                        (gpx - 32.0, gpy - 32.0, gpx + 32.0, gpy + 32.0), fz,
+                        f'{fkind} #{tidx} 64x64 Q2 dmspot pad',
+                        gkey,
+                    ))
+            tdx, tdy, tdz = float(entry[2]), float(entry[3]), float(entry[4])
+            dkey = (round(tdx, 2), round(tdy, 2), round(tdz, 2))
+            tele_dest_map.setdefault(
+                dkey,
+                (tdx, tdy, tdz, f'teleporter #{tidx} destination at ({tdx:g},{tdy:g},{tdz:g}) ({dest_note})'),
+            )
+        for midx, mentry in enumerate(d.get('misc_teleporters') or []):
+            mtx, mty, mtz, mdx, mdy, mdz, _mang = _parse_misc_teleporter(mentry)
+            tele_src_zones.append((
+                (float(mtx) - 32.0, float(mty) - 32.0, float(mtx) + 32.0, float(mty) + 32.0),
+                float(mtz),
+                f'misc_teleporter #{midx} pad ({mtx:g},{mty:g},{mtz:g})',
+                ('misc_src', midx),
+            ))
+            dkey = (round(float(mdx), 2), round(float(mdy), 2), round(float(mdz), 2))
+            tele_dest_map.setdefault(
+                dkey,
+                (float(mdx), float(mdy), float(mdz),
+                 f'misc_teleporter #{midx} destination at ({mdx:g},{mdy:g},{mdz:g}) ({dest_note})'),
+            )
+        for dname, spec in sorted((d.get('tele_dests') or {}).items()):
+            sdx, sdy, sdz = float(spec['dx']), float(spec['dy']), float(spec['dz'])
+            dkey = (round(sdx, 2), round(sdy, 2), round(sdz, 2))
+            tele_dest_map[dkey] = (
+                sdx, sdy, sdz,
+                f"tele_dest '{dname}' at ({sdx:g},{sdy:g},{sdz:g}) ({dest_note})",
+            )
+        tele_dest_zones = list(tele_dest_map.values())
+        if tele_src_zones or tele_dest_zones:
+            for _cls, ix, iy, iz, _flags, eff_lab, _spec in resolved_items:
+                ix0, iy0 = float(ix) - item_half, float(iy) - item_half
+                ix1, iy1 = float(ix) + item_half, float(iy) + item_half
+                iz_f = float(iz)
+                seen_src = set()
+                for (zx0, zy0, zx1, zy1), zz, zdesc, gkey in tele_src_zones:
+                    if gkey in seen_src:
+                        continue
+                    if (abs(iz_f - zz) < 48.0 - 1e-6
+                            and ix0 < zx1 - 1e-6 and ix1 > zx0 + 1e-6
+                            and iy0 < zy1 - 1e-6 and iy1 > zy0 + 1e-6):
+                        seen_src.add(gkey)
+                        iprob.append(f'{eff_lab} at ({ix},{iy},{iz}) overlaps {zdesc}')
+                for dx, dy, dz, ddesc in tele_dest_zones:
+                    if (abs(iz_f - dz) < 48.0 - 1e-6
+                            and ix0 < dx + dest_half - 1e-6 and ix1 > dx - dest_half + 1e-6
+                            and iy0 < dy + dest_half - 1e-6 and iy1 > dy - dest_half + 1e-6):
+                        iprob.append(f'{eff_lab} at ({ix},{iy},{iz}) overlaps {ddesc}')
         out('items:', dict(Counter(it[5] for it in resolved_items)))
         groups = {}
         for cls, x, y, z, flags, eff_lab, item_spec in resolved_items:
@@ -11338,6 +11796,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         else:
             out(f"panels: all {len(d['decals'])} clear")
 
+    # ---------------------------------------------------------------- uncontained liquid() vertical faces
+    uncontained_liquids = check_liquids(d, game=gname)
+    if d.get('liquids'):
+        if uncontained_liquids:
+            out(f'UNCONTAINED LIQUIDS: {len(uncontained_liquids)} vertical liquid face(s) bordering open air:')
+            for ul in uncontained_liquids:
+                out('  - ' + ul)
+        else:
+            out(f"liquids: all {len(d['liquids'])} contained")
+
     # ---------------------------------------------------------------- vertical sky drop-curtains
     sky_curtains = check_sky_curtains(d)
     has_sky_cells = any(
@@ -11388,15 +11856,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for bnote in sp_budget['notes']:
             out('  note: ' + bnote)
 
+    mechanics_notes = []
     mechanics_bad = check_mechanics(
         d, game=gname,
         sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
         air=AIR, player_air=PLAYER_AIR,
         mode=mode,
+        notes=mechanics_notes,
     )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)
+    for note in mechanics_notes:
+        out('  note: ' + note)
     if d.get('movers'):
         if mode != 'sp':
             out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
@@ -11444,6 +11916,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         monster_problems=monster_problems,
         wiring_warnings=wiring_warns,
         mechanics=mechanics_bad,
+        mechanics_notes=mechanics_notes,
         problems=problems,
         item_problems=iprob,
         traps=trap_groups,
@@ -11460,6 +11933,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         arch_backing=arch_backing_bad,
         arch_trims=arch_trim_bad,
         panel_problems=panel_problems,
+        uncontained_liquids=uncontained_liquids,
         sky_curtains=sky_curtains,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
@@ -11476,6 +11950,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]'
+    if '-h' in args or '--help' in args:
+        print(usage)
+        if __doc__:
+            print()
+            print(__doc__.strip())
+        sys.exit(0)
     min_prism_sep = DEFAULT_MIN_PRISM_SEP
     game = None
     mode = 'arena'
@@ -11511,7 +11992,7 @@ def main(argv=None):
         sp_budget_profile = args[idx + 1]
         del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]', file=sys.stderr)
+        print(usage, file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)

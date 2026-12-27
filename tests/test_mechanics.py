@@ -402,9 +402,9 @@ door((-64,0,64,16),0,128,sym=False)
             self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', output.getvalue())
             self.assertIn('RUNTIME CHANGES BY CLASS: func_door +1/-1', output.getvalue())
             self.assertIn('EXCLUDED from static collision result', output.getvalue())
-            second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
+            second.write_text(first.read_text().replace('bk_door', 'bk_trim'))
             self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
-            second.write_text(first.read_text().replace('bk_base', 'clip').replace('bk_trim', 'clip'))
+            second.write_text(first.read_text().replace('bk_door', 'clip').replace('bk_trim', 'clip'))
             self.assertNotEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
             records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
             self.assertEqual(records[0][2]['speed'], '150')
@@ -1909,7 +1909,7 @@ placed_shaft = tele_pit((-64, -64, 0, 0), 0, 320, 0, 0, 0, depth=0, frame=None, 
             self.assertEqual(tpl['placed_shaft'], [(-64, -64, 0, 0)])
             self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
             self.assertTrue(all(fx['shape'] == 'pit' for fx in tpl['TELE_FIXTURES']))
-            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 24, 32, 32])
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 16, 32, 32])
             source, _, data = _build_and_dump(tpl, temporary)
             _, warnings, _ = _parse_map_clean(source)
             self.assertEqual(warnings, [])
@@ -1956,6 +1956,242 @@ tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=0, sym=False)
         d_low = _dump_template_data(_load_template('none', layout_src=layout_low, items_src='', bounds='auto'))
         f_low = check.check_mechanics(d_low)
         self.assertTrue(any('tele_pit opening obstructed' in f for f in f_low), f_low)
+
+    def test_tele_pit_recessed_trigger_defaults_height_inset_and_checks(self):
+        """Regression tests for CDEFG-173: recessed tele_pit defaults, height>=8, inset, and check_mechanics()."""
+        # 1. Defaults keep recessed trigger tops strictly below rim_z across depth=16/32/48/64,
+        #    and inset=8 / inset=16 shrink trigger_teleport cleanly inside >=80x80 pits.
+        layout = """
+carve((-512, -512, 512, 512), 0, 256, 'hall', sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(416, 0, 0, 180, 'sE', sym=False)
+tele_dest('exit_n', 0, 384, 0, 270, mat='bk_telemat', sym=False)
+tele_pit((-352, -352, -256, -256), 0, dest='exit_n', depth=16, sym=False)
+tele_pit((-192, -352, -96, -256), 0, dest='exit_n', depth=32, sym=False)
+tele_pit((-32, -352, 64, -256), 0, dest='exit_n', depth=48, sym=False)
+tele_pit((128, -352, 224, -256), 0, dest='exit_n', depth=64, sym=False)
+tele_pit((-352, 128, -256, 224), 0, dest='exit_n', depth=32, inset=16, sym=False)
+tele_pit((-176, 128, -96, 208), 0, dest='exit_n', depth=32, height=18, inset=8, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [8, 16, 32, 32, 16, 18])
+            self.assertEqual([fx['inset'] for fx in tpl['TELE_FIXTURES']], [0, 0, 0, 0, 16, 8])
+            source, _, data = _build_and_dump(tpl, td, 'tele_pit_cdefg173')
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            _, brushes, _ = texcheck.map_data(source)
+            trigs = [b for b in brushes if b['classname'] == 'trigger_teleport']
+            self.assertEqual(len(trigs), 6)
+            expected_boxes = [
+                ((-352, -352, -16), (-256, -256, -8)),
+                ((-192, -352, -32), (-96, -256, -16)),
+                ((-32, -352, -48), (64, -256, -16)),
+                ((128, -352, -64), (224, -256, -32)),
+                ((-336, 144, -32), (-272, 208, -16)),
+                ((-168, 136, -32), (-104, 200, -14)),
+            ]
+            for b, (exp_lo, exp_hi) in zip(trigs, expected_boxes):
+                for c_idx in range(3):
+                    self.assertAlmostEqual(float(b['lower'][c_idx]), float(exp_lo[c_idx]), places=3)
+                    self.assertAlmostEqual(float(b['upper'][c_idx]), float(exp_hi[c_idx]), places=3)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['mechanics'], [])
+            # All 6 pits are >= 80x80 -> zero narrow-pit advisory notes
+            self.assertEqual(res['mechanics_notes'], [])
+            self.assertEqual(texcheck.audit(source, wad_paths=[])['findings'], [])
+
+        # 2. Symmetric inset pit preserves inset on both halves and stays trap-free
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(sym=sym_mode):
+                layout_sym = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+spawn(384, 0, 0, 180, 's1')
+tele_dest('mid', 0, 0, 0, 90, mat='bk_telemat', sym=True)
+tele_pit((160, -160, 256, -64), 0, depth=64, inset=16, dest='mid', sym=True)
+"""
+                tpl_s = _load_template(sym_mode, layout_src=layout_sym, items_src='', bounds='auto')
+                self.assertEqual(len(tpl_s['teleports']), 2)
+                for trect, tfloor, *_ in tpl_s['teleports']:
+                    self.assertEqual(trect[2] - trect[0], 64)
+                    self.assertEqual(trect[3] - trect[1], 64)
+                    self.assertEqual(tfloor, -64)
+                res_s = check.check_map(_dump_template_data(tpl_s), quiet=True)
+                self.assertEqual(res_s['problems'], [])
+                self.assertEqual(res_s['traps'], [])
+                self.assertEqual(res_s['mechanics'], [])
+                self.assertEqual(res_s['mechanics_notes'], [])
+
+        # 3. check_mechanics() flags flush/over-tall/within-2u trigger on recessed Q1 tele_pit
+        #    (Quake SV_LinkEdict expands player and trigger absboxes by 1u each on Z),
+        #    and emits an advisory note (not a hard failure) on narrow 64x64 recessed pits.
+        for depth_val, height_val, expect_err in (
+            (16, 16, True),
+            (16, 24, True),
+            (16, 15, True),
+            (16, 14, True),
+            (16, 13, False),
+            (32, 32, True),
+            (32, 40, True),
+            (32, 31, True),
+            (32, 30, True),
+            (32, 29, False),
+            (16, 8, False),
+            (16, 12, False),
+            (32, 16, False),
+        ):
+            with self.subTest(depth=depth_val, height=height_val):
+                lay = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-48, -48, 48, 48), 0, 128, 0, 0, 0, depth={depth_val}, height={height_val}, sym=False)
+"""
+                d_h = _dump_template_data(_load_template('none', layout_src=lay, items_src='', bounds='auto'))
+                f_h = check.check_mechanics(d_h)
+                hit = [f for f in f_h if 'recessed tele_pit' in f and 'rim_z' in f]
+                self.assertEqual(bool(hit), expect_err, f_h)
+
+        # Narrow 64x64 recessed pit passes mechanics (hard=[]) and emits advisory mechanics_notes
+        lay_64 = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=32, sym=False)
+"""
+        res_64 = check.check_map(_dump_template_data(_load_template('none', layout_src=lay_64, items_src='', bounds='auto')), quiet=True)
+        self.assertEqual(res_64['mechanics'], [])
+        self.assertEqual(len(res_64['mechanics_notes']), 1)
+        self.assertIn('64x64', res_64['mechanics_notes'][0])
+        self.assertIn('96x96', res_64['mechanics_notes'][0])
+
+        # Q2 recessed tele_pit ignores Q1 trigger height check and narrow-pit note (fixed 64x64 dmspot pad)
+        lay_q2 = """
+GAME = 'q2'
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=16, height=16, sym=False)
+"""
+        res_q2 = check.check_map(_dump_template_data(_load_template('none', layout_src=lay_q2, items_src='', bounds='auto')), quiet=True)
+        self.assertEqual(res_q2['mechanics'], [])
+        self.assertEqual(res_q2['mechanics_notes'], [])
+
+        # 4. Validation errors on height and inset
+        tpl_v = _load_template('none', layout_src="carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        tpl_v['tele_dest']('ok_dest', 128, 0, 0, 0, sym=False)
+        for bad_call in (
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=0, height=8, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=16, height=4, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=-8, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=8.5, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=True, sym=False),
+            lambda: tpl_v['tele_pit']((-32, -32, 32, 32), 0, dest='ok_dest', depth=32, inset=24, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 32, 32), 0, dest='ok_dest', depth=32, inset=32, sym=False),
+        ):
+            with self.assertRaises(ValueError):
+                bad_call()
+
+    def test_mover_profile_brush_no_horizontal_mirror_on_neg_x_and_pos_y(self):
+        """Regression test for CDEFG-177: fit=True and center= orient U along viewer-right on all 4 vertical faces."""
+        layout = """
+carve((-512, -512, 512, 512), 0, 256, 'room', sym=False)
+# Two-sided doors (Y-thin like tdm_lockhouse_b2 and X-thin) with fit=True and center=
+door((-64, 16, 64, 32), 32, 160, tex='d_fit_y', fit=True, tex_px=128, sym=False)
+door((128, -64, 144, 64), 32, 160, tex='d_fit_x', fit=True, tex_px=128, sym=False)
+door((-80, -144, 80, -128), 0, 128, tex='d_ctr_y', center=(256, 128), sym=False)
+door((-144, -80, -128, 80), 0, 128, tex='d_ctr_x', center=(256, 128), sym=False)
+# All 4 cardinal buttons with fit=True and center=64 (angles 0/-x and 270/+y previously mirrored)
+button((496, -240, 512, -176), 32, 96, angle=0, target='t1', tex='bf_nx', fit=True, tex_px=64, sym=False)
+button((-240, 496, -176, 512), 32, 96, angle=90, target='t1', tex='bf_ny', fit=True, tex_px=64, sym=False)
+button((-512, -240, -496, -176), 32, 96, angle=180, target='t1', tex='bf_px', fit=True, tex_px=64, sym=False)
+button((-240, -512, -176, -496), 32, 96, angle=270, target='t1', tex='bf_py', fit=True, tex_px=64, sym=False)
+button((496, 176, 512, 240), 32, 96, angle=0, target='t1', tex='bc_nx', center=64, sym=False)
+button((176, 496, 240, 512), 32, 96, angle=90, target='t1', tex='bc_ny', center=64, sym=False)
+button((-512, 176, -496, 240), 32, 96, angle=180, target='t1', tex='bc_px', center=64, sym=False)
+button((176, -512, 240, -496), 32, 96, angle=270, target='t1', tex='bc_py', center=64, sym=False)
+# Wall-disguised doors (world_u=True) must stay unflipped and phase-locked to world masonry
+door((256, 256, 384, 272), 0, 128, targetname='t1', tex='d_world_y', world_u=True, sym=False)
+secret_door((256, -384, 272, -256), 0, 128, angle=90, tex='d_world_x', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        oriented_tex = {
+            'd_fit_y': ('fit', 128.0, 128.0),
+            'd_fit_x': ('fit', 128.0, 128.0),
+            'd_ctr_y': ('center', 256.0, 128.0),
+            'd_ctr_x': ('center', 256.0, 128.0),
+            'bf_nx': ('fit', 64.0, 64.0),
+            'bf_ny': ('fit', 64.0, 64.0),
+            'bf_px': ('fit', 64.0, 64.0),
+            'bf_py': ('fit', 64.0, 64.0),
+            'bc_nx': ('center', 64.0, 64.0),
+            'bc_ny': ('center', 64.0, 64.0),
+            'bc_px': ('center', 64.0, 64.0),
+            'bc_py': ('center', 64.0, 64.0),
+        }
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode), tempfile.TemporaryDirectory() as td:
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                mp, _, _ = _build_and_dump(ns, td, f'mover_uv_orient_{game_mode}')
+                _, brushes, _ = texcheck.map_data(mp)
+                checked_faces = 0
+                for b in brushes:
+                    if b['classname'] not in ('func_door', 'func_button', 'func_door_secret'):
+                        continue
+                    for f in b['faces']:
+                        if abs(f.normal[2]) > 0.5:
+                            continue
+                        leaf = f.texture.rsplit('/', 1)[-1]
+                        if leaf in oriented_tex:
+                            checked_faces += 1
+                            mode_t, pw, ph = oriented_tex[leaf]
+                            # Viewer standing in front of face looking at it: view_dir = -normal, up = +z
+                            # viewer_right = (-normal) x (0, 0, 1) = (-ny, nx, 0)
+                            vr_x, vr_y = -float(f.normal[1]), float(f.normal[0])
+                            verts = f.vertices
+                            uv = f.uv(verts)
+                            proj = verts[:, 0] * vr_x + verts[:, 1] * vr_y
+                            w_span = float(proj.max() - proj.min())
+                            h_span = float(verts[:, 2].max() - verts[:, 2].min())
+                            left_mask = proj <= proj.min() + 1e-3
+                            right_mask = proj >= proj.max() - 1e-3
+                            top_mask = verts[:, 2] >= verts[:, 2].max() - 1e-3
+                            bot_mask = verts[:, 2] <= verts[:, 2].min() + 1e-3
+                            u_left = float(uv[left_mask, 0].mean())
+                            u_right = float(uv[right_mask, 0].mean())
+                            v_top = float(uv[top_mask, 1].mean())
+                            v_bot = float(uv[bot_mask, 1].mean())
+                            # U axis points strictly along viewer-right (dot > 0, never mirrored)
+                            self.assertGreater(float(f.axes[0][0] * vr_x + f.axes[0][1] * vr_y), 0.0,
+                                               f'{leaf} {f.normal}: U axis must point along viewer-right')
+                            if mode_t == 'fit':
+                                self.assertAlmostEqual(u_left, 0.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(u_right, pw, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_top, 0.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_bot, ph, places=2, msg=f'{leaf} {f.normal}')
+                            else:
+                                self.assertAlmostEqual(u_left, (pw - w_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(u_right, (pw + w_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_top, (ph - h_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_bot, (ph + h_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                        elif leaf in ('d_world_y', 'd_world_x'):
+                            # world_u=True stays unflipped: U along +x (on +-y) or +y (on +-x), shift_u == 0
+                            self.assertAlmostEqual(float(f.shifts[0]), 0.0, places=3)
+                            exp_u = (0.0, 1.0, 0.0) if abs(f.normal[0]) > 0.9 else (1.0, 0.0, 0.0)
+                            for c_idx in range(3):
+                                self.assertAlmostEqual(float(f.axes[0][c_idx]), exp_u[c_idx], places=3)
+                # 4 two-sided doors (8 broad faces) + 8 buttons (8 front faces) = 16 oriented faces
+                self.assertEqual(checked_faces, 16)
+                # Confirm all Valve 220 faces on movers emit positive scale (su > 0, never negative scale)
+                map_text = mp.read_text()
+                for line in map_text.splitlines():
+                    if any(tok in line for tok in oriented_tex) and '[' in line:
+                        parts = line.rsplit(']', 1)[1].split()
+                        self.assertGreater(float(parts[1]), 0.0, line)
+                        self.assertGreater(float(parts[2]), 0.0, line)
+                if game_mode == 'q1':
+                    non_bk = [f for f in texcheck.audit(mp, wad_paths=[])['findings'] if f['code'] != 'leftover-blockout']
+                    self.assertEqual(non_bk, [])
 
     def test_tele_dest_shared_destinations_symmetry_and_wiring(self):
         # 1. Multiple triggers (2 pits + 1 wall gate + 1 raw teleporter) share ONE info_teleport_destination
@@ -2497,6 +2733,251 @@ spawn(128, 0, 0, 180, 'seed', sym=False)
             )
             self.assertEqual(res_asym_blocked['candidates'], 0, res_asym_blocked)
             self.assertEqual(res_asym_blocked['spawns'], [], res_asym_blocked)
+
+    def test_item_overlap_teleporter_pads_collars_frames_and_dests(self):
+        # 1. Q2: reproduce q2_ffa_silo case (ammo_cells 32u from tele_pad center clips 16u collar/pad),
+        #    plus item on Q2 misc_teleporter_dest (64x64 dmspot) vs clear items just outside footprint.
+        q2_layout = """
+GAME = 'q2'
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+tele_dest('exit_a', 192, 0, 0, 180, sym=False)
+tele_pad(-160, 0, 0, dest='exit_a', sym=False)
+spawn(0, -192, 0, 90, 's1', sym=False)
+"""
+        q2_bad_items = """
+item('ammo_cells', -192, 0, 0, sym=False)        # 32u from pad center (-160, 0): clips pad + 16u collar
+item('ammo_shells', -112, 0, 0, sym=False)       # 48u from pad center (-160, 0): clips +x 16u collar (-128..-112)
+item('item_health', 224, 0, 0, sym=False)        # 32u from Q2 64x64 dmspot at (192, 0): overlaps (160..224)
+"""
+        ns_q2_bad = _load_template('none', layout_src=q2_layout, items_src=q2_bad_items, bounds='auto')
+        res_q2_bad = check.check_map(_dump_template_data(ns_q2_bad), game='q2', quiet=True)
+        ip_q2 = res_q2_bad['item_problems']
+        self.assertEqual(len(ip_q2), 3, ip_q2)
+        self.assertTrue(any('(-192,0,0)' in m and 'tele_pad #0' in m for m in ip_q2), ip_q2)
+        self.assertTrue(any('(-112,0,0)' in m and 'collar' in m for m in ip_q2), ip_q2)
+        self.assertTrue(any('(224,0,0)' in m and "tele_dest 'exit_a'" in m and '64x64 Q2 dmspot' in m for m in ip_q2), ip_q2)
+
+        q2_ok_items = """
+item('ammo_cells', -224, 0, 0, sym=False)        # [-239, -209] clears collar edge -208
+item('item_health', 240, 0, 0, sym=False)        # [225, 255] clears dmspot edge 224
+"""
+        ns_q2_ok = _load_template('none', layout_src=q2_layout, items_src=q2_ok_items, bounds='auto')
+        res_q2_ok = check.check_map(_dump_template_data(ns_q2_ok), game='q2', quiet=True)
+        self.assertEqual(res_q2_ok['item_problems'], [], res_q2_ok['item_problems'])
+
+        # 2. Q1: tele_pit 16u rim collar, tele_gate outer frame, and Q1 32x32 landing hull destination.
+        q1_layout = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+tele_pit((-192, -32, -96, 64), 0, 192, 0, 0, 180, depth=32, sym=False)
+tele_gate(384, -96, 0, 0, 192, 0, 270, side='+x', sym=False)
+spawn(-256, -192, 0, 0, 's1', sym=False)
+"""
+        q1_bad_items = """
+item('item_shells', -208, 16, 0, sym=False)      # clips tele_pit #0 16u rim collar (-208..-192)
+item('item_rockets', 360, -128, 0, sym=False)    # clips tele_gate #1 outer frame (x=368..384, y=-144..-48)
+item('item_health', 192, 0, 0, sym=False)        # sits on teleporter #0 Q1 landing hull (192, 0, 0)
+"""
+        ns_q1_bad = _load_template('none', layout_src=q1_layout, items_src=q1_bad_items, bounds='auto')
+        res_q1_bad = check.check_map(_dump_template_data(ns_q1_bad), game='q1', quiet=True)
+        ip_q1 = [m for m in res_q1_bad['item_problems'] if 'overlaps' in m]
+        self.assertEqual(len(ip_q1), 3, res_q1_bad['item_problems'])
+        self.assertTrue(any('(-208,16,0)' in m and 'tele_pit #0' in m for m in ip_q1), ip_q1)
+        self.assertTrue(any('(360,-128,0)' in m and 'tele_gate #1' in m for m in ip_q1), ip_q1)
+        self.assertTrue(any('(192,0,0)' in m and 'destination' in m and '32x32' in m for m in ip_q1), ip_q1)
+
+        q1_ok_items = """
+item('item_shells', -224, 16, 0, sym=False)      # [-240, -208] flush outside collar (-208)
+item('item_rockets', 352, -128, 0, sym=False)    # [336, 368] flush outside tele_gate outer frame (368..384)
+item('item_health', 224, 0, 0, sym=False)        # [208, 240] flush outside Q1 32x32 landing hull (176..208)
+"""
+        ns_q1_ok = _load_template('none', layout_src=q1_layout, items_src=q1_ok_items, bounds='auto')
+        res_q1_ok = check.check_map(_dump_template_data(ns_q1_ok), game='q1', quiet=True)
+        self.assertEqual(res_q1_ok['item_problems'], [], res_q1_ok['item_problems'])
+
+    def test_replacing_textures_block_eliminates_all_primitive_blockout_defaults(self):
+        # Replacing only the top TEXTURES block (textures(), fixture_tex(), EDGE_TEX, LIQUID_TEX,
+        # TELE_WARP_TEX, TELE_MAT_TEX, PLAT_TEX, BUTTON_TEX, DOOR_TEX, SECRET_DOOR_TEX) must leave
+        # zero bk_* / *water_bk defaults on any primitive even when _layout.py uses default texture args.
+        custom_textures = """
+EDGE_TEX = 'st_trim'
+LIQUID_TEX = '*water_st'
+TELE_WARP_TEX = '*st_tele'
+TELE_MAT_TEX = 'st_telemat'
+PLAT_TEX = 'st_plat'
+BUTTON_TEX = 'st_button'
+DOOR_TEX = 'st_door'
+SECRET_DOOR_TEX = 'st_secret'
+
+def textures(kind, th, role):
+    trio = ('st_flr', 'st_ceil', 'st_wall') if kind != 'sky' else ('sky_st',) * 3
+    return tuple(map_tex(t) for t in trio)
+
+def fixture_tex(th):
+    return map_tex('st_wlamp')
+"""
+        q1_layout = custom_textures + """
+carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
+liquid((-448, -448, -320, -320), -64, -16, sym=False)
+tele_gate(-512, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+tele_recess(512, 32, 0, 0, 64, 0, 180, side='+x', sym=False)
+tele_pit((-192, -320, -96, -224), 0, 0, 128, 0, 0, depth=32, sym=False)
+tele_pad(160, -256, 0, 0, 192, 0, 0, sym=False)
+tele_pair((-512, -160, 0, '-x'), (512, -160, 0, '+x'), recess=False, sym=False)
+plat((-256, 128, -128, 256), 0, 128, sym=False)
+button((-512, 224, -504, 256), 32, 64, 180, 'd_btn', sym=False)
+door((128, 128, 256, 144), 0, 128, targetname='d_btn',
+     button={'rect': (256, 160, 264, 192), 'z0': 32, 'z1': 64, 'angle': 0}, sym=False)
+secret_door((-64, 496, 64, 512), 0, 128, angle=0, sym=False)
+episode_gate((-320, 320, -192, 336), 0, 128, episode=1, sym=False)
+boss_gate((192, 320, 320, 336), 0, 128, sym=False)
+# Explicit None opt-outs (frame=None / mat=None) and explicit per-call overrides still work
+tele_pit((288, -320, 384, -224), 0, 0, 256, 0, 0, depth=0, frame=None, mat=None, sym=False)
+door((-320, -128, -192, -112), 0, 128, tex='st_override', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_q1 = _load_template('none', layout_src=q1_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_q1, td, 'custom_b2_q1')
+            faces, brushes, _ = texcheck.map_data(mp)
+        owner_cls = {idx: b['classname'] for idx, b in enumerate(brushes)}
+        self.assertEqual(check.check_blockout_textures(data), [])
+        self.assertEqual(texcheck.blockout_texture_checks(faces, owner_class=owner_cls), [])
+        # Confirm every primitive picked up its custom default and explicit opt-outs/overrides held
+        self.assertEqual(data['liquids'][0][3], '*water_st')
+        pit_no_collar = [fx for fx in data['tele_fixtures'] if fx.get('shape') == 'pit' and fx['depth'] == 0][0]
+        self.assertIsNone(pit_no_collar['frame'])
+        mover_texs = {(m['classname'], m['tex']) for m in data['movers']}
+        self.assertIn(('func_plat', 'st_plat'), mover_texs)
+        self.assertIn(('func_button', 'st_button'), mover_texs)
+        self.assertIn(('func_door', 'st_door'), mover_texs)
+        self.assertIn(('func_door', 'st_override'), mover_texs)
+        self.assertIn(('func_door_secret', 'st_secret'), mover_texs)
+        self.assertIn(('func_episodegate', 'st_door'), mover_texs)
+        self.assertIn(('func_bossgate', 'st_door'), mover_texs)
+        self.assertTrue(all(
+            fx['frame'] in (None, 'st_trim') and fx['warp'] == '*st_tele'
+            for fx in data['tele_fixtures']
+        ), data['tele_fixtures'])
+
+        # Q2 mode: train() uses PLAT_TEX, tele_gate(..., warp=None) still omits backdrop cleanly
+        q2_layout = "GAME = 'q2'\nTEXSET = 'sttex'\n" + custom_textures + """
+carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
+liquid((-448, -448, -320, -320), -64, -16, sym=False)
+tele_gate(-512, 32, 0, 0, 0, 0, 0, side='-x', warp=None, sym=False)
+tele_pad(160, -256, 0, 0, 192, 0, 0, frame=None, sym=False)
+train((-128, -128, -64, -64), 0, 16, [(-128, -128, 0), (128, -128, 0)], sym=False)
+plat((-256, 128, -128, 256), 0, 128, sym=False)
+door((128, 128, 256, 144), 0, 128, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_q2 = _load_template('none', layout_src=q2_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp2, _, data2 = _build_and_dump(ns_q2, td, 'custom_b2_q2')
+            faces2, brushes2, _ = texcheck.map_data(mp2, game='q2')
+        owner_cls2 = {idx: b['classname'] for idx, b in enumerate(brushes2)}
+        self.assertEqual(check.check_blockout_textures(data2), [])
+        self.assertEqual(texcheck.blockout_texture_checks(faces2, owner_class=owner_cls2), [])
+        self.assertIsNone(data2['tele_fixtures'][0]['warp'])
+        self.assertIsNone(data2['tele_fixtures'][1]['frame'])
+        train_movers = [m for m in data2['movers'] if m['classname'] == 'func_train']
+        self.assertEqual([m['tex'] for m in train_movers], ['st_plat'])
+
+    def test_default_door_uses_bk_door_and_avoids_flush_wall_u_phase(self):
+        import subprocess
+        import sys
+        from PIL import Image
+
+        texgen_script = Path(__file__).resolve().parent.parent / 'template' / 'texgen_blockout.py'
+        # 1. texgen_blockout.py emits 64x64 bk_door in both Q1 and Q2 modes
+        with tempfile.TemporaryDirectory() as td:
+            q1_dir = Path(td) / 'q1'
+            q1_dir.mkdir()
+            subprocess.run(
+                [sys.executable, str(texgen_script), 'bktex'],
+                cwd=q1_dir, check=True, capture_output=True, text=True,
+            )
+            wad_entries = dict(
+                line.split('=', 1)
+                for line in (q1_dir / 'wad_args.txt').read_text(encoding='utf-8').splitlines()
+                if '=' in line
+            )
+            self.assertIn('bk_door', wad_entries)
+            with Image.open(q1_dir / wad_entries['bk_door']) as im:
+                self.assertEqual(im.size, (64, 64))
+
+            q2_dir = Path(td) / 'textures' / 'bktex'
+            subprocess.run(
+                [sys.executable, str(texgen_script), str(q2_dir), '--game', 'q2'],
+                cwd=td, check=True, capture_output=True, text=True,
+            )
+            self.assertTrue((q2_dir / 'bk_door.png').is_file())
+            self.assertTrue((q2_dir / 'bk_door.wal_json').is_file())
+            with Image.open(q2_dir / 'bk_door.png') as im:
+                self.assertEqual(im.size, (64, 64))
+
+        # 2. Flush 16u-grid doorway off a 64u boundary (CDEFG-179 repro):
+        #    default door() uses bk_door -> 0 wall-u-phase findings; explicit bk_base with
+        #    world_u=False still reproduces wall-u-phase against coplanar bk_base wall kickplate.
+        def _run_flush_door(door_extra=''):
+            layout = f"""
+carve((-256, -320, 256, -96), 32, 256, 'south', sym=False)
+carve((-256, -80, 256, 192), 32, 256, 'north', sym=False)
+carve((-80, -96, 48, -80), 32, 160, 'north', door=True, sym=False)
+door((-80, -96, 48, -80), 32, 160, angle=-1, speed=320, wait=2{door_extra}, sym=False)
+spawn(0, 64, 32, 0, 's1', sym=False)
+"""
+            ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            periods = {
+                'bk_base': (64, 32), 'bk_door': (64, 64), 'bk_trim': (64, 16),
+                'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+                'bk_z1_flr': (64, 64), 'bk_z2_flr': (64, 64),
+                'bk_z1_ceil': (64, 64), 'bk_z2_ceil': (64, 64),
+                'bk_z1_strp': (64, 16), 'bk_z2_strp': (64, 16),
+            }
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns, td, 'flush_door')
+                faces, brushes, _ = texcheck.map_data(mp)
+            for face in faces:
+                face.period = periods.get(face.texture.lower())
+            vis = texcheck.source_visibility(faces, brushes)
+            findings = texcheck.alignment_checks(vis)
+            return data, [f for f in findings if f['code'] == 'wall-u-phase']
+
+        data_default, u_default = _run_flush_door()
+        self.assertEqual(data_default['movers'][0]['tex'], 'bk_door')
+        self.assertEqual(u_default, [], u_default)
+
+        _, u_legacy = _run_flush_door(", tex='bk_base'")
+        self.assertTrue(u_legacy, 'Expected flush bk_base door with world_u=False to trip wall-u-phase')
+
+        # 3. secret_door() keeps SECRET_DOOR_TEX = 'bk_base' with world_u=True so it stays
+        #    visually disguised as a wall (not bk_door) and produces 0 wall-u-phase findings
+        #    even when placed flush off a 64u boundary.
+        secret_layout = """
+carve((-256, -320, 256, -96), 32, 256, 'south', sym=False)
+carve((-256, -80, 256, 192), 32, 256, 'north', sym=False)
+carve((-80, -96, 48, -80), 32, 160, 'north', door=True, sym=False)
+secret_door((-80, -96, 48, -80), 32, 160, angle=0, sym=False)
+spawn(0, 64, 32, 0, 's1', sym=False)
+"""
+        ns_sec = _load_template('none', layout_src=secret_layout, items_src='', bounds='auto')
+        periods = {
+            'bk_base': (64, 32), 'bk_door': (64, 64), 'bk_trim': (64, 16),
+            'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+            'bk_z1_flr': (64, 64), 'bk_z2_flr': (64, 64),
+            'bk_z1_ceil': (64, 64), 'bk_z2_ceil': (64, 64),
+            'bk_z1_strp': (64, 16), 'bk_z2_strp': (64, 16),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            mp_sec, _, data_sec = _build_and_dump(ns_sec, td, 'flush_secret_door')
+            faces_sec, brushes_sec, _ = texcheck.map_data(mp_sec)
+        for face in faces_sec:
+            face.period = periods.get(face.texture.lower())
+        vis_sec = texcheck.source_visibility(faces_sec, brushes_sec)
+        u_sec = [f for f in texcheck.alignment_checks(vis_sec) if f['code'] == 'wall-u-phase']
+        self.assertEqual(data_sec['movers'][0]['tex'], 'bk_base')
+        self.assertTrue(data_sec['movers'][0]['world_u'])
+        self.assertEqual(u_sec, [], u_sec)
 
 
 if __name__ == '__main__':

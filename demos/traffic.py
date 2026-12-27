@@ -23,7 +23,7 @@ import mvd2
 import trafficprofile
 
 
-_Q2_MODES = frozenset({'OpenTDM', 'OpenFFA', 'CTF'})
+_Q2_MODES = frozenset({'OpenRA2', 'OpenTDM', 'OpenFFA', 'CTF'})
 _Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
 # OpenTDM prints Fight! again when a timeout ends (TDM_ResumeGame announces it first).
 _Q2_RESUME_RE = re.compile(r'^\s*game\s+resuming\s+in\s', re.IGNORECASE | re.MULTILINE)
@@ -105,7 +105,7 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
         if mode in _Q2_MODES:
             raise ValueError(
                 'no complete match/round windows (Q2 OpenTDM uses "Fight!" / "Match ended."; '
-                'plain DM, OpenFFA, and CTF demos without start/end prints require '
+                'plain DM, OpenFFA, OpenRA2, and CTF demos without start/end prints require '
                 '--start/--end or explicitly --whole-demo)'
             )
         raise ValueError('no complete match/round windows; specify --start/--end or explicitly --whole-demo')
@@ -123,7 +123,7 @@ def normalize_teams(mode, teams=None):
         # Q2 OpenTDM identifies teams via configurable skins (e.g. male/grunt,
         # female/jezebel) and Q2PRO MVD never records spectators, so default to
         # all named players unless --teams is explicitly supplied.
-        return None if str(mode).casefold() in ('ffa', 'openffa', 'opentdm') else ('blue', 'red')
+        return None if str(mode).casefold() in ('ffa', 'openffa', 'opentdm', 'openra2') else ('blue', 'red')
     values = teams.split(',') if isinstance(teams, str) else list(teams)
     if not values or any(not isinstance(team, str) or not team.strip() for team in values):
         raise ValueError('teams must be a nonempty list of nonempty names')
@@ -247,7 +247,8 @@ def draw_comparison(report, seconds, destination):
                 axis.set_xlim(points[keep, 0].min() - 32, points[keep, 0].max() + 32)
                 axis.set_ylim(points[keep, 1].min() - 32, points[keep, 1].max() + 32)
             figure.colorbar(dots, ax=axis, label='Independent column scale; saturated at 99th percentile')
-    figure.suptitle(f"{report['map']} ({report['mode']}): topology versus occupancy")
+    arena_tag = f", arena {report['arena']}" if report.get('arena') is not None else ''
+    figure.suptitle(f"{report['map']} ({report['mode']}{arena_tag}): topology versus occupancy")
     figure.tight_layout()
     Path(destination).parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(destination, dpi=130)
@@ -381,14 +382,14 @@ def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_inco
                         'Projection excludes unsupported positions, large jumps, swim/hook-only space.'])
 
 
-_EXPLICIT_CLI_MODES = frozenset({'ca', 'tdm', 'ffa', 'ctf', 'opentdm', 'openffa'})
+_EXPLICIT_CLI_MODES = frozenset({'ca', 'tdm', 'ffa', 'ctf', 'openra2', 'ra2', 'opentdm', 'openffa'})
 
 
 def _parse_cli_mode(value):
     cleaned = value.strip()
     if cleaned.lower() not in _EXPLICIT_CLI_MODES:
         raise argparse.ArgumentTypeError(
-            f"invalid mode {value!r} (choose from ca, tdm, ffa, ctf, OpenTDM, OpenFFA, CTF)"
+            f"invalid mode {value!r} (choose from ca, tdm, ffa, ctf, OpenRA2, ra2, OpenTDM, OpenFFA, CTF)"
         )
     return cleaned
 
@@ -401,11 +402,17 @@ def main(argv=None):
         '--mode',
         required=True,
         type=_parse_cli_mode,
-        help='explicit mode (case-insensitive): ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)',
+        help='explicit mode (case-insensitive): ca|tdm|ffa|ctf (QW) or OpenRA2|ra2|OpenTDM|OpenFFA|CTF (Q2)',
+    )
+    parser.add_argument(
+        '--arena',
+        type=int,
+        default=None,
+        help='Rocket Arena 2 arena number (1..8) for Q2 OpenRA2 maps',
     )
     parser.add_argument(
         '--teams',
-        help='comma-separated case-insensitive teams (default red,blue for CA/CTF/QW TDM; FFA/OpenFFA/OpenTDM include all named players)',
+        help='comma-separated case-insensitive teams (default red,blue for CA/CTF/QW TDM; FFA/OpenFFA/OpenTDM/OpenRA2 include all named players)',
     )
     parser.add_argument('--start', type=float)
     parser.add_argument('--end', type=float)
@@ -418,7 +425,7 @@ def main(argv=None):
     if any(output in {Path(path).resolve() for path in [args.bsp] + args.demos} for output in outputs) or len(set(outputs)) != len(outputs):
         parser.error('outputs must be distinct and cannot overwrite inputs')
     try:
-        report = trafficprofile.traffic_profile(args.bsp, mode=args.mode)
+        report = trafficprofile.traffic_profile(args.bsp, mode=args.mode, arena=args.arena)
         result = validate(report, args.demos, start=args.start, end=args.end, whole_demo=args.whole_demo,
                           skip_incomplete=args.skip_incomplete, png=args.png, teams=args.teams)
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)

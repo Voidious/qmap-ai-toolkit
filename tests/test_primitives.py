@@ -1789,6 +1789,222 @@ spawn(256, 0, 0, 180, 's2', sym=False)
                 with self.assertRaises(ValueError):
                     ns_rot['ambient'](*args, **kwargs)
 
+    def test_zone_uses_all_eight_bk_zones_then_round_robins_least_used(self):
+        # Non-CTF map with 10 themes: first 6 take z1..z6, 7th unlocks z0, 8th unlocks z7
+        # (all 8 distinct with zero stderr notes), 9th+ round-robin least-used with stderr note.
+        ns = _load_template('none', layout_src='', items_src='')
+        err_first8 = io.StringIO()
+        with contextlib.redirect_stderr(err_first8):
+            first8 = [ns['zone'](f't{i}') for i in range(1, 9)]
+        self.assertEqual(first8, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z0', 'z7'])
+        self.assertEqual(err_first8.getvalue(), '')
+
+        err_extra = io.StringIO()
+        with contextlib.redirect_stderr(err_extra):
+            extra = [ns['zone'](f't{i}') for i in range(9, 12)]
+        self.assertEqual(extra, ['z0', 'z1', 'z2'])
+        self.assertIn("zone('t9') reusing blockout zone 'z0'", err_extra.getvalue())
+        self.assertIn("zone('t10') reusing blockout zone 'z1'", err_extra.getvalue())
+        self.assertIn("zone('t11') reusing blockout zone 'z2'", err_extra.getvalue())
+
+        # CTF map: 'blue' and 'red' still claim z0 and z7 even if carved after 6 neutral themes
+        ns_ctf = _load_template('none', layout_src='', items_src='')
+        neutrals = [ns_ctf['zone'](f'mid{i}') for i in range(1, 7)]
+        self.assertEqual(neutrals, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6'])
+        self.assertEqual(ns_ctf['zone']('blue'), 'z0')
+        self.assertEqual(ns_ctf['zone']('red'), 'z7')
+
+        # CTF map with 7, 8, or 9 neutrals carved BEFORE 'blue' and 'red': bases always get z0/z7
+        # and any earlier auto-assigned neutrals on z0/z7 are relocated to non-team zones.
+        for n_pre in (7, 8, 9):
+            with self.subTest(n_pre=n_pre):
+                ns_late = _load_template('none', layout_src='', items_src='')
+                err_late = io.StringIO()
+                with contextlib.redirect_stderr(err_late):
+                    for i in range(1, n_pre + 1):
+                        ns_late['zone'](f'mid{i}')
+                    self.assertEqual(ns_late['zone']('blue'), 'z0')
+                    self.assertEqual(ns_late['zone']('red'), 'z7')
+                self.assertNotIn("sharing blockout zone", err_late.getvalue())
+                self.assertIn("moved to blockout zone", err_late.getvalue())
+                for i in range(1, n_pre + 1):
+                    self.assertNotIn(ns_late['zone'](f'mid{i}'), ('z0', 'z7'))
+
+        # Single-base map with 7 neutrals before 'blue' (no 'red'): mid7 moves to unused 'z7' quietly
+        ns_one_base = _load_template('none', layout_src='', items_src='')
+        err_one_base = io.StringIO()
+        with contextlib.redirect_stderr(err_one_base):
+            for i in range(1, 8):
+                ns_one_base['zone'](f'mid{i}')
+            self.assertEqual(ns_one_base['zone']('blue'), 'z0')
+        self.assertEqual(err_one_base.getvalue(), '')
+        self.assertEqual(ns_one_base['zone']('mid7'), 'z7')
+        self.assertEqual(len(set(ns_one_base['ZONE_OF'].values())), 8)
+
+        # Exhaustive carve orders (0..12 neutrals with blue/red at every position, plus
+        # ctf_bastion and ctf_circuit orders): bases always hold z0/z7 exclusively, neutrals
+        # stay balanced across z1..z6.
+        ns_sweep = _load_template('none', layout_src='', items_src='')
+        for n_mid in range(13):
+            mids_list = [f'm{i}' for i in range(n_mid)]
+            for b_pos in range(n_mid + 1):
+                for r_pos in range(n_mid + 2):
+                    order = list(mids_list)
+                    order.insert(b_pos, 'blue')
+                    order.insert(r_pos, 'red')
+                    ns_sweep['ZONE_OF'].clear()
+                    ns_sweep['_AUTO_ZONES'].clear()
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        for th in order:
+                            ns_sweep['zone'](th)
+                    self.assertEqual(ns_sweep['ZONE_OF']['blue'], 'z0')
+                    self.assertEqual(ns_sweep['ZONE_OF']['red'], 'z7')
+                    neutral_zones = [ns_sweep['ZONE_OF'][m] for m in mids_list]
+                    self.assertNotIn('z0', neutral_zones)
+                    self.assertNotIn('z7', neutral_zones)
+                    if n_mid >= 6:
+                        counts = [neutral_zones.count(f'z{k}') for k in range(1, 7)]
+                        self.assertLessEqual(max(counts) - min(counts), 1)
+
+        for name, order in (
+            ('ctf_bastion', ['mid', 'corridor_b', 'corridor_r', 'upper_b', 'upper_r',
+                             'under_b', 'under_r', 'side_b', 'side_m', 'side_r',
+                             'blue', 'red', 'blueflag', 'redflag']),
+            ('ctf_circuit', ['mid', 'high_m', 'low_m', 'spoke_b', 'spoke_r',
+                             'high_b', 'high_r', 'low_b', 'low_r',
+                             'blue', 'red', 'blueflag', 'redflag']),
+        ):
+            with self.subTest(example=name):
+                ns_sweep['ZONE_OF'].clear()
+                ns_sweep['_AUTO_ZONES'].clear()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    for th in order:
+                        ns_sweep['zone'](th)
+                self.assertEqual(ns_sweep['ZONE_OF']['blue'], 'z0')
+                self.assertEqual(ns_sweep['ZONE_OF']['red'], 'z7')
+                for th in order:
+                    if th not in ('blue', 'red'):
+                        self.assertNotIn(ns_sweep['ZONE_OF'][th], ('z0', 'z7'))
+
+        # Manual ZONE_OF entries (pre-populated or explicitly overwritten after carve) stay put
+        # when 'blue'/'red' claims z0/z7, and emit the sharing note.
+        ns_pin = _load_template('none', layout_src='', items_src='')
+        ns_pin['ZONE_OF']['pinned'] = 'z0'
+        ns_pin['zone']('overwritten')
+        ns_pin['ZONE_OF']['overwritten'] = 'z7'
+        err_pin = io.StringIO()
+        with contextlib.redirect_stderr(err_pin):
+            self.assertEqual(ns_pin['zone']('blue'), 'z0')
+            self.assertEqual(ns_pin['zone']('red'), 'z7')
+        self.assertEqual(ns_pin['ZONE_OF']['pinned'], 'z0')
+        self.assertEqual(ns_pin['ZONE_OF']['overwritten'], 'z7')
+        self.assertIn("zone('blue') sharing blockout zone 'z0'", err_pin.getvalue())
+        self.assertIn("zone('red') sharing blockout zone 'z7'", err_pin.getvalue())
+
+        # CTF map with 'blue'/'red' carved first and 9 neutral themes: round-robin skips team zones
+        ns_ctf_many = _load_template('none', layout_src='', items_src='')
+        self.assertEqual(ns_ctf_many['zone']('blue'), 'z0')
+        self.assertEqual(ns_ctf_many['zone']('red'), 'z7')
+        err_ctf_many = io.StringIO()
+        with contextlib.redirect_stderr(err_ctf_many):
+            mids = [ns_ctf_many['zone'](f'mid{i}') for i in range(1, 10)]
+        self.assertEqual(mids, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z1', 'z2', 'z3'])
+        self.assertNotIn('z0', mids)
+        self.assertNotIn('z7', mids)
+
+        # Custom pre-populated team zones in ZONE_OF are also skipped by neutral round-robin
+        ns_custom_team = _load_template('none', layout_src='', items_src='')
+        ns_custom_team['ZONE_OF'].update({'blue': 'z2', 'red': 'z5'})
+        err_ct = io.StringIO()
+        with contextlib.redirect_stderr(err_ct):
+            ct_mids = [ns_custom_team['zone'](f'm{i}') for i in range(1, 9)]
+        self.assertEqual(ct_mids[:6], ['z1', 'z3', 'z4', 'z6', 'z0', 'z7'])
+        self.assertEqual(ct_mids[6:], ['z0', 'z1'])
+        self.assertNotIn('z2', ct_mids)
+        self.assertNotIn('z5', ct_mids)
+
+        # Pre-populated ZONE_OF with duplicate z0 avoids piling onto z0 once all 8 are used
+        ns_manual = _load_template('none', layout_src='', items_src='')
+        ns_manual['ZONE_OF'].update({
+            'a': 'z0', 'b': 'z0', 'c': 'z1', 'd': 'z2',
+            'e': 'z3', 'f': 'z4', 'g': 'z5', 'h': 'z6', 'i': 'z7',
+        })
+        err_man = io.StringIO()
+        with contextlib.redirect_stderr(err_man):
+            self.assertEqual(ns_manual['zone']('j'), 'z1')
+        self.assertIn("reusing blockout zone 'z1'", err_man.getvalue())
+
+    def test_room_lamps_wall_margin_and_manual_wall_adjacent_lamp_cornice(self):
+        import texcheck
+
+        # 1. Narrow room with oculus (CDEFG-175 repro): room_lamps() keeps a 16u wall margin
+        #    rather than nudging the displaced lamp flush against the y=64 / y=224 wall.
+        layout_oculus = """
+carve((-1056, 64, -640, 224), 0, 384, 'overlook', sym=False)
+oculus((-832, 96, -672, 192), 384, sym=False)
+room_lamps((-1056, 64, -640, 224), 384, step=256, value=380, sym=False)
+spawn(-960, 144, 0, 0, 's1', sym=False)
+"""
+        ns_oc = _load_template('none', layout_src=layout_oculus, items_src='')
+        self.assertGreaterEqual(len(ns_oc['lights']), 1)
+        for lx, ly, *_ in ns_oc['lights']:
+            self.assertGreaterEqual(lx, -1056 + 32)
+            self.assertLessEqual(lx, -640 - 32)
+            self.assertGreaterEqual(ly, 64 + 32)
+            self.assertLessEqual(ly, 224 - 32)
+
+        # 2. Full-length oculus leaving only 32u strips along both walls: room_lamps() skips
+        #    placing any lamp rather than shoving one flush against the wall.
+        layout_skip = """
+carve((-256, 0, 256, 160), 0, 256, 'narrow', sym=False)
+oculus((-256, 32, 256, 128), 256, sym=False)
+spawn(0, 80, 0, 0, 's1', sym=False)
+"""
+        ns_skip = _load_template('none', layout_src=layout_skip, items_src='')
+        err_skip = io.StringIO()
+        with contextlib.redirect_stderr(err_skip):
+            ns_skip['room_lamps']((-256, 0, 256, 160), 256, step=256, value=320, sym=False)
+        self.assertEqual(ns_skip['lights'], [])
+        self.assertIn('placed 0 lamps', err_skip.getvalue())
+
+        # 3. Internal pillar/baffle border check: _lamp_spot() rejects a spot flush against a pillar
+        layout_pillar = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, -64, 0, 64), 0, 256, 'pillar', sym=False)
+spawn(128, 0, 0, 0, 's1', sym=False)
+"""
+        ns_pil = _load_template('none', layout_src=layout_pillar, items_src='')
+        # (16, 0) has lamp box [0..32, -16..16], touching pillar at x=0 -> must be rejected at reach=0
+        self.assertIsNone(ns_pil['_lamp_spot']((-256, -256, 256, 256), 16, 0, 256, reach=0))
+        # (32, 0) has lamp box [16..48, -16..16], 16u clear of pillar at x=0 -> accepted
+        self.assertEqual(ns_pil['_lamp_spot']((-256, -256, 256, 256), 32, 0, 256, reach=0), (32, 0))
+
+        # 4. Intentional manual wall-adjacent lamp(): wall cornice anchors above 'lamp' to the
+        #    real room ceiling (384) -> 0 texcheck wall-course findings on bk_trim, and continuous
+        #    rib height under WALL_GRAMMAR='ribbed'.
+        for grammar in ('banded', 'ribbed'):
+            layout_manual = f"""
+WALL_GRAMMAR = {grammar!r}
+carve((-1056, 64, -640, 224), 0, 384, 'overlook', sym=False)
+lamp(-752, 80, 384, value=380, sym=False)
+spawn(-960, 144, 0, 0, 's1', sym=False)
+"""
+            with self.subTest(grammar=grammar):
+                ns_man = _load_template('none', layout_src=layout_manual, items_src='')
+                periods = {
+                    'bk_base': (64, 32), 'bk_trim': (64, 16), 'bk_lampbox': (32, 16),
+                    'bk_light': (32, 32), 'bk_z1_wall': (128, 128), 'bk_z1_flr': (64, 64),
+                    'bk_z1_ceil': (64, 64), 'bk_z1_strp': (64, 16),
+                }
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_man, td, f'manual_wall_lamp_{grammar}')
+                    faces, brushes, _ = texcheck.map_data(mp)
+                for face in faces:
+                    face.period = periods.get(face.texture.lower())
+                vis = texcheck.source_visibility(faces, brushes)
+                course_findings = [f for f in texcheck.alignment_checks(vis) if f['code'] == 'wall-course']
+                self.assertEqual(course_findings, [], course_findings)
+
 
 if __name__ == '__main__':
     unittest.main()
