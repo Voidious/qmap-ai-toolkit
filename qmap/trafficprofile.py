@@ -2,12 +2,12 @@
 
 Usage: python3 qmap/trafficprofile.py map.bsp --mode ca --json traffic.json --png traffic.png
        python3 qmap/trafficprofile.py q2map.bsp --mode OpenTDM --json traffic.json --png traffic.png
-       python3 qmap/trafficprofile.py q2ra2.bsp --mode OpenRA2 --json traffic.json --png traffic.png
+       python3 qmap/trafficprofile.py q2ra2.bsp --mode OpenRA2 [--arena 1] --json traffic.json --png traffic.png
        python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --png shift.png
 Topology diagnostics are advisory, not observed player behavior. See TRAFFICPROFILE.md.
 """
 import argparse
-from collections import defaultdict
+from collections import defaultdict, deque
 import hashlib
 import json
 import math
@@ -229,7 +229,89 @@ def base_exits(graph, local, flag, enemy, radius=384):
     return sorted(exits)
 
 
-def demand_endpoints(prepared, mode):
+def _parse_arena(value):
+    if value is None:
+        return None
+    try:
+        num = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return num if num > 0 else None
+
+
+def _ra2_arena_info(ents):
+    """Return ``(distinct_arenas, arena_names)`` for OpenRA2 entities."""
+    dm_arenas = set()
+    arena_names = {}
+    for entity in ents:
+        cls = entity.get('classname')
+        if cls == 'info_player_deathmatch' and not int(entity.get('spawnflags', 0)) & 2048:
+            anum = _parse_arena(entity.get('arena'))
+            if anum is not None:
+                dm_arenas.add(anum)
+        elif cls == 'info_player_intermission':
+            anum = _parse_arena(entity.get('arena'))
+            if anum is not None:
+                msg = str(entity.get('message') or '').strip()
+                if msg:
+                    arena_names[anum] = msg
+    return sorted(dm_arenas), arena_names
+
+
+def _resolve_arena(ents, mode, *, is_q2, arena):
+    """Validate and resolve optional OpenRA2 arena selection -> ``(selected, name, distinct)``."""
+    if arena is not None:
+        if isinstance(arena, bool) or not isinstance(arena, int) or arena <= 0:
+            raise ValueError(f'arena must be a positive integer (got {arena!r})')
+        if not is_q2 or mode != 'OpenRA2':
+            raise ValueError('--arena is only supported with --mode OpenRA2 (ra2/ca) on Quake 2 BSPs')
+    if not is_q2 or mode != 'OpenRA2':
+        return None, None, []
+    distinct_arenas, arena_names = _ra2_arena_info(ents)
+    if arena is not None:
+        if distinct_arenas:
+            if arena not in distinct_arenas:
+                raise ValueError(f'arena {arena} has no spawns (available arenas: {distinct_arenas})')
+            return arena, arena_names.get(arena), distinct_arenas
+        if arena == 1:
+            return 1, arena_names.get(1), distinct_arenas
+        raise ValueError(f'map has no RA2 arena keys (emulated as single arena 1); arena {arena} not found')
+    if len(distinct_arenas) > 1:
+        labels = ', '.join(
+            f'{a} ({arena_names[a]})' if a in arena_names else str(a)
+            for a in distinct_arenas
+        )
+        raise ValueError(
+            f'multi-arena OpenRA2 map has arenas [{labels}]; pass --arena N to analyze one arena at a time'
+        )
+    if len(distinct_arenas) == 1:
+        only = distinct_arenas[0]
+        return only, arena_names.get(only), distinct_arenas
+    return None, None, distinct_arenas
+
+
+def _reachable_from_nodes(graph, seed_nodes):
+    """Directed BFS reachability mask on ``graph`` seeded at ``seed_nodes``."""
+    count = graph.shape[0]
+    seen = np.zeros(count, dtype=bool)
+    if not seed_nodes:
+        return seen
+    indptr, indices = graph.indptr, graph.indices
+    queue = deque()
+    for node in seed_nodes:
+        if 0 <= node < count and not seen[node]:
+            seen[node] = True
+            queue.append(int(node))
+    while queue:
+        current = queue.popleft()
+        for nxt in indices[indptr[current]:indptr[current + 1]]:
+            if not seen[nxt]:
+                seen[nxt] = True
+                queue.append(int(nxt))
+    return seen
+
+
+def demand_endpoints(prepared, mode, *, arena=None):
     navigation, points, graph, local = (prepared[key] for key in ('navigation', 'points', 'graph', 'local'))
     bsp = navigation['bsp']
     game = prepared.get('game') or (games.Q2 if getattr(bsp, 'is_q2', False) else games.QW)
@@ -237,6 +319,7 @@ def demand_endpoints(prepared, mode):
         game = games.get_game(game)
     is_q2 = (game.name == 'q2')
     mode = normalize_mode(mode, is_q2=is_q2, has_flags=any(e.get('classname') == 'item_flag_team1' for e in bsp.ents))
+    selected_arena, _, distinct_arenas = _resolve_arena(bsp.ents, mode, is_q2=is_q2, arena=arena)
     expected_families = MODE_DEMAND_FAMILIES[mode]
     endpoints, warnings = [], []
     groups = defaultdict(list)
@@ -250,10 +333,21 @@ def demand_endpoints(prepared, mode):
             groups[family].append(record)
 
     if 'spawns' in expected_families:
+        filter_by_arena = (selected_arena is not None and bool(distinct_arenas))
+        missing_arena_spawns = 0
         for index, entity in enumerate(bsp.ents):
             if entity.get('classname') == 'info_player_deathmatch' and not int(entity.get('spawnflags', 0)) & 2048:
+                if filter_by_arena:
+                    ent_arena = _parse_arena(entity.get('arena'))
+                    if ent_arena is None:
+                        missing_arena_spawns += 1
+                        continue
+                    if ent_arena != selected_arena:
+                        continue
                 position = vprofile.origin(entity)
                 add(f'spawn:{index}', 'spawns', position, navigation['node_near'](*position))
+        if missing_arena_spawns:
+            warnings.append(f'{missing_arena_spawns} info_player_deathmatch spawn(s) missing valid positive arena key')
     if 'items' in expected_families:
         inventory, _ = itemprofile.inventory(bsp.ents, game=game)
         proj_prep = dict(points=points, reachable=navigation['R'], bsp=bsp, game=game)
@@ -347,7 +441,7 @@ def prepare(path, max_nodes=150000):
                 points=points, graph=graph, local=local_graph(walking, points, max_dz=max_dz))
 
 
-def analyze(prepared, *, mode='auto', max_pairs=256, seed=0, patch_grid=128,
+def analyze(prepared, *, mode='auto', arena=None, max_pairs=256, seed=0, patch_grid=128,
             dead_fraction=0.05, choke_multiple=4, choke_share=0.25, min_region_area=16384):
     if not 1 <= max_pairs <= 4096 or seed < 0:
         raise ValueError('invalid mode, seed, or max-pairs (1..4096)')
@@ -358,12 +452,18 @@ def analyze(prepared, *, mode='auto', max_pairs=256, seed=0, patch_grid=128,
     game = prepared.get('game') or (games.Q2 if getattr(bsp, 'is_q2', False) else games.QW)
     if isinstance(game, str):
         game = games.get_game(game)
+    is_q2 = (game.name == 'q2')
     has_flags = any(entity.get('classname') == 'item_flag_team1' for entity in bsp.ents)
-    mode = normalize_mode(mode, is_q2=(game.name == 'q2'), has_flags=has_flags)
-    endpoints, families, warnings = demand_endpoints(prepared, mode)
+    mode = normalize_mode(mode, is_q2=is_q2, has_flags=has_flags)
+    selected_arena, arena_name, _ = _resolve_arena(bsp.ents, mode, is_q2=is_q2, arena=arena)
+    endpoints, families, warnings = demand_endpoints(prepared, mode, arena=arena)
     pairs, possible = sample_demands(families, max_pairs, seed)
     share, between, routed, missed = route_load(prepared['graph'], pairs)
-    reachable = np.asarray(navigation['R'], dtype=bool)
+    if selected_arena is not None:
+        arena_seeds = [endpoint['node'] for endpoint in endpoints if endpoint['family'] == 'spawns' and endpoint['node'] is not None]
+        reachable = _reachable_from_nodes(prepared['graph'], arena_seeds)
+    else:
+        reachable = np.asarray(navigation['R'], dtype=bool)
     active = np.flatnonzero(reachable)
     local = prepared['local'][active][:, active]
     density, dead, chokes, labels = region_diagnostics(local, points[active], share[active], patch_grid=patch_grid,
@@ -380,15 +480,23 @@ def analyze(prepared, *, mode='auto', max_pairs=256, seed=0, patch_grid=128,
     unresolved = [endpoint['id'] for endpoint in endpoints if endpoint['node'] is None]
     if unresolved:
         warnings.append(f'{len(unresolved)} endpoints have no reachable supported stance')
-    return dict(map=Path(prepared['path']).stem, game=game.name, input=prepared['path'], sha256=prepared['sha256'], mode=mode,
-                settings=dict(max_pairs=max_pairs, seed=seed, patch_grid=patch_grid, dead_fraction=dead_fraction,
-                              choke_multiple=choke_multiple, choke_share=choke_share, min_region_area=min_region_area),
-                coverage=dict(floor_cells=len(points), reachable_cells=int(reachable.sum()), possible_pairs=possible,
-                              sampled_pairs=len(pairs), routed_weight=round(routed, 9), unreachable_weight=round(missed, 9),
-                              unresolved_endpoints=unresolved, warnings=warnings),
-                endpoints=endpoints, pairs=pairs, dead_wings=dead, overloaded_chokes=chokes,
-                cells=dict(points=points.tolist(), reachable=reachable.tolist(), route_share=share.tolist(),
-                           betweenness=between.tolist(), relative_density=full_density.tolist(), patch=full_labels.tolist()))
+    report_settings = dict(max_pairs=max_pairs, seed=seed, patch_grid=patch_grid, dead_fraction=dead_fraction,
+                           choke_multiple=choke_multiple, choke_share=choke_share, min_region_area=min_region_area)
+    if selected_arena is not None:
+        report_settings['arena'] = selected_arena
+    report = dict(map=Path(prepared['path']).stem, game=game.name, input=prepared['path'], sha256=prepared['sha256'], mode=mode,
+                  settings=report_settings,
+                  coverage=dict(floor_cells=len(points), reachable_cells=int(reachable.sum()), possible_pairs=possible,
+                                sampled_pairs=len(pairs), routed_weight=round(routed, 9), unreachable_weight=round(missed, 9),
+                                unresolved_endpoints=unresolved, warnings=warnings),
+                  endpoints=endpoints, pairs=pairs, dead_wings=dead, overloaded_chokes=chokes,
+                  cells=dict(points=points.tolist(), reachable=reachable.tolist(), route_share=share.tolist(),
+                             betweenness=between.tolist(), relative_density=full_density.tolist(), patch=full_labels.tolist()))
+    if selected_arena is not None:
+        report['arena'] = selected_arena
+        if arena_name:
+            report['arena_name'] = arena_name
+    return report
 
 
 def traffic_profile(path, **settings):
@@ -458,7 +566,8 @@ def draw(report, destination, before=None, difference=None, heatmap_gamma=0.5):
             values = np.asarray(current['cells']['route_share'])[keep]
             dots = axis.scatter(coords[keep, 0], coords[keep, 1], c=values, s=7, marker='s', cmap='inferno', norm=PowerNorm(heatmap_gamma, vmin=0, vmax=maximum))
             game_tag = f" [{current['game']}]" if current.get('game') and current['game'] != 'qw' else ''
-            axis.set_title(f"{current['map']}{game_tag} ({current['mode']}), Z {band * 128}..{(band + 1) * 128}")
+            arena_tag = f", arena {current['arena']}" if current.get('arena') is not None else ''
+            axis.set_title(f"{current['map']}{game_tag} ({current['mode']}{arena_tag}), Z {band * 128}..{(band + 1) * 128}")
             figure.colorbar(dots, ax=axis, label=f'route share (color gamma {heatmap_gamma:g})')
         if before:
             axis = axes[row, 2]
@@ -489,8 +598,12 @@ def format_report(report):
     lines = []
     if report.get('game') == 'q2':
         lines.append('game: q2')
+    arena_tag = ''
+    if report.get('arena') is not None:
+        arena_name = report.get('arena_name')
+        arena_tag = f", arena {report['arena']}" + (f" ({arena_name})" if arena_name else '')
     lines.append(
-        f"{report['map']} ({report['mode']}): {coverage['reachable_cells']}/{coverage['floor_cells']} reachable cells; "
+        f"{report['map']} ({report['mode']}{arena_tag}): {coverage['reachable_cells']}/{coverage['floor_cells']} reachable cells; "
         f"{coverage['sampled_pairs']}/{coverage['possible_pairs']} demand pairs; routed mass {coverage['routed_weight']:.3f}"
     )
     for title, key in (('PREDICTED DEAD WINGS', 'dead_wings'), ('OVERLOADED CHOKE CANDIDATES', 'overloaded_chokes')):
@@ -514,6 +627,8 @@ def main(argv=None):
     parser.add_argument('--diff', nargs=2, metavar=('BEFORE', 'AFTER'))
     parser.add_argument('--mode', type=_parse_mode_arg, default='auto',
                         help=f"demand mode ({', '.join(MODES)}; ra2/ca alias OpenRA2 on Q2; case-insensitive)")
+    parser.add_argument('--arena', type=int, default=None,
+                        help='Rocket Arena 2 arena number (1..8) for Q2 OpenRA2 maps')
     parser.add_argument('--max-pairs', type=int, default=256)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--patch-grid', type=float, default=128)
@@ -533,12 +648,13 @@ def main(argv=None):
         parser.error('provide BSPs or --diff; --png requires one analysis; choose --png or --png-dir')
     destinations = [Path(value) for value in (args.json, args.png) if value]
     if args.png_dir:
-        names = [f'{Path(path).stem}.traffic.png' for path in paths] if not args.diff else [f'{Path(paths[0]).stem}_vs_{Path(paths[1]).stem}.traffic.png']
+        arena_suffix = f'.arena{args.arena}' if args.arena is not None else ''
+        names = [f'{Path(path).stem}{arena_suffix}.traffic.png' for path in paths] if not args.diff else [f'{Path(paths[0]).stem}_vs_{Path(paths[1]).stem}{arena_suffix}.traffic.png']
         destinations.extend(Path(args.png_dir) / name for name in names)
     inputs = {Path(path).resolve() for path in paths}
     if any(destination.resolve() in inputs for destination in destinations) or len({destination.resolve() for destination in destinations}) != len(destinations):
         parser.error('outputs must be distinct and cannot overwrite BSP inputs')
-    settings = {key: getattr(args, key) for key in ('mode', 'max_pairs', 'seed', 'patch_grid', 'dead_fraction', 'choke_multiple', 'choke_share', 'min_region_area')}
+    settings = {key: getattr(args, key) for key in ('mode', 'arena', 'max_pairs', 'seed', 'patch_grid', 'dead_fraction', 'choke_multiple', 'choke_share', 'min_region_area')}
     try:
         reports = [traffic_profile(path, **settings) for path in paths]
         difference = compare(*reports) if args.diff else None

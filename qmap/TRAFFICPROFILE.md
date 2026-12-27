@@ -13,6 +13,7 @@ for PNGs. No engine, reference assets or demos are needed for ordinary analysis.
 ```bash
 python3 qmap/trafficprofile.py map_b1.bsp --mode ca --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json --png traffic.png
+python3 qmap/trafficprofile.py q2ra2_b1.bsp --mode OpenRA2 --arena 1 --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
@@ -38,7 +39,7 @@ node use their minimum cost, not extra copies of the same route.
 
 | Mode | Game | Demand families |
 | --- | --- | --- |
-| `ca` / `OpenRA2` | QW / Q2 | Ordered deathmatch spawn-to-spawn pairs (items ignored; `ra2` and `ca` alias `OpenRA2` on Q2). |
+| `ca` / `OpenRA2` | QW / Q2 | Ordered deathmatch spawn-to-spawn pairs (items ignored; `ra2` and `ca` alias `OpenRA2` on Q2; pass `--arena N` on multi-arena OpenRA2 maps to scope spawns and reachable floor to arena `N`). |
 | `tdm` / `OpenTDM` | QW / Q2 | Ordered major-item pairs: QW RL/LG/armor/MH/powerups; Q2 RL/RG/BA/CA/JA/MH/powerups (`games.*.key_labels`). |
 | `ffa` / `OpenFFA` | QW / Q2 | Both spawn and major-item families, each with equal total demand. |
 | `ctf` / `CTF` | QW / Q2 | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
@@ -47,7 +48,11 @@ node use their minimum cost, not extra copies of the same route.
 Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `ra2`/`ca`,
 `tdm`, `ffa`, and `ctf` normalize to `OpenRA2`, `OpenTDM`, `OpenFFA`, and `CTF`;
 on Q1 BSPs, Q2-only `OpenRA2`/`ra2`/`OpenTDM`/`OpenFFA` are rejected. Cross-game
-Q1 vs. Q2 `--diff` comparisons are also rejected.
+Q1 vs. Q2 `--diff` comparisons are also rejected. On multi-arena OpenRA2 maps
+(multiple distinct `arena` keys on `info_player_deathmatch`), pass `--arena N`
+to analyze one arena at a time — both demand pairs and reachable floor are
+scoped to that arena so chokes and densities match a standalone arena rather
+than being diluted across disconnected arenas.
 
 Demand is **not** weighted by respawn timers, weapon strength, team strategy,
 player count or observed demo behavior. Missing families are reported, and

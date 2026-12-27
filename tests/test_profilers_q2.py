@@ -600,6 +600,169 @@ class TestTrafficProfileQ2(unittest.TestCase):
                     trafficprofile.traffic_profile(b1, mode='OpenFFA'),
                 )
 
+    def _ra2_dumbbell_arena(self, ox, oy, arena_num=None):
+        """Two 384x512 chambers linked by a single narrow 64u choke hallway, with 8 spawns (4 per side)."""
+        # Outer 896x512 room divided by a 128u wall at x=[384..512] with a 64u-wide doorway at y=[224..288].
+        brushes = _room_shell(ox, oy, 0, ox + 896, oy + 512, 192) + [
+            _solid(ox + 384, oy, 0, ox + 512, oy + 224, 192),
+            _solid(ox + 384, oy + 288, 0, ox + 512, oy + 512, 192),
+        ]
+        spawn_pts = [
+            (64, 64), (64, 448), (288, 64), (288, 448),
+            (608, 64), (608, 448), (832, 64), (832, 448),
+        ]
+        ents = []
+        if arena_num is not None:
+            ents.append({
+                'classname': 'info_player_intermission',
+                'origin': f'{ox + 448} {oy + 256} 96',
+                'arena': str(arena_num),
+                'message': f'Pit {arena_num}',
+            })
+        for sx, sy in spawn_pts:
+            ent = {
+                'classname': 'info_player_deathmatch',
+                'origin': f'{ox + sx} {oy + sy} 24',
+                'angle': '0' if sx < 448 else '180',
+            }
+            if arena_num is not None:
+                ent['arena'] = str(arena_num)
+            ents.append(ent)
+        return brushes, ents
+
+    def test_q2_openra2_multi_arena_scoping_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1-arena standalone (no arena keys)
+            b1, e1 = self._ra2_dumbbell_arena(0, 0, arena_num=None)
+            single_bsp = _write_q2_bsp(
+                td, 'ra2_single.bsp', b1,
+                [{'classname': 'worldspawn', 'message': 'ra2_single'},
+                 {'classname': 'info_player_start', 'origin': '128 256 24'}] + e1,
+            )
+
+            # 2-arena and 4-arena maps built by repeating the exact same arena at 128u-aligned offsets
+            # (so floor_patches grid aligns cleanly across arenas).
+            def build_multi(fname, count):
+                brushes = []
+                ents = [
+                    {'classname': 'worldspawn', 'message': fname},
+                    {'classname': 'info_player_start', 'origin': '128 256 24'},
+                ]
+                for idx in range(count):
+                    ox = (idx % 2) * 1280
+                    oy = (idx // 2) * 768
+                    ab, ae = self._ra2_dumbbell_arena(ox, oy, arena_num=idx + 1)
+                    brushes.extend(ab)
+                    ents.extend(ae)
+                return _write_q2_bsp(td, fname, brushes, ents)
+
+            two_bsp = build_multi('ra2_two.bsp', 2)
+            four_bsp = build_multi('ra2_four.bsp', 4)
+
+            rep_single = trafficprofile.traffic_profile(single_bsp, mode='OpenRA2')
+            self.assertEqual(rep_single['coverage']['possible_pairs'], 56)
+            self.assertEqual(rep_single['coverage']['sampled_pairs'], 56)
+            self.assertAlmostEqual(rep_single['coverage']['routed_weight'], 1.0, places=6)
+            self.assertEqual(rep_single['coverage']['unreachable_weight'], 0.0)
+            self.assertGreaterEqual(len(rep_single['overloaded_chokes']), 1)
+
+            # Single-arena map without arena keys emulates arena 1 and rejects arena 2
+            rep_single_a1 = trafficprofile.traffic_profile(single_bsp, mode='OpenRA2', arena=1)
+            self.assertEqual(rep_single_a1['arena'], 1)
+            self.assertEqual(rep_single_a1['coverage']['reachable_cells'], rep_single['coverage']['reachable_cells'])
+            self.assertEqual(rep_single_a1['overloaded_chokes'], rep_single['overloaded_chokes'])
+            with self.assertRaisesRegex(ValueError, 'emulated as single arena 1'):
+                trafficprofile.traffic_profile(single_bsp, mode='OpenRA2', arena=2)
+
+            # Omitting --arena on multi-arena maps must fail clearly instead of mixing/diluting arenas
+            for multi_bsp, expected_count in ((two_bsp, 2), (four_bsp, 4)):
+                with self.assertRaisesRegex(ValueError, r'--arena N'):
+                    trafficprofile.traffic_profile(multi_bsp, mode='OpenRA2')
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    trafficprofile.main([str(multi_bsp), '--mode', 'ra2'])
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn('--arena N', err.getvalue())
+
+                # Every arena analyzed via --arena N recovers 100% routed demand, exact reachable cell count,
+                # exact choke detection, and arena 1 matches the standalone 1-arena map identically.
+                for anum in range(1, expected_count + 1):
+                    rep_a = trafficprofile.traffic_profile(multi_bsp, mode='ra2', arena=anum)
+                    self.assertEqual(rep_a['mode'], 'OpenRA2')
+                    self.assertEqual(rep_a['arena'], anum)
+                    self.assertEqual(rep_a['arena_name'], f'Pit {anum}')
+                    self.assertEqual(rep_a['settings']['arena'], anum)
+                    self.assertEqual(rep_a['coverage']['possible_pairs'], 56)
+                    self.assertEqual(rep_a['coverage']['sampled_pairs'], 56)
+                    self.assertAlmostEqual(rep_a['coverage']['routed_weight'], 1.0, places=6)
+                    self.assertEqual(rep_a['coverage']['unreachable_weight'], 0.0)
+                    self.assertEqual(
+                        rep_a['coverage']['reachable_cells'],
+                        rep_single['coverage']['reachable_cells'],
+                    )
+                    self.assertEqual(
+                        len(rep_a['overloaded_chokes']),
+                        len(rep_single['overloaded_chokes']),
+                    )
+                    self.assertAlmostEqual(
+                        rep_a['overloaded_chokes'][0]['peak_betweenness'],
+                        rep_single['overloaded_chokes'][0]['peak_betweenness'],
+                        places=5,
+                    )
+                    self.assertEqual(
+                        [w['area'] for w in rep_a['dead_wings']],
+                        [w['area'] for w in rep_single['dead_wings']],
+                    )
+                    txt = trafficprofile.format_report(rep_a)
+                    self.assertIn(f'OpenRA2, arena {anum} (Pit {anum})', txt)
+
+            # Invalid arena number & non-OpenRA2 --arena validation
+            with self.assertRaisesRegex(ValueError, 'arena 9 has no spawns'):
+                trafficprofile.traffic_profile(four_bsp, mode='OpenRA2', arena=9)
+            with self.assertRaisesRegex(ValueError, 'positive integer'):
+                trafficprofile.traffic_profile(four_bsp, mode='OpenRA2', arena=0)
+            with self.assertRaisesRegex(ValueError, 'only supported with --mode OpenRA2'):
+                trafficprofile.traffic_profile(four_bsp, mode='OpenFFA', arena=1)
+
+            q1_bsp = Path(td) / 'q1_arena_reject.bsp'
+            _write_synthetic_arena_bsp(q1_bsp, with_balcony=False)
+            with self.assertRaisesRegex(ValueError, 'only supported with --mode OpenRA2'):
+                trafficprofile.traffic_profile(q1_bsp, mode='ca', arena=1)
+
+            # Single-arena map with explicit arena=1 + disconnected info_player_start lobby auto-scopes to arena 1
+            lobby_brushes = _room_shell(0, 1024, 0, 256, 1280, 192)
+            b_exp, e_exp = self._ra2_dumbbell_arena(0, 0, arena_num=1)
+            explicit_one_bsp = _write_q2_bsp(
+                td, 'ra2_explicit_one.bsp', b_exp + lobby_brushes,
+                [{'classname': 'worldspawn', 'message': 'ra2_explicit_one'},
+                 {'classname': 'info_player_start', 'origin': '128 1152 24'}] + e_exp,
+            )
+            rep_exp1 = trafficprofile.traffic_profile(explicit_one_bsp, mode='OpenRA2')
+            self.assertEqual(rep_exp1['arena'], 1)
+            self.assertEqual(rep_exp1['coverage']['reachable_cells'], rep_single['coverage']['reachable_cells'])
+            self.assertLess(rep_exp1['coverage']['reachable_cells'], rep_exp1['coverage']['floor_cells'])
+
+            # CLI --arena + --png-dir + compare() same-arena vs cross-arena
+            out_dir = Path(td) / 'figs'
+            buf = io.StringIO()
+            cli = [str(two_bsp), '--mode', 'OpenRA2', '--arena', '2']
+            if HAS_MATPLOTLIB:
+                cli += ['--png-dir', str(out_dir)]
+            with redirect_stdout(buf):
+                rc = trafficprofile.main(cli)
+            self.assertEqual(rc, 0)
+            self.assertIn('ra2_two (OpenRA2, arena 2 (Pit 2))', buf.getvalue())
+            if HAS_MATPLOTLIB:
+                self.assertTrue((out_dir / 'ra2_two.arena2.traffic.png').read_bytes().startswith(b'\x89PNG'))
+
+            r_a1 = trafficprofile.traffic_profile(two_bsp, mode='OpenRA2', arena=1)
+            r_a2 = trafficprofile.traffic_profile(two_bsp, mode='OpenRA2', arena=2)
+            diff_same = trafficprofile.compare(r_a1, r_a1)
+            self.assertEqual(diff_same['matched_cells'], rep_single['coverage']['reachable_cells'])
+            self.assertEqual(diff_same['mean_absolute_shift'], 0.0)
+            with self.assertRaisesRegex(ValueError, 'identical modes and settings'):
+                trafficprofile.compare(r_a1, r_a2)
+
 
 if __name__ == '__main__':
     unittest.main()
