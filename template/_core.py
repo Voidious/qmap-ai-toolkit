@@ -1973,7 +1973,8 @@ def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='r
 def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
              warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True,
              dest=None, drop_in=False, exit_mat=True, inset=0):
-    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
+    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad (or centered 64x64
+    floor mat under Q2's fixed 64x64 `misc_teleporter` `dmspot` pad), matched trigger,
     optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
     trenches), beacon light, and optional 64x64 exit mat.
 
@@ -2073,10 +2074,12 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
             dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
         )
+        cx = (r_copy[0] + r_copy[2]) // 2
+        cy = (r_copy[1] + r_copy[3]) // 2
         if depth > 0:
             carve(r_copy, pit_floor, z, th_copy, door=True, nocap=True, noarch=True, sym=False)
         if _is_q2_mode() and mat is not None:
-            inlay(r_copy, pit_floor, mat, sym=False)
+            inlay((cx - 32, cy - 32, cx + 32, cy + 32), pit_floor, mat, sym=False)
         index = len(teleports)
         trig_rect = (
             (r_copy[0] + inset, r_copy[1] + inset, r_copy[2] - inset, r_copy[3] - inset)
@@ -2088,8 +2091,6 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
             teleporter(trig_rect, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
         if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
             inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
-        cx = (r_copy[0] + r_copy[2]) // 2
-        cy = (r_copy[1] + r_copy[3]) // 2
         lights.append((cx, cy, z + 24, round(220 * LIGHT_SCALE)))
         pad = 16 if frame is not None else 0
         FIXTURE_EXCLUSIONS.append(
