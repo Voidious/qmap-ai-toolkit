@@ -13,6 +13,7 @@ for PNGs. No engine, reference assets or demos are needed for ordinary analysis.
 ```bash
 python3 qmap/trafficprofile.py map_b1.bsp --mode ca --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json --png traffic.png
+python3 qmap/trafficprofile.py q2ra2_b1.bsp --mode OpenRA2 --arena 1 --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
@@ -38,16 +39,20 @@ node use their minimum cost, not extra copies of the same route.
 
 | Mode | Game | Demand families |
 | --- | --- | --- |
-| `ca` | QW | Ordered deathmatch spawn-to-spawn pairs (rejected on Q2). |
+| `ca` / `OpenRA2` | QW / Q2 | Ordered deathmatch spawn-to-spawn pairs (items ignored; `ra2` and `ca` alias `OpenRA2` on Q2; pass `--arena N` on multi-arena OpenRA2 maps to scope spawns and reachable floor to arena `N`). |
 | `tdm` / `OpenTDM` | QW / Q2 | Ordered major-item pairs: QW RL/LG/armor/MH/powerups; Q2 RL/RG/BA/CA/JA/MH/powerups (`games.*.key_labels`). |
 | `ffa` / `OpenFFA` | QW / Q2 | Both spawn and major-item families, each with equal total demand. |
 | `ctf` / `CTF` | QW / Q2 | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
 | `auto` | QW / Q2 | `ctf`/`CTF` if team-1 flag exists, otherwise `ffa`/`OpenFFA`. Use an explicit mode for reproducible comparisons. |
 
-Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `tdm`/`ffa`/`ctf`
-normalize to `OpenTDM`/`OpenFFA`/`CTF`, while QuakeWorld-only `ca` is rejected;
-on Q1 BSPs, Q2-only `OpenTDM`/`OpenFFA` are rejected. Cross-game Q1 vs. Q2
-`--diff` comparisons are also rejected.
+Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `ra2`/`ca`,
+`tdm`, `ffa`, and `ctf` normalize to `OpenRA2`, `OpenTDM`, `OpenFFA`, and `CTF`;
+on Q1 BSPs, Q2-only `OpenRA2`/`ra2`/`OpenTDM`/`OpenFFA` are rejected. Cross-game
+Q1 vs. Q2 `--diff` comparisons are also rejected. On multi-arena OpenRA2 maps
+(multiple distinct `arena` keys on `info_player_deathmatch`), pass `--arena N`
+to analyze one arena at a time — both demand pairs and reachable floor are
+scoped to that arena so chokes and densities match a standalone arena rather
+than being diluted across disconnected arenas.
 
 Demand is **not** weighted by respawn timers, weapon strength, team strategy,
 player count or observed demo behavior. Missing families are reported, and
@@ -148,7 +153,7 @@ not split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
 matches (`Match aborted.` from `vote abort`, `<name> has ended the match.` from
 admin `break`, or `Match canceled, no players remaining.`) are excluded rather
 than paired with their trailing end print (forfeit endings with `Match ended.`
-remain complete windows). Plain DM, OpenFFA, and CTF recordings without text
+remain complete windows). Plain DM, OpenFFA, OpenRA2, and CTF recordings without text
 start/end prints require `--start`/`--end` or `--whole-demo`. Unfinished starts
 are never paired with an end after the next match restart. There is no silent
 whole-demo fallback: incomplete recordings refuse unless `--skip-incomplete`
@@ -161,7 +166,10 @@ origins are converted to feet (-24 units) and projected to nearby supported floo
 (within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
 matched fractions are reported; on Quake 2 demos, unmatched time typically comes
 from high-airborne drops or grapple arcs (`dz > 96u`), mid-shaft `func_plat` lift
-travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
+travel, and water/slime swimming. On multi-arena OpenRA2 demos analyzed with
+`--arena N`, alive players in other arenas also fall outside arena `N`'s
+reachable floor and count as unmatched time, reducing `matched_fraction` without
+affecting arena `N`'s patch correlation or hot/cold ratio. Duplicate demo bytes are refused; filename map
 tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
 embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
 demos and restricting multi-map recordings to segments matching the BSP). This
@@ -172,7 +180,7 @@ case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
 skins normalize to `red`/`blue` while other skins are exposed as their skin name
 such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
 `--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
-OpenFFA, and OpenTDM include all named players unless a filter is supplied.
+OpenFFA, OpenTDM, and OpenRA2 include all named players unless a filter is supplied.
 Coverage reports included/excluded player counts and excluded team names, with
 CLI warnings for exclusions or empty runs.
 

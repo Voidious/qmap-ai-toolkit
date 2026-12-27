@@ -142,14 +142,26 @@ def solve_sym_spawns(json_path, *, sym=None, mind=None, item_radius=None,
     )
 
 
-def main():
-    res = solve_sym_spawns(sys.argv[1])
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: pick_spawns_sym.py map.json'
+    if any(a in ('-h', '--help') for a in args):
+        print(usage)
+        if __doc__:
+            print()
+            print(__doc__.strip())
+        return 0
+    if len(args) != 1:
+        print(usage, file=sys.stderr)
+        return 2
+    res = solve_sym_spawns(args[0])
     if res['game'] == 'q2':
         print('game: q2')
     print('best (count, zones, min spacing):', res['best_key'], 'from', res['candidates'], 'candidates')
     for s in res['spawns']:
         print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

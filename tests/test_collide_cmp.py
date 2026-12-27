@@ -941,6 +941,46 @@ class TestQuake2CollisionRules(unittest.TestCase):
             self.assertIn(banner, out, msg=f'missing {banner!r} in {out!r}')
         self.assertIn('2 solid brushes', out)  # floor + sky only; lava/water are NOT player-solid
 
+    def test_rejects_bsp_and_binary_inputs_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdp = pathlib.Path(td)
+            map_ok = tdp / 'ok.map'
+            map_ok.write_text(sealed_room(), encoding='utf-8')
+            bsp_a = tdp / 'a.bsp'
+            bsp_b = tdp / 'b.bsp'
+            bsp_a.write_bytes(b'\x1d\x00\x00\x00\xff\xfe\xfd' + b'\x00' * 32)
+            bsp_b.write_bytes(b'IBSP\x26\x00\x00\x00\xff\xfe' + b'\x00' * 32)
+            disguised_bsp = tdp / 'disguised.map'
+            disguised_bsp.write_bytes(b'IBSP\x26\x00\x00\x00\xff\xfe' + b'\x00' * 32)
+            bad_utf8 = tdp / 'bad_utf8.map'
+            bad_utf8.write_bytes(b'\x80\xff\xfe invalid utf8')
+
+            # API calls raise ValueError rather than raw UnicodeDecodeError
+            for bad in (bsp_a, disguised_bsp, bad_utf8):
+                with self.subTest(api_path=bad.name):
+                    with self.assertRaisesRegex(ValueError, r'compares \.map source files'):
+                        cc.brushes(str(bad))
+                    with self.assertRaisesRegex(ValueError, r'compares \.map source files'):
+                        cc.runtime_entities(str(bad))
+
+            # CLI calls exit 2 cleanly with a helpful stderr message (both --game auto and explicit)
+            for label, args in (
+                ('two_bsps_auto', [str(bsp_a), str(bsp_b)]),
+                ('second_bsp_q1', [str(map_ok), str(bsp_b), '--game', 'q1']),
+                ('disguised_q2_bsp', [str(map_ok), str(disguised_bsp)]),
+                ('bad_utf8', [str(bad_utf8), str(map_ok)]),
+            ):
+                with self.subTest(cli=label):
+                    proc = subprocess.run(
+                        [sys.executable, str(COLLIDE_CMP), *args],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r} stderr={proc.stderr!r}')
+                    self.assertNotIn('Traceback', proc.stderr)
+                    self.assertNotIn('UnicodeDecodeError', proc.stderr)
+                    self.assertIn('compares .map source files, not compiled .bsp files', proc.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

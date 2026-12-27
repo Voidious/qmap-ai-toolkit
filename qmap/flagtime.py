@@ -1,7 +1,15 @@
 """Shortest walking route between the two flags (grid Dijkstra, 8-way moves on the floor graph),
-scaled to seconds with the b1 calibration (b1 measured in-game at ~9 s with the hook)."""
+scaled to seconds with the b1 calibration (b1 measured in-game at ~9 s with the hook).
+
+Usage: python3 flagtime.py map.json"""
 import os
 import io, contextlib, sys, math, heapq, json
+if any(a in ('-h', '--help') for a in sys.argv[1:]):
+    print((__doc__ or '').strip())
+    sys.exit(0)
+if len(sys.argv) < 2:
+    print('usage: flagtime.py map.json', file=sys.stderr)
+    sys.exit(2)
 J = sys.argv[1]
 sys.argv = ['check.py', J]
 with contextlib.redirect_stdout(io.StringIO()):

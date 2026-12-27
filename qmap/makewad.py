@@ -4,6 +4,7 @@ Usage: python3 makewad.py out.wad name=path.png [name=path.png ...]
 Textures are quantized to the Quake palette (qmap/quake_palette.lmp, LibreQuake BSD-3-Clause);
 '_fbr' sources keep fullbright colors.
 """
+import argparse
 import os
 import struct
 import sys
@@ -68,10 +69,20 @@ def miptex(name, path):
     return struct.pack('<16sII4I', name.encode()[:15], w, h, *offs) + b''.join(mips)
 
 
-def main():
-    out = sys.argv[1]
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument('out', help='output WAD2 file path (e.g. mymap_b1.wad)')
+    parser.add_argument('textures', nargs='+', metavar='name=path.png',
+                        help='texture entries mapping WAD texture name to source PNG path')
+    args = parser.parse_args(argv)
     lumps = []
-    for arg in sys.argv[2:]:
+    for arg in args.textures:
+        if '=' not in arg:
+            parser.error(f'invalid texture spec {arg!r} (expected name=path.png)')
         name, path = arg.split('=', 1)
         lumps.append((name, miptex(name, path)))
     data = b''
@@ -81,12 +92,13 @@ def main():
         entries.append(struct.pack('<IIIbbbb16s', pos, len(blob), len(blob), 0x44, 0, 0, 0, name.encode()[:15]))
         data += blob
         pos += len(blob)
-    with open(out, 'wb') as f:
+    with open(args.out, 'wb') as f:
         f.write(b'WAD2' + struct.pack('<II', len(lumps), pos))
         f.write(data)
         f.write(b''.join(entries))
-    print(f'wrote {out}: {len(lumps)} textures')
+    print(f'wrote {args.out}: {len(lumps)} textures')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

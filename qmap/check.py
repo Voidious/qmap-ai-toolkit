@@ -11950,6 +11950,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
 
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]'
+    if '-h' in args or '--help' in args:
+        print(usage)
+        if __doc__:
+            print()
+            print(__doc__.strip())
+        sys.exit(0)
     min_prism_sep = DEFAULT_MIN_PRISM_SEP
     game = None
     mode = 'arena'
@@ -11985,7 +11992,7 @@ def main(argv=None):
         sp_budget_profile = args[idx + 1]
         del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]', file=sys.stderr)
+        print(usage, file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
