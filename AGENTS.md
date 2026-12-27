@@ -421,9 +421,9 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   (`--ref q2duel|q2dm|auto`), and `--mode race` / `--mode sp` refusal.
 - `tests/test_mvd2.py` -- synthetic in-memory Q2PRO `.mvd2` / `.mvd2.gz` tests covering MVD versions 2009–2013 across legacy, `MVF_EXTLIMITS`-only (`2011`/`2012`), and full extended (`MVF_EXTLIMITS`/`MVF_EXTLIMITS_2`, 23-bit delta coords, varint64 stats, 3-byte `PPS_MOREBITS`/`PPS_FOG`, extended entity deltas) layouts, `mvd_serverdata` state reset and segment timing on map changes, `sv_mvd_nogun` `'unknown'` vs. `gunindex` weapon resolution, `demos/vert.py` 10 Hz boundary precision and `win=` parameter, and `numba`/`scipy`-gated Q2 BSP38 `demos/traffic.py` integration (OpenTDM match windows incl. timeout `PM_FREEZE`/resume/overtime/sudden-death/`vote abort`/cancel, skin-based teams, multi-map segment filtering, wrong-map rejection, and `--mode auto` refusal).
 - `tests/test_cli_hygiene.py` -- `-h`/`--help` hygiene (zero exit, no stray files written to cwd)
-  and missing-arg handling across all 16 `qmap/`, `template/`, and `demos/` CLIs, `makewad.py`
-  empty/missing-texture validation, `section.py` default orthogonal cuts, `--pad` variants,
-  skipped-cut stderr warnings & empty-cut handling, and `iso.py` CLI validation.
+  across 16 `qmap/`, `template/`, and `demos/` CLIs and missing-arg handling across 13 of them,
+  `makewad.py` empty/missing-texture validation, `section.py` default orthogonal cuts, `--pad`
+  variants, skipped-cut stderr warnings & empty-cut handling, and `iso.py` CLI validation.
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
