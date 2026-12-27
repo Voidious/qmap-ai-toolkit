@@ -47,6 +47,7 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 # tell apart in a layout build. A visual pass replaces this mapping and the texture generator.
 # =========================================================================
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
+_AUTO_ZONES = {}                  # theme -> zone assigned by zone() (eligible to relocate if 'blue'/'red' claims z0/z7)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
 TEXSET = 'bktex'                  # Q2 only: per-map texture dir relative to textures/ (e.g. 'bktex', map shortname, or None -> NAME)
@@ -74,22 +75,48 @@ def map_tex(name):
     return clean if '/' in clean else f'{_q2_texset()}/{clean}'
 
 
+def _pick_least_used_zone(exclude):
+    pool = [z for z in BK_ZONES if z not in exclude] or list(BK_ZONES)
+    counts = {z: 0 for z in pool}
+    for v in ZONE_OF.values():
+        if v in counts:
+            counts[v] += 1
+    return min(pool, key=lambda z: counts[z])
+
+
 def zone(th):
     """Blockout colour zone of a theme. Themes named in ZONE_OF keep their zone; 'blue' and 'red'
-    always claim the blue ('z0') and red ('z7') zones; the rest take the remaining zones ('z1'..'z6')
-    in carve order, then unlock any unused 'z0'/'z7' slots (giving 8 distinct zones on non-CTF maps)
-    before assigning the least-used non-team zone round-robin."""
+    always claim the blue ('z0') and red ('z7') zones (relocating any earlier auto-assigned neutral
+    themes off that slot); the rest take the remaining zones ('z1'..'z6') in carve order, then
+    unlock any unused 'z0'/'z7' slots (giving 8 distinct zones on non-CTF maps) before assigning
+    the least-used non-team zone round-robin."""
     if th not in ZONE_OF:
         fixed = {'blue': 'z0', 'red': 'z7'}
         if th in fixed:
             pick = fixed[th]
-            if pick in ZONE_OF.values():
+            ZONE_OF[th] = pick
+            _AUTO_ZONES[th] = pick
+            displaced = [t for t, z in list(ZONE_OF.items())
+                         if t != th and z == pick and _AUTO_ZONES.get(t) == z and t not in fixed]
+            if displaced:
+                team_zones = {ZONE_OF[t] for t in fixed if t in ZONE_OF}
+                for other in displaced:
+                    new_z = _pick_least_used_zone(team_zones)
+                    reused = new_z in ZONE_OF.values()
+                    ZONE_OF[other] = new_z
+                    _AUTO_ZONES[other] = new_z
+                    if reused:
+                        print(
+                            f'note: zone({other!r}) moved to blockout zone {new_z!r} after '
+                            f'{th!r} claimed {pick!r} (set ZONE_OF explicitly to control sharing)',
+                            file=sys.stderr,
+                        )
+            if any(t != th and z == pick for t, z in ZONE_OF.items()):
                 print(
                     f'note: zone({th!r}) sharing blockout zone {pick!r} with an earlier theme '
-                    f"(carve {th!r} earlier or set ZONE_OF explicitly to avoid sharing)",
+                    f'(set ZONE_OF explicitly to avoid sharing)',
                     file=sys.stderr,
                 )
-            ZONE_OF[th] = pick
         else:
             assigned = set(ZONE_OF.values())
             free = [z for z in BK_ZONES if z not in (assigned | {'z0', 'z7'})]
@@ -99,18 +126,14 @@ def zone(th):
                 ZONE_OF[th] = free[0]
             else:
                 team_zones = {ZONE_OF[t] for t in fixed if t in ZONE_OF}
-                pool = [z for z in BK_ZONES if z not in team_zones] or list(BK_ZONES)
-                counts = {z: 0 for z in pool}
-                for v in ZONE_OF.values():
-                    if v in counts:
-                        counts[v] += 1
-                pick = min(pool, key=lambda z: counts[z])
+                pick = _pick_least_used_zone(team_zones)
                 ZONE_OF[th] = pick
                 print(
                     f'note: zone({th!r}) reusing blockout zone {pick!r} '
                     f'(all {len(BK_ZONES)} BK_ZONES assigned; set ZONE_OF explicitly to control sharing)',
                     file=sys.stderr,
                 )
+            _AUTO_ZONES[th] = ZONE_OF[th]
     return ZONE_OF[th]
 
 
@@ -3555,7 +3578,7 @@ def split_halves(themes):
                 theme[i][j] += '_r'
             if (i, j) in rooms:
                 rooms[(i, j)] = [(z0, z1, th + '_r' if th in themes else th, d) for z0, z1, th, d in rooms[(i, j)]]
-    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
+    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, _AUTO_ZONES, ZONE_GRAMMAR):
         for th in themes:
             if th in d:
                 d[th + '_r'] = d[th]

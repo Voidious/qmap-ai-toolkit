@@ -1815,6 +1815,7 @@ spawn(256, 0, 0, 180, 's2', sym=False)
         self.assertEqual(ns_ctf['zone']('red'), 'z7')
 
         # CTF map with 7, 8, or 9 neutrals carved BEFORE 'blue' and 'red': bases always get z0/z7
+        # and any earlier auto-assigned neutrals on z0/z7 are relocated to non-team zones.
         for n_pre in (7, 8, 9):
             with self.subTest(n_pre=n_pre):
                 ns_late = _load_template('none', layout_src='', items_src='')
@@ -1824,9 +1825,81 @@ spawn(256, 0, 0, 180, 's2', sym=False)
                         ns_late['zone'](f'mid{i}')
                     self.assertEqual(ns_late['zone']('blue'), 'z0')
                     self.assertEqual(ns_late['zone']('red'), 'z7')
-                self.assertIn("sharing blockout zone 'z0'", err_late.getvalue())
-                if n_pre >= 8:
-                    self.assertIn("sharing blockout zone 'z7'", err_late.getvalue())
+                self.assertNotIn("sharing blockout zone", err_late.getvalue())
+                self.assertIn("moved to blockout zone", err_late.getvalue())
+                for i in range(1, n_pre + 1):
+                    self.assertNotIn(ns_late['zone'](f'mid{i}'), ('z0', 'z7'))
+
+        # Single-base map with 7 neutrals before 'blue' (no 'red'): mid7 moves to unused 'z7' quietly
+        ns_one_base = _load_template('none', layout_src='', items_src='')
+        err_one_base = io.StringIO()
+        with contextlib.redirect_stderr(err_one_base):
+            for i in range(1, 8):
+                ns_one_base['zone'](f'mid{i}')
+            self.assertEqual(ns_one_base['zone']('blue'), 'z0')
+        self.assertEqual(err_one_base.getvalue(), '')
+        self.assertEqual(ns_one_base['zone']('mid7'), 'z7')
+        self.assertEqual(len(set(ns_one_base['ZONE_OF'].values())), 8)
+
+        # Exhaustive carve orders (0..12 neutrals with blue/red at every position, plus
+        # ctf_bastion and ctf_circuit orders): bases always hold z0/z7 exclusively, neutrals
+        # stay balanced across z1..z6.
+        ns_sweep = _load_template('none', layout_src='', items_src='')
+        for n_mid in range(13):
+            mids_list = [f'm{i}' for i in range(n_mid)]
+            for b_pos in range(n_mid + 1):
+                for r_pos in range(n_mid + 2):
+                    order = list(mids_list)
+                    order.insert(b_pos, 'blue')
+                    order.insert(r_pos, 'red')
+                    ns_sweep['ZONE_OF'].clear()
+                    ns_sweep['_AUTO_ZONES'].clear()
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        for th in order:
+                            ns_sweep['zone'](th)
+                    self.assertEqual(ns_sweep['ZONE_OF']['blue'], 'z0')
+                    self.assertEqual(ns_sweep['ZONE_OF']['red'], 'z7')
+                    neutral_zones = [ns_sweep['ZONE_OF'][m] for m in mids_list]
+                    self.assertNotIn('z0', neutral_zones)
+                    self.assertNotIn('z7', neutral_zones)
+                    if n_mid >= 6:
+                        counts = [neutral_zones.count(f'z{k}') for k in range(1, 7)]
+                        self.assertLessEqual(max(counts) - min(counts), 1)
+
+        for name, order in (
+            ('ctf_bastion', ['mid', 'corridor_b', 'corridor_r', 'upper_b', 'upper_r',
+                             'under_b', 'under_r', 'side_b', 'side_m', 'side_r',
+                             'blue', 'red', 'blueflag', 'redflag']),
+            ('ctf_circuit', ['mid', 'high_m', 'low_m', 'spoke_b', 'spoke_r',
+                             'high_b', 'high_r', 'low_b', 'low_r',
+                             'blue', 'red', 'blueflag', 'redflag']),
+        ):
+            with self.subTest(example=name):
+                ns_sweep['ZONE_OF'].clear()
+                ns_sweep['_AUTO_ZONES'].clear()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    for th in order:
+                        ns_sweep['zone'](th)
+                self.assertEqual(ns_sweep['ZONE_OF']['blue'], 'z0')
+                self.assertEqual(ns_sweep['ZONE_OF']['red'], 'z7')
+                for th in order:
+                    if th not in ('blue', 'red'):
+                        self.assertNotIn(ns_sweep['ZONE_OF'][th], ('z0', 'z7'))
+
+        # Manual ZONE_OF entries (pre-populated or explicitly overwritten after carve) stay put
+        # when 'blue'/'red' claims z0/z7, and emit the sharing note.
+        ns_pin = _load_template('none', layout_src='', items_src='')
+        ns_pin['ZONE_OF']['pinned'] = 'z0'
+        ns_pin['zone']('overwritten')
+        ns_pin['ZONE_OF']['overwritten'] = 'z7'
+        err_pin = io.StringIO()
+        with contextlib.redirect_stderr(err_pin):
+            self.assertEqual(ns_pin['zone']('blue'), 'z0')
+            self.assertEqual(ns_pin['zone']('red'), 'z7')
+        self.assertEqual(ns_pin['ZONE_OF']['pinned'], 'z0')
+        self.assertEqual(ns_pin['ZONE_OF']['overwritten'], 'z7')
+        self.assertIn("zone('blue') sharing blockout zone 'z0'", err_pin.getvalue())
+        self.assertIn("zone('red') sharing blockout zone 'z7'", err_pin.getvalue())
 
         # CTF map with 'blue'/'red' carved first and 9 neutral themes: round-robin skips team zones
         ns_ctf_many = _load_template('none', layout_src='', items_src='')
