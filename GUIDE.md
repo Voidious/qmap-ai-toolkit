@@ -1819,8 +1819,8 @@ balance**.
     world-aligned horizontal U (`xo=0`), wall-anchored vertical V (`wall_anchor(th) % WALL_PERIOD`,
     fallback `z0 + 32`), and `tex` on all 6 faces for wall-disguised doors
     (`episode_gate()` and `boss_gate()` share the same `side_tex`/`center`/`fit`/`world_u`
-    options; `secret_door()` defaults to `world_u=True` and `side_tex=None` so disguised walls
-    stay flush with surrounding world masonry). Angles are cardinal yaw, `-1` up or `-2`
+    options; `secret_door()` defaults to `tex=SECRET_DOOR_TEX`, `world_u=True`, and
+    `side_tex=None` so disguised walls stay flush with surrounding world masonry). Angles are cardinal yaw, `-1` up or `-2`
     down. Carve only its closed opening: the door may slide into a solid wall/lintel without
     an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
@@ -2807,8 +2807,8 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    all progression/monster/wiring checks are clear before moving to the visual pass.
 6. Visual pass: write `texgen_<style>.py` (borrow techniques from the examples' generators),
    replace the `TEXTURES` block in `_core.py` (`textures()`, `EDGE_TEX`, `LIQUID_TEX`,
-   `TELE_WARP_TEX`, `TELE_MAT_TEX`, `PLAT_TEX`, `BUTTON_TEX`, `DOOR_TEX`, `fixture_tex()`,
-   `light_color()`), and add any bounded
+   `TELE_WARP_TEX`, `TELE_MAT_TEX`, `PLAT_TEX`, `BUTTON_TEX`, `DOOR_TEX`, `SECRET_DOOR_TEX`,
+   `fixture_tex()`, `light_color()`), and add any bounded
    decorative architecture (plinths, frames, columns, wall reliefs, overhead beams — see section
    5). Audit diffs with `collide_cmp.py` (gotcha 31: what counts as solid), list every intentional
    collision change by location in the build notes, and re-run the full check suite if collision

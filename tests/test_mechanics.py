@@ -2796,8 +2796,8 @@ item('item_health', 224, 0, 0, sym=False)        # [208, 240] flush outside Q1 3
 
     def test_replacing_textures_block_eliminates_all_primitive_blockout_defaults(self):
         # Replacing only the top TEXTURES block (textures(), fixture_tex(), EDGE_TEX, LIQUID_TEX,
-        # TELE_WARP_TEX, TELE_MAT_TEX, PLAT_TEX, BUTTON_TEX, DOOR_TEX) must leave zero bk_* /
-        # *water_bk defaults on any primitive even when _layout.py uses default texture args.
+        # TELE_WARP_TEX, TELE_MAT_TEX, PLAT_TEX, BUTTON_TEX, DOOR_TEX, SECRET_DOOR_TEX) must leave
+        # zero bk_* / *water_bk defaults on any primitive even when _layout.py uses default texture args.
         custom_textures = """
 EDGE_TEX = 'st_trim'
 LIQUID_TEX = '*water_st'
@@ -2806,6 +2806,7 @@ TELE_MAT_TEX = 'st_telemat'
 PLAT_TEX = 'st_plat'
 BUTTON_TEX = 'st_button'
 DOOR_TEX = 'st_door'
+SECRET_DOOR_TEX = 'st_secret'
 
 def textures(kind, th, role):
     trio = ('st_flr', 'st_ceil', 'st_wall') if kind != 'sky' else ('sky_st',) * 3
@@ -2850,7 +2851,7 @@ spawn(0, 0, 0, 0, 's1', sym=False)
         self.assertIn(('func_button', 'st_button'), mover_texs)
         self.assertIn(('func_door', 'st_door'), mover_texs)
         self.assertIn(('func_door', 'st_override'), mover_texs)
-        self.assertIn(('func_door_secret', 'st_door'), mover_texs)
+        self.assertIn(('func_door_secret', 'st_secret'), mover_texs)
         self.assertIn(('func_episodegate', 'st_door'), mover_texs)
         self.assertIn(('func_bossgate', 'st_door'), mover_texs)
         self.assertTrue(all(
@@ -2948,6 +2949,35 @@ spawn(0, 64, 32, 0, 's1', sym=False)
 
         _, u_legacy = _run_flush_door(", tex='bk_base'")
         self.assertTrue(u_legacy, 'Expected flush bk_base door with world_u=False to trip wall-u-phase')
+
+        # 3. secret_door() keeps SECRET_DOOR_TEX = 'bk_base' with world_u=True so it stays
+        #    visually disguised as a wall (not bk_door) and produces 0 wall-u-phase findings
+        #    even when placed flush off a 64u boundary.
+        secret_layout = """
+carve((-256, -320, 256, -96), 32, 256, 'south', sym=False)
+carve((-256, -80, 256, 192), 32, 256, 'north', sym=False)
+carve((-80, -96, 48, -80), 32, 160, 'north', door=True, sym=False)
+secret_door((-80, -96, 48, -80), 32, 160, angle=0, sym=False)
+spawn(0, 64, 32, 0, 's1', sym=False)
+"""
+        ns_sec = _load_template('none', layout_src=secret_layout, items_src='', bounds='auto')
+        periods = {
+            'bk_base': (64, 32), 'bk_door': (64, 64), 'bk_trim': (64, 16),
+            'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+            'bk_z1_flr': (64, 64), 'bk_z2_flr': (64, 64),
+            'bk_z1_ceil': (64, 64), 'bk_z2_ceil': (64, 64),
+            'bk_z1_strp': (64, 16), 'bk_z2_strp': (64, 16),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            mp_sec, _, data_sec = _build_and_dump(ns_sec, td, 'flush_secret_door')
+            faces_sec, brushes_sec, _ = texcheck.map_data(mp_sec)
+        for face in faces_sec:
+            face.period = periods.get(face.texture.lower())
+        vis_sec = texcheck.source_visibility(faces_sec, brushes_sec)
+        u_sec = [f for f in texcheck.alignment_checks(vis_sec) if f['code'] == 'wall-u-phase']
+        self.assertEqual(data_sec['movers'][0]['tex'], 'bk_base')
+        self.assertTrue(data_sec['movers'][0]['world_u'])
+        self.assertEqual(u_sec, [], u_sec)
 
 
 if __name__ == '__main__':

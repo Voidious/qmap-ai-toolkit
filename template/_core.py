@@ -153,7 +153,8 @@ TELE_WARP_TEX = '*bk_tele'        # default tele_gate/tele_recess/tele_pit/tele_
 TELE_MAT_TEX = 'bk_telemat'       # default tele_* threshold & exit mat inlay
 PLAT_TEX = 'bk_tread'             # default plat() and train() deck texture
 BUTTON_TEX = 'bk_wlamp'           # default button() and door(button=...) activation face texture
-DOOR_TEX = 'bk_door'              # default door(), secret_door(), episode_gate(), and boss_gate() face texture (distinct from wall bk_base)
+DOOR_TEX = 'bk_door'              # default door(), episode_gate(), and boss_gate() face texture (distinct from wall bk_base)
+SECRET_DOOR_TEX = 'bk_base'       # default secret_door() face texture (world-aligned wall disguise; separate from DOOR_TEX)
 MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
 _DEFAULT = object()               # sentinel distinguishing omitted tele_* texture args from explicit None (omit)
 
@@ -2661,7 +2662,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 spawnflags=0, target=None, targetname=None, killtarget=None, delay=None,
                 message=None, tex=None, sym=False, side_tex=None, fit=False, center=None,
                 tex_px=64, world_u=None):
-    """Two-stage func_door_secret (Q1 & Q2, `tex` defaults to `DOOR_TEX`): moves back/sideways (or down) by t_width, then slides
+    """Two-stage func_door_secret (Q1 & Q2, `tex` defaults to `SECRET_DOOR_TEX`): moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC and Q2 g_func.c). Opens only when shot or triggered (touch only displays `message` via
     secret_touch / door_touch). Untargeted doors are always shootable; setting `targetname` disables
@@ -2678,7 +2679,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
     if tex is None:
-        tex = DOOR_TEX
+        tex = SECRET_DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u, default_world_u=True)
