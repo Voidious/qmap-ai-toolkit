@@ -1146,6 +1146,49 @@ class TestPrismSeparation(unittest.TestCase):
         res_dup = check.check_map(g_dup.to_dict(), quiet=True)['prism_separation']
         self.assertTrue(any('stair' in p and '32.0' in p for p in res_dup), res_dup)
 
+    def test_prism_stair_quarter_turn_corner_and_sunk_no_false_warnings(self):
+        """Quarter-turn curved stairs starting/ending flush on room walls (including tight 64u
+        inner radius) and straight stairs sunk 1-16u into a wall must produce 0 warnings."""
+        for corner in (True, False):
+            for r_in in (64, 96, 128, 192, 256):
+                for n_steps in (6, 8, 12):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    if corner:
+                        g.carve((0, 0, 448, 448), 0, 256)
+                    else:
+                        g.carve((-448, 0, 448, 448), 0, 256)
+                    g.spawn(384, 384, 0, 's1')
+                    g.spawn(384, 320, 0, 's2')
+                    r_out = r_in + 96
+                    for k in range(n_steps):
+                        a0 = math.radians(90.0 * k / n_steps)
+                        a1 = math.radians(90.0 * (k + 1) / n_steps)
+                        g.prism([
+                            (round(r_in * math.cos(a0), 2), round(r_in * math.sin(a0), 2)),
+                            (round(r_out * math.cos(a0), 2), round(r_out * math.sin(a0), 2)),
+                            (round(r_out * math.cos(a1), 2), round(r_out * math.sin(a1), 2)),
+                            (round(r_in * math.cos(a1), 2), round(r_in * math.sin(a1), 2)),
+                        ], 0, (k + 1) * 16, kind='stair')
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertEqual(
+                        res, [],
+                        f'corner={corner} r_in={r_in} n_steps={n_steps}: {res}',
+                    )
+
+        for sink in (1, 4, 8, 16):
+            g = MiniGrid(-512, 512, -512, 512)
+            g.carve((-256, 0, 256, 256), 0, 256)
+            g.spawn(-192, 192, 0, 's1')
+            g.spawn(192, 192, 0, 's2')
+            for k in range(6):
+                x0 = -128 + k * 32
+                g.prism(
+                    [(x0, -sink), (x0 + 32, -sink), (x0 + 32, 64 - sink), (x0, 64 - sink)],
+                    0, (k + 1) * 16, kind='stair',
+                )
+            res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+            self.assertEqual(res, [], f'sink={sink}: {res}')
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
