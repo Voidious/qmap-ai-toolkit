@@ -952,6 +952,115 @@ class TestPrismSeparation(unittest.TestCase):
             res_disj,
         )
 
+    def test_prism_stair_running_past_wall_end(self):
+        # 1. Straight stair running 1..4 steps past either end of a prism() partition gives 0
+        # warnings (matching a fill() partition), because the stair's own steps fill the space.
+        for past in (1, 2, 3, 4):
+            for end in ('top', 'bottom'):
+                g_p = MiniGrid(-512, 512, -512, 512)
+                g_p.carve((-384, -256, 384, 256), 0, 256)
+                g_p.spawn(-320, -192, 0, 's1')
+                g_p.spawn(-320, 192, 0, 's2')
+                g_p.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+                x_start = -(8 - past) * 32 if end == 'top' else -128 - past * 32
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+                g_f = MiniGrid(-512, 512, -512, 512)
+                g_f.carve((-384, -256, 384, 256), 0, 256)
+                g_f.spawn(-320, -192, 0, 's1')
+                g_f.spawn(-320, 192, 0, 's2')
+                g_f.fill((-128, -32, 0, 0), 0, 256, None)
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+                self.assertEqual(res_p, [], f'straight past={past} end={end}: {res_p}')
+                self.assertEqual(res_f, [], f'fill past={past} end={end}: {res_f}')
+
+        # 2. Curved 90-deg stair running past a shorter 45/60/75-deg curved_wall() (and 120/150-deg
+        # stair running past a 90-deg curved_wall()) gives 0 warnings.
+        for r, wdeg, segs, sdeg, steps in (
+            (160, 45, 4, 90, 8),
+            (192, 60, 6, 90, 8),
+            (256, 75, 6, 90, 8),
+            (192, 90, 8, 120, 10),
+            (256, 90, 8, 150, 12),
+        ):
+            g_c = MiniGrid(-512, 512, -512, 512)
+            g_c.carve((-448, -448, 448, 448), 0, 256)
+            g_c.spawn(-384, -384, 0, 's1')
+            g_c.spawn(-384, 384, 0, 's2')
+            for k in range(segs):
+                a0 = math.radians(wdeg * k / segs)
+                a1 = math.radians(wdeg * (k + 1) / segs)
+                g_c.prism([
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a0), 2), round((r + 32) * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a1), 2), round((r + 32) * math.sin(a1), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                ], 0, 256, kind=None)
+            for k in range(steps):
+                a0 = math.radians(sdeg * k / steps)
+                a1 = math.radians(sdeg * (k + 1) / steps)
+                g_c.prism([
+                    (round((r - 64) * math.cos(a0), 2), round((r - 64) * math.sin(a0), 2)),
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                    (round((r - 64) * math.cos(a1), 2), round((r - 64) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            d_c = g_c.to_dict()
+            d_c['prism_groups'] = [1] * segs + [None] * steps
+            res_c = check.check_map(d_c, quiet=True)['prism_separation']
+            self.assertEqual(res_c, [], f'curved r={r} wdeg={wdeg} sdeg={sdeg}: {res_c}')
+
+        # 3. Real gaps remain flagged:
+        # (a) 16u gap beside a prism partition (no step touches)
+        g_gap = MiniGrid(-512, 512, -512, 512)
+        g_gap.carve((-384, -256, 384, 256), 0, 256)
+        g_gap.spawn(-320, -192, 0, 's1')
+        g_gap.spawn(-320, 192, 0, 's2')
+        g_gap.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gap.prism([(x0, 16), (x0 + 32, 16), (x0 + 32, 80), (x0, 80)], 0, (k + 1) * 16, kind='stair')
+        res_gap = check.check_map(g_gap.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '16.0' in p for p in res_gap), res_gap)
+
+        # (b) Straight stair touching an angled wall at step 0, diverging at 15 deg
+        g_ang = MiniGrid(-512, 512, -512, 512)
+        g_ang.carve((-384, -256, 384, 256), 0, 256)
+        g_ang.spawn(-320, -192, 0, 's1')
+        g_ang.spawn(-320, 192, 0, 's2')
+        rad = math.radians(15.0)
+        dx, dy = 256 * math.cos(-rad), 256 * math.sin(-rad)
+        nx, ny = math.sin(-rad) * 32, -math.cos(-rad) * 32
+        g_ang.prism([(0, 0), (nx, ny), (dx + nx, dy + ny), (dx, dy)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = k * 32
+            g_ang.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)['prism_separation']
+        self.assertGreaterEqual(len(res_ang), 4, res_ang)
+
+        # (c) Upper-story step with a real 32u gap to a full-height wall directly over a lower
+        # story step (>= 128u below) must NOT be exempted by the distant lower step.
+        g_story = MiniGrid(-512, 512, -512, 512, bot=-64, top=384)
+        g_story.carve((-384, -256, 384, 256), 0, 160)
+        g_story.carve((-384, -256, 384, 256), 192, 320)
+        g_story.spawn(-320, -192, 0, 's1')
+        g_story.spawn(-320, 192, 192, 's2')
+        g_story.prism([(0, -64), (32, -64), (32, 64), (0, 64)], 0, 320, kind=None)
+        # Lower flight touching wall at x=0, upper flight in same prism_group 32u away at z=192..224
+        g_story.prism([(-64, -32), (0, -32), (0, 32), (-64, 32)], 0, 32, kind='stair')
+        g_story.prism([(-96, -32), (-32, -32), (-32, 32), (-96, 32)], 192, 224, kind='stair')
+        d_story = g_story.to_dict()
+        d_story['prism_groups'] = [None, 1, 1]
+        res_story = check.check_map(d_story, quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_story), res_story)
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

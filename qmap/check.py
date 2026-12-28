@@ -1122,8 +1122,10 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     that wall's prism_group (<= 2u, Z-overlapping, or <= 16u when bracketed by both a lower and a
     higher touching step of the same staircase so spiral stairs clear low-sided columns) and that
     wall segment is either touched by some step of the staircase or a smooth connected continuation
-    (<= 35 deg room-side deflection) along the same prism_group past the end of the stair, and
-    against their mounted backing walls (including grid wall cells sealed behind a touched
+    (<= 35 deg room-side deflection) along the same prism_group past the end of the stair, or when
+    another step of the staircase touches that wall segment and the shortest line from the step to
+    the wall stays within 4u of the staircase's other steps (a stair running past the wall's end),
+    and against their mounted backing walls (including grid wall cells sealed behind a touched
     structural wall prism or its prism_group) / upper landing faces, while freestanding obstacles
     (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
     flagged. Wall-attached structural prisms
@@ -1269,6 +1271,34 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 best_d = dd
                 best_pt = (qx, qy)
         return best_pt
+
+    def _own_steps_fill_gap(sidx, widx):
+        """True when another step of the staircase touches widx and the shortest line from sidx to
+        widx stays within 4.0u of the staircase's other steps (the stair runs past the wall's end)."""
+        wz0, wz1 = prisms[widx][1], prisms[widx][2]
+        sz1 = prisms[sidx][2]
+        max_dz = min_sep + HEAD
+        others = [
+            m for m in stair_comp_members[stair_comp[sidx]]
+            if m != sidx and prisms[m][1] < wz1 and prisms[m][2] > wz0
+            and abs(prisms[m][2] - sz1) <= max_dz
+        ]
+        if not any(_stair_touches_wall(m, widx) for m in others):
+            return False
+        Ps, Pw = prisms[sidx][0], prisms[widx][0]
+        best = None
+        for x, y in Ps:
+            qx, qy = _closest_pt_on_poly(Pw, x, y)
+            best = min(best or (1e18,), (math.hypot(x - qx, y - qy), x, y, qx, qy))
+        for x, y in Pw:
+            qx, qy = _closest_pt_on_poly(Ps, x, y)
+            best = min(best, (math.hypot(x - qx, y - qy), qx, qy, x, y))
+        L, ax, ay, bx, by = best
+        n = max(2, int(L // 2.0))
+        return all(
+            min(poly_pt_dist(prisms[m][0], ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for m in others) <= 4.0 + 1e-6
+            for k in range(n + 1)
+        )
 
     def _seg_blocked_by_prisms(ax, ay, bx, by, walls):
         dx, dy = bx - ax, by - ay
@@ -1581,6 +1611,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
                         or _is_smooth_wall_continuation(sidx, widx, step_hits, peers)
                     ):
+                        continue
+                    if _own_steps_fill_gap(sidx, widx):
                         continue
                 if (dist <= 1e-6 and poly_clip_area(P, Q) < 1.0
                         and attached_kind and qkind is None):
