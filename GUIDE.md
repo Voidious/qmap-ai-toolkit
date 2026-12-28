@@ -337,10 +337,11 @@ when a layout has collapsed into packed medium-height boxes:
     (keep `>= 64u` clearance under the slab, e.g. climbing from `z=128` to `z=256` over a `z=0`
     floor).
 
-**Worked example** (drop straight into `template/_layout.py` — offset wings, 3 levels `0/128/256`,
-open-fronted `128u` galleries, a suspended `diag_ramp(..., thick=16)`, and a `128u` link opening
-into `448u`/`512u` halls; compiles leak-free, passes `check.py` and `vprofile.py --check`,
-`footprint_fill = 0.48`, `headroom = 128/240/512`, `ratio = 4.0`):
+**Worked example** (drop into `template/_layout.py` and clear the demo `template/_items.py` —
+offset wings, 3 levels `0/128/256`, open-fronted `128u` galleries, a suspended
+`diag_ramp(..., thick=16)`, and a `128u` link opening into `448u`/`512u` halls; compiles leak-free,
+passes `check.py` and `vprofile.py --check`, `footprint_fill = 0.48`, `headroom = 128/240/512`,
+`ratio = 4.0`):
 
 ```python
 carve((-512, -128, -192, 512), 0, 448, 'hall', primary=True, strip=10**6) # 448u west hall
