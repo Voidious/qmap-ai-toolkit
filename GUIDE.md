@@ -661,8 +661,8 @@ collision hulls alone:
   `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 821–1,139).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 933–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,165–2,352). (`dm2` is omitted from the automated `vprofile` ranges
+  `travel_median` 927–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,154–2,352). (`dm2` is omitted from the automated `vprofile` ranges
   because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
@@ -684,7 +684,7 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   across all 15 QW references (0.22–0.37 on the 10 larger classics), while `eff_levels` climbs to
   **4.3–9.0** on larger maps rather than expanding one flat floor.
 * **Every QW reference uses angled walls (`0.03–0.30`) and active teleporters (`2–7`)**, keeping
-  large footprints tight (`skull`: 2,050k floor at `travel_median` 933).
+  large footprints tight (`skull`: 2,050k floor at `travel_median` 927).
 * **Route height per 1,000u drops naturally with scale:** nine of ten larger classics sit at
   **116–216** (only `cmt4` reaches `253`), while `route_level_pairs` stays **0.89–0.98** on 8/10.
   Don't force duel-scale `>= 250` onto a large map.
@@ -1186,21 +1186,21 @@ recording; inspect and playtest findings rather than treating them as a gate. Se
 
 **Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
 (`2,050k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
-play at duel/compact travel speed (`797` and `933`): stacked floor adds area, not distance, and
+play at duel/compact travel speed (`797` and `927`): stacked floor adds area, not distance, and
 pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
 90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
 drops included) — and `build.sh` prints a size line.
 
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
-| 797–950 (1234–1875) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
+| 797–950 (1234–1869) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
 | 961–1160 (1463–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
 | 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2352 (2917–4566) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1600–2352 (2917–4511) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
 | 1771–3040 (3372–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
 **Mode changes the right travel band.** `travel_median` 1,600–2,352 is canonical 4v4 TDM territory
-(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,165, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
+(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,154, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
 end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),

@@ -101,7 +101,7 @@ Measured across the 11 duel-tagged Q2 benchmark maps (`q2duel1`..`8`, `koldduel1
 | `q2duel8` (The Rage) | `BA`, `2 CA`, `JA`, `MH` | 8 | 1 | 2.46s | 0.77s | 2.96s | 3.42s | 3.79s | 5/8 (63%) | 2.78s *(2.78s)* | 0.25× |
 | `koldduel1` (Bio Rust) | `2 CA`, `JA`, `MH` | 6 | 0 | 3.66s | 2.36s | 2.27s | 3.90s | 4.38s | 5/6 (83%) | 9.46s *(9.46s)* | n/a *(no BA)* |
 | `q2dm1` (The Edge) | `2 CA`, `JA`, `MH` | 10 | 0 | 6.28s | 2.72s | 6.59s | 7.67s | 10.36s | 9/10 (90%) | 4.74s *(4.74s, 2 RJ)* | n/a *(no BA)* |
-| `q2rdm2` (Chastity Belt) | `2 CA`, `MH` | 10 | 1 | 3.31s | 2.15s | 3.96s | 8.62s | 8.66s | 6/10 (60%) | 5.26s *(5.26s, 3 RJ)* | n/a *(no BA)* |
+| `q2rdm2` (Chastity Belt) | `2 CA`, `MH` | 10 | 1 | 3.31s | 2.15s | 3.80s | 8.62s | 8.66s | 6/10 (60%) | 5.79s *(5.79s, 2 RJ)* | n/a *(no BA)* |
 
 Key Q2 caveats when reading these bands:
 - **Q2 respawn sound is `ATTN_IDLE` (`1,080u`), PVS-gated (unlike `2,080u` `ATTN_NORM` item pickups):** Q2's `respawn()` sets `EV_PLAYER_TELEPORT`, which plays `misc/tele1.wav` client-side at `ATTN_IDLE` (`dist_mult = 2 × 0.0005 = 0.001`, `SOUND_FULLVOLUME = 80` → `1,080u` linear clip) and is only transmitted when the respawning player is in the listener's **PVS** (whereas item pickups use `ATTN_NORM` `2,080u` PHS-gated, as in `itemprofile.py`). Across the 11 Q2 references at `1,080u`, `10–96%` of spawn-to-spawn pairs and `17–100%` of spawns from `BA`/`MH` sit within linear clip (`q2duel4` 1/6, `q2dm1` 3/10, `q2duel6` 4/5, `q2duel8` 8/8). Treat the 3D distance proxy as an upper bound because PVS culls further.

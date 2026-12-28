@@ -6,7 +6,7 @@
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
-  "vprofile.py": "fa2dc7795c7d507b6a2a94be43dc18d96196463398a44c1a034723529736fab7",
+  "vprofile.py": "02c24342a63be4d47c2bdb392d96604faadffab05d73005f396277ee870b0a60",
   "combatprofile.py": "9c79750f58bcea1d257f7f2e94d8b1d55b8a450a44104ba168ba2fa60f26af23",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133"
  },
@@ -10000,7 +10000,7 @@
     "distinct_z": 77,
     "floor_cells": 7920
    },
-   "player_count_note": "Duel (1v1), FFA 2-8, or 2v2-4v4 TDM: 10 DM spawns, 2028k sq u floor, 1226u travel median (space cap 8, space-limited).",
+   "player_count_note": "Duel (1v1), FFA 2-8, or 2v2-4v4 TDM: 10 DM spawns, 2028k sq u floor, 1192u travel median (space cap 8, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 6,
@@ -10046,8 +10046,8 @@
     "key_items": 4,
     "skill_floor_share": 0.11,
     "unreached_share": 0.0,
-    "travel_median": 1226,
-    "travel_p90": 2361,
+    "travel_median": 1192,
+    "travel_p90": 2128,
     "game": "q2",
     "trains": 0
    },
@@ -10075,15 +10075,15 @@
      "killbox_share": 0.229,
      "perch_share": 0.095,
      "disengage_p50_u": 225,
-     "disengage_p90_u": 480,
+     "disengage_p90_u": 477,
      "disengage_p50_s": 0.75,
-     "disengage_p90_s": 1.6,
+     "disengage_p90_s": 1.59,
      "disengage_max_s": 5.12,
      "disengage_exposed_p50_s": 0.75,
-     "disengage_exposed_p90_s": 1.6,
-     "disengage_overlooked_p90_s": 1.59,
+     "disengage_exposed_p90_s": 1.59,
+     "disengage_overlooked_p90_s": 1.58,
      "disengage_sheltered_share": 0.002,
-     "disengage_uncovered_share": 0.016,
+     "disengage_uncovered_share": 0.001,
      "rail_sightline_share": 0.574
     },
     "hotspots": {
@@ -10279,7 +10279,7 @@
        "est_walk_s": 8.07,
        "world_eye_los": false,
        "direct_3d": 1670.37,
-       "relative_to_map_median": 1.975,
+       "relative_to_map_median": 2.031,
        "ascent": 319.33,
        "descent": 527.33,
        "edge_kinds": {
@@ -10293,7 +10293,7 @@
        "est_walk_s": 3.83,
        "world_eye_los": false,
        "direct_3d": 1064.81,
-       "relative_to_map_median": 0.938,
+       "relative_to_map_median": 0.964,
        "ascent": 112.0,
        "descent": 416.0,
        "edge_kinds": {
@@ -10379,7 +10379,7 @@
        "est_walk_s": 4.54,
        "world_eye_los": false,
        "direct_3d": 672.38,
-       "relative_to_map_median": 1.111,
+       "relative_to_map_median": 1.142,
        "ascent": 37.0,
        "descent": 133.0,
        "edge_kinds": {
@@ -10413,7 +10413,7 @@
        "est_walk_s": 4.86,
        "world_eye_los": false,
        "direct_3d": 672.38,
-       "relative_to_map_median": 1.189,
+       "relative_to_map_median": 1.223,
        "ascent": 133.0,
        "descent": 37.0,
        "edge_kinds": {
@@ -10472,7 +10472,7 @@
       ],
       "cycle_cost": null,
       "cycle_walk_s": null,
-      "visit_relative_to_map_median": 2.127,
+      "visit_relative_to_map_median": 2.187,
       "common_world_eye_samples": 0,
       "tested_samples": 256,
       "example_common_vantages": []
