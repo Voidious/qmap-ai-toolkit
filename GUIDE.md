@@ -305,7 +305,7 @@ design outgrows existing primitives (see section 4, *Extending the toolkit*).
 Comparing 23 classic Q1/Q2 maps against 57 toolkit maps exposed two layout habits that show up in
 plan and section even on vertical maps:
 
-| advisory shape measure (`vprofile.py --targets`) | 23 classics, median (range) | 57 of our maps, median (range) |
+| shape measure (design survey) | 23 classics, median | 57 of our maps, median |
 |---|---|---|
 | `footprint_fill` (floor footprint / XY bounding box) | **0.49** (0.26–0.63) | **0.68** (0.47–0.97) |
 | `headroom_p25` (25th-percentile floor-to-ceiling height) | **128u** | **192u** |
