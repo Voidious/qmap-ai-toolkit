@@ -476,6 +476,952 @@ class TestPrismSeparation(unittest.TestCase):
         self.assertEqual(res64['prism_separation'], [])
         self.assertEqual(len(res96['prism_separation']), 1)
 
+    @staticmethod
+    def _add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224, steps=8, z0=0, step_h=16,
+                          a_start=0.0, a_end=90.0):
+        for k in range(steps):
+            a0 = math.radians(a_start + (a_end - a_start) * k / steps)
+            a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / steps)
+            pts = [
+                (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+            ]
+            g.prism(pts, z0, z0 + (k + 1) * step_h, kind='stair')
+
+    def test_curved_prism_stair_gives_zero_separation_warnings(self):
+        # 8-step curved stair built from prism(..., kind='stair') -> 0 warnings (5.1.0 gave 15)
+        g = self._arena()
+        self._add_curved_stair(g)
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['prism_separation'], [])
+
+        # Same 8-step curved stair abutting an upper landing platform at z=128 -> still 0 warnings
+        g2 = self._arena()
+        g2.fill((-256, 0, -128, 96), 0, 128, None)
+        self._add_curved_stair(g2)
+        res2 = check.check_map(g2.to_dict(), quiet=True)
+        self.assertEqual(res2['prism_separation'], [])
+
+        # Non-axial (60 deg) curved stair abutting an axial upper landing at z=128 -> 0 warnings
+        g3 = self._arena()
+        g3.fill((-128, 128, 64, 256), 0, 128, None)
+        self._add_curved_stair(g3, cx=-128, cy=-64, r_in=128, r_out=224, steps=8, a_start=0.0, a_end=60.0)
+        res3 = check.check_map(g3.to_dict(), quiet=True)
+        self.assertEqual(res3['prism_separation'], [])
+
+    def test_pillar_near_curved_prism_stair_is_still_flagged(self):
+        # Pillar prism 40u from the outer curve of the 8-step stair is flagged (both orderings)
+        pillar_pts = [(136, -128), (168, -128), (168, -96), (136, -96)]  # 40u east of step 0/1 outer edge x=96
+        g_after = self._arena()
+        self._add_curved_stair(g_after)
+        g_after.prism(pillar_pts, 0, 256, kind='pillar')
+        res_after = check.check_map(g_after.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_after['prism_separation']),
+            res_after['prism_separation'],
+        )
+
+        g_before = self._arena()
+        g_before.prism(pillar_pts, 0, 256, kind='pillar')
+        self._add_curved_stair(g_before)
+        res_before = check.check_map(g_before.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_before['prism_separation']),
+            res_before['prism_separation'],
+        )
+
+        # Grid fill(..., 'pillar') ~38u from the stair is also flagged
+        g_fill = self._arena()
+        self._add_curved_stair(g_fill)
+        g_fill.fill((128, -128, 160, -96), 0, 256, 'pillar')
+        res_fill = check.check_map(g_fill.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_fill['prism_separation']),
+            res_fill['prism_separation'],
+        )
+
+    def test_two_separate_prism_staircases_too_close_are_flagged(self):
+        # Two independent prism staircases separated by a 40u gap must still warn
+        g = self._arena()
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -24), (x0 + 32, -24), (x0 + 32, 40), (x0, 40)], 0, (k + 1) * 16, kind='stair')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and '40.0' in p for p in res['prism_separation']),
+            res['prism_separation'],
+        )
+
+    def test_wall_gap_beside_prism_stair_is_still_flagged(self):
+        # 1. Short ordinary wall 16, 32, or 48u beside any of the first five steps of an 8-step
+        # straight prism stair must be flagged (own 'stair' cells must not count as a backing wall).
+        for step_idx in range(5):
+            for gap in (16, 32, 48):
+                g = self._arena()
+                for k in range(8):
+                    x0 = -128 + k * 32
+                    g.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+                wx0 = -128 + step_idx * 32
+                g.fill((wx0, 32 + gap, wx0 + 32, 32 + gap + 32), 0, 128, None)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertTrue(
+                    any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                    f'step={step_idx} gap={gap}: {res["prism_separation"]}',
+                )
+
+        # Flush backing wall along the side of the stair gives 0 warnings
+        g_flush = self._arena()
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_flush.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        g_flush.fill((-128, 32, 128, 64), 0, 128, None)
+        self.assertEqual(check.check_map(g_flush.to_dict(), quiet=True)['prism_separation'], [])
+
+        # 2. Stair in a room under a wrap-around gallery (room side wall shares landing top z=128):
+        # 32u and 48u gaps from the room side wall must still be flagged, while 0u flush passes.
+        for gap in (32, 48):
+            g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+            g.carve((-256, -128, 128, 128), 0, 256)
+            g.carve((-256, -256, 256, 256), 128, 256)
+            g.spawn(-192, 0, 0, 's1')
+            g.spawn(192, 0, 128, 's2')
+            sy0 = -128 + gap
+            for k in range(8):
+                x0 = -128 + k * 32
+                g.prism([(x0, sy0), (x0 + 32, sy0), (x0 + 32, sy0 + 64), (x0, sy0 + 64)], 0, (k + 1) * 16, kind='stair')
+            res = check.check_map(g.to_dict(), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                f'gallery side-wall gap={gap}: {res["prism_separation"]}',
+            )
+
+        g_gal_flush = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_gal_flush.carve((-256, -128, 128, 128), 0, 256)
+        g_gal_flush.carve((-256, -256, 256, 256), 128, 256)
+        g_gal_flush.spawn(-192, 0, 0, 's1')
+        g_gal_flush.spawn(192, 0, 128, 's2')
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gal_flush.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        self.assertEqual(check.check_map(g_gal_flush.to_dict(), quiet=True)['prism_separation'], [])
+
+    def test_curved_stair_flush_against_curved_wall_passes_and_gapped_warns(self):
+        def _add_curved_wall(g, cx, cy, r_in, r_out, segs=8, z0=0, z1=256, a_start=0.0, a_end=90.0):
+            for k in range(segs):
+                a0 = math.radians(a_start + (a_end - a_start) * k / segs)
+                a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / segs)
+                pts = [
+                    (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                    (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+                ]
+                g.prism(pts, z0, z1, kind=None)
+
+        # Flush 8-step curved stair against 8-segment curved_wall in both orderings -> 0 warnings
+        for wall_first in (True, False):
+            g = self._arena()
+            if wall_first:
+                _add_curved_wall(g, -128, -128, 224, 256)
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+            else:
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+                _add_curved_wall(g, -128, -128, 224, 256)
+            d = g.to_dict()
+            d['prism_groups'] = ([1] * 8 + [None] * 8) if wall_first else ([None] * 8 + [1] * 8)
+            res = check.check_map(d, quiet=True)
+            self.assertEqual(res['prism_separation'], [], f'wall_first={wall_first}: {res["prism_separation"]}')
+
+        # Mismatched step vs wall segment counts on the same arc -> 0 warnings
+        for steps, segs in ((6, 3), (6, 12), (8, 6), (8, 12), (10, 6), (12, 8), (12, 16)):
+            g_mm = self._arena()
+            _add_curved_wall(g_mm, -128, -128, 224, 256, segs=segs)
+            self._add_curved_stair(g_mm, cx=-128, cy=-128, r_in=128, r_out=224, steps=steps)
+            d_mm = g_mm.to_dict()
+            d_mm['prism_groups'] = [1] * segs + [None] * steps
+            res_mm = check.check_map(d_mm, quiet=True)
+            self.assertEqual(
+                res_mm['prism_separation'], [],
+                f'steps={steps} segs={segs}: {res_mm["prism_separation"]}',
+            )
+
+        # Curved stair inside a 12-sided rotunda() (perimeter wedges backing onto carved box walls)
+        # passes with 0 warnings across radii, while a 16u gap inside the rotunda is still flagged.
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        def _rotunda_stair_dict(sides, r, gap=0):
+            ns = {}
+            exec(core_src, ns)
+            ns['SYM'] = 'none'
+            ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=sides, sym=False)
+            ns['spawn'](0, 0, 0, 's1', sym=False)
+            ns['spawn'](48, 0, 0, 's2', sym=False)
+            rout = r - gap
+            for k in range(8):
+                a0 = math.radians(90.0 * k / 8)
+                a1 = math.radians(90.0 * (k + 1) / 8)
+                ns['prism']([
+                    (round((rout - 96) * math.cos(a0), 2), round((rout - 96) * math.sin(a0), 2)),
+                    (round(rout * math.cos(a0), 2), round(rout * math.sin(a0), 2)),
+                    (round(rout * math.cos(a1), 2), round(rout * math.sin(a1), 2)),
+                    (round((rout - 96) * math.cos(a1), 2), round((rout - 96) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair', sym=False)
+            return {
+                'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                'spawns': ns['spawns'], 'items': ns['items'],
+            }
+
+        for sides, radii in ((12, (192, 256, 320)), (16, (192, 256, 320)), (32, (192, 256, 320))):
+            for r in radii:
+                res_rot = check.check_map(_rotunda_stair_dict(sides, r), quiet=True)
+                self.assertEqual(
+                    res_rot['prism_separation'], [],
+                    f'rotunda sides={sides} r={r}: {res_rot["prism_separation"]}',
+                )
+        for sides in (12, 32):
+            res_rot_gap = check.check_map(_rotunda_stair_dict(sides, 256, gap=16), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_rot_gap['prism_separation']),
+                f'rotunda gap sides={sides}: {res_rot_gap["prism_separation"]}',
+            )
+
+        # Negative control for smooth continuation: a 90-degree corner in the same prism_group
+        # 32u past the end of a flush stair must still be flagged.
+        g_corner = self._arena()
+        g_corner.prism([(256, -256), (288, -256), (288, 256), (256, 256)], 0, 256, kind=None)
+        g_corner.prism([(-256, 256), (288, 256), (288, 288), (-256, 288)], 0, 256, kind=None)
+        for k in range(8):
+            y0 = -32 + k * 32
+            g_corner.prism([(160, y0), (256, y0), (256, y0 + 32), (160, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        d_corner = g_corner.to_dict()
+        d_corner['prism_groups'] = [1, 1] + [None] * 8
+        res_corner = check.check_map(d_corner, quiet=True)
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_corner['prism_separation']),
+            res_corner['prism_separation'],
+        )
+
+        # Curved wall 8u, 16u, or 40u away from the curved stair must still be flagged
+        for gap in (8, 16, 40):
+            g_gap = self._arena()
+            _add_curved_wall(g_gap, -128, -128, 224 + gap, 256 + gap)
+            self._add_curved_stair(g_gap, cx=-128, cy=-128, r_in=128, r_out=224)
+            d_gap = g_gap.to_dict()
+            d_gap['prism_groups'] = [1] * 8 + [None] * 8
+            res_gap = check.check_map(d_gap, quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_gap['prism_separation']),
+                f'curved_wall gap={gap}: {res_gap["prism_separation"]}',
+            )
+
+        # Stair whose first step touches a straight prism wall and then curves away must flag the
+        # gaps beside the subsequent steps.
+        g_away = self._arena()
+        g_away.prism([(-128, 0), (192, 0), (192, 32), (-128, 32)], 0, 256, kind=None)
+        for k in range(6):
+            t0 = math.radians(90.0 - 10.0 * k)
+            t1 = math.radians(90.0 - 10.0 * (k + 1))
+            g_away.prism([
+                (round(128 * math.cos(t1), 2), round(-224 + 128 * math.sin(t1), 2)),
+                (round(224 * math.cos(t1), 2), round(-224 + 224 * math.sin(t1), 2)),
+                (round(224 * math.cos(t0), 2), round(-224 + 224 * math.sin(t0), 2)),
+                (round(128 * math.cos(t0), 2), round(-224 + 128 * math.sin(t0), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        res_away = check.check_map(g_away.to_dict(), quiet=True)
+        self.assertGreaterEqual(len(res_away['prism_separation']), 3, res_away['prism_separation'])
+
+        # Straight stair touching an angled prism wall at step 0 only must flag the widening gap
+        # beside the remaining steps.
+        g_ang = self._arena()
+        g_ang.prism([(-128, 32), (128, 80), (128, 112), (-128, 64)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_ang.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)
+        self.assertEqual(len(res_ang['prism_separation']), 7, res_ang['prism_separation'])
+
+        # Wall prism in the same prism_group as a touched segment, but itself 32u away -> flagged
+        g_sep = self._arena()
+        # Straight 4-step stair touching wall A on +x, with wall B (same prism_group) 32u north
+        g_sep.prism([(0, -32), (32, -32), (32, 32), (0, 32)], 0, 256, kind=None)
+        g_sep.prism([(-128, 64), (0, 64), (0, 96), (-128, 96)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_sep.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_sep = g_sep.to_dict()
+        d_sep['prism_groups'] = [1, 1] + [None] * 4
+        res_sep = check.check_map(d_sep, quiet=True)
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_sep['prism_separation']),
+            res_sep['prism_separation'],
+        )
+
+    def test_prism_wall_room_wall_gap_and_offset_rotunda_stair(self):
+        # 1. Partition prism running into a room wall must NOT exempt exposed room wall cells
+        # beyond the partition: 8/16/32/48u gaps from the top step to the room wall must match
+        # a fill() partition (2 warns for 8/16u, 1 warn for 32/48u; 0 when flush at 0u).
+        for gap, expected in ((8, 2), (16, 2), (32, 1), (48, 1), (0, 0)):
+            g_p = MiniGrid(-512, 512, -512, 512)
+            g_p.carve((-256, -256, 256, 256), 0, 256)
+            g_p.spawn(-192, -192, 0, 's1')
+            g_p.spawn(-192, 192, 0, 's2')
+            g_p.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+            x_end = 256 - gap
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+            g_f = MiniGrid(-512, 512, -512, 512)
+            g_f.carve((-256, -256, 256, 256), 0, 256)
+            g_f.spawn(-192, -192, 0, 's1')
+            g_f.spawn(-192, 192, 0, 's2')
+            g_f.fill((0, -32, 256, 0), 0, 256, None)
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+            self.assertEqual(len(res_p), expected, f'partition gap={gap}: {res_p}')
+            self.assertEqual(len(res_p), len(res_f), f'partition gap={gap}: prism={res_p} fill={res_f}')
+
+        # Stub 16u wall right on the partition boundary y=[0,16] must still be flagged (no grazing exemption)
+        g_stub = MiniGrid(-512, 512, -512, 512)
+        g_stub.carve((-256, -256, 384, 256), 0, 256)
+        g_stub.spawn(-192, -192, 0, 's1')
+        g_stub.spawn(-192, 192, 0, 's2')
+        g_stub.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+        g_stub.fill((256, 0, 272, 16), 0, 256, None)
+        g_stub.prism([(208, 0), (240, 0), (240, 64), (208, 64)], 0, 64, kind='stair')
+        res_stub = check.check_map(g_stub.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '16.0' in p for p in res_stub),
+            res_stub,
+        )
+
+        # Freestanding partition prism must not exempt a grid wall 32u across open air on the stair side
+        g_free = self._arena()
+        g_free.prism([(0, -128), (32, -128), (32, 128), (0, 128)], 0, 256, kind=None)
+        g_free.fill((128, -64, 160, 64), 0, 256, None)
+        for k in range(8):
+            y0 = -128 + k * 32
+            g_free.prism([(32, y0), (96, y0), (96, y0 + 32), (32, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        res_free = check.check_map(g_free.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_free),
+            res_free,
+        )
+
+        # 2. Step touching a chamfer() must still flag 16/32/48u gaps to the room's exposed side wall
+        for gap in (16, 32, 48):
+            g_ch = MiniGrid(-512, 512, -512, 512)
+            g_ch.carve((-256, -256, 256, 256), 0, 256)
+            g_ch.spawn(-192, -192, 0, 's1')
+            g_ch.spawn(-192, 192, 0, 's2')
+            g_ch.chamfer((-256, -256, 256, 256), 'ne', 128, 0, 256)
+            x1 = 256 - gap
+            y1 = 128 + gap
+            g_ch.prism([(x1 - 32, y1 - 64), (x1, y1 - 64), (x1, y1), (x1 - 32, y1)], 0, 64, kind='stair')
+            res_ch = check.check_map(g_ch.to_dict(), quiet=True)['prism_separation']
+            self.assertTrue(
+                any('stair' in p and f'{gap:.1f}' in p for p in res_ch),
+                f'chamfer gap={gap}: {res_ch}',
+            )
+
+        # 3. 6-step stair beside an 8-segment curved_wall mounted on a room wall, stopping short
+        # of the room wall -> exposed room wall gap is still flagged.
+        g_cw = MiniGrid(-512, 512, -512, 512)
+        g_cw.carve((-256, 0, 256, 256), 0, 256)
+        g_cw.spawn(-192, 64, 0, 's1')
+        g_cw.spawn(-192, 192, 0, 's2')
+        for k in range(8):
+            a0 = math.radians(90.0 * k / 8)
+            a1 = math.radians(90.0 * (k + 1) / 8)
+            g_cw.prism([
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(224 * math.cos(a0), 2), round(224 * math.sin(a0), 2)),
+                (round(224 * math.cos(a1), 2), round(224 * math.sin(a1), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+            ], 0, 256, kind=None)
+        for k in range(6):
+            a0 = math.radians(15.0 + 75.0 * k / 6)
+            a1 = math.radians(15.0 + 75.0 * (k + 1) / 6)
+            g_cw.prism([
+                (round(128 * math.cos(a0), 2), round(128 * math.sin(a0), 2)),
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+                (round(128 * math.cos(a1), 2), round(128 * math.sin(a1), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        d_cw = g_cw.to_dict()
+        d_cw['prism_groups'] = [1] * 8 + [None] * 6
+        res_cw = check.check_map(d_cw, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and 'wall @' in p for p in res_cw),
+            res_cw,
+        )
+
+        # 4. 12-sided rotunda() at r=160 and r=192 with offset stair start angles (20..110, 35..125)
+        # gives 0 warnings because the carved box walls are sealed behind the rotunda's prism_group.
+        import re
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        core_src = re.sub(r'XMIN,\s*XMAX\s*=\s*-?\d+,\s*\d+', 'XMIN, XMAX = -512, 512', core_src)
+        core_src = re.sub(r'YMIN,\s*YMAX\s*=\s*-?\d+,\s*\d+', 'YMIN, YMAX = -512, 512', core_src)
+        for r in (160, 192):
+            for a_start in (20.0, 35.0):
+                ns = {}
+                exec(core_src, ns)
+                ns['SYM'] = 'none'
+                ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=12, sym=False)
+                ns['spawn'](0, 0, 0, 's1', sym=False)
+                ns['spawn'](32, 0, 0, 's2', sym=False)
+                for k in range(8):
+                    t0 = math.radians(a_start + 90.0 * k / 8)
+                    t1 = math.radians(a_start + 90.0 * (k + 1) / 8)
+                    ns['prism']([
+                        (round((r - 64) * math.cos(t0), 2), round((r - 64) * math.sin(t0), 2)),
+                        (round(r * math.cos(t0), 2), round(r * math.sin(t0), 2)),
+                        (round(r * math.cos(t1), 2), round(r * math.sin(t1), 2)),
+                        (round((r - 64) * math.cos(t1), 2), round((r - 64) * math.sin(t1), 2)),
+                    ], 0, (k + 1) * 16, kind='stair', sym=False)
+                d_rot = {
+                    'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                    'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                    'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                    'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                    'spawns': ns['spawns'], 'items': ns['items'],
+                }
+                res_rot = check.check_map(d_rot, quiet=True)['prism_separation']
+                self.assertEqual(res_rot, [], f'rotunda 12 r={r} a0={a_start}: {res_rot}')
+
+    def test_spiral_stair_around_low_sided_structural_column(self):
+        # Spiral prism stair wrapped flush around a 6-, 8-, or 12-sided cylinder(..., kind=None):
+        # interior steps spanning flat faces (up to 16u sagitta) are exempt when bracketed by
+        # lower and higher touching steps, while gapped columns and kind='pillar' stay flagged.
+        def _spiral_col(sides, r_col, steps=12, gap=0, kind=None, a_start=None):
+            g = self._arena()
+            a0 = (180.0 / sides) if a_start is None else a_start
+            col_pts = [
+                (round(r_col * math.cos(math.radians(a0 + 360.0 * k / sides)), 2),
+                 round(r_col * math.sin(math.radians(a0 + 360.0 * k / sides)), 2))
+                for k in range(sides)
+            ]
+            g.prism(col_pts, 0, 256, kind=kind)
+            rin = r_col + gap
+            for k in range(steps):
+                t0 = math.radians(a0 + 180.0 * k / steps)
+                t1 = math.radians(a0 + 180.0 * (k + 1) / steps)
+                g.prism([
+                    (round(rin * math.cos(t0), 2), round(rin * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t0), 2), round((rin + 80) * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t1), 2), round((rin + 80) * math.sin(t1), 2)),
+                    (round(rin * math.cos(t1), 2), round(rin * math.sin(t1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            return check.check_map(g.to_dict(), quiet=True)['prism_separation']
+
+        for sides, r_col in ((6, 64), (6, 96), (8, 64), (8, 96), (12, 96)):
+            warns = _spiral_col(sides, r_col, steps=12, gap=0, kind=None)
+            self.assertEqual(warns, [], f'sides={sides} r={r_col}: {warns}')
+
+        # 16u gap around 8-sided kind=None column (no step touches) -> still flagged
+        warns_gap = _spiral_col(8, 64, steps=12, gap=16, kind=None)
+        self.assertGreaterEqual(len(warns_gap), 10, warns_gap)
+
+        # Flush around freestanding kind='pillar' column -> still flagged
+        warns_pil = _spiral_col(8, 64, steps=12, gap=0, kind='pillar')
+        self.assertGreaterEqual(len(warns_pil), 10, warns_pil)
+
+        # Disjoint wall B in the same prism_group 12u from an interior step -> still flagged
+        g_disj = self._arena()
+        g_disj.prism([(-128, -64), (0, -64), (0, -32), (-128, -32)], 0, 256, kind=None)
+        g_disj.prism([(-96, 44), (-32, 44), (-32, 76), (-96, 76)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_disj.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_disj = g_disj.to_dict()
+        d_disj['prism_groups'] = [1, 1] + [None] * 4
+        res_disj = check.check_map(d_disj, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '12.0' in p for p in res_disj),
+            res_disj,
+        )
+
+    def test_prism_stair_running_past_wall_end(self):
+        # 1. Straight stair running 1..4 steps past either end of a prism() partition gives 0
+        # warnings (matching a fill() partition), because the stair's own steps fill the space.
+        for past in (1, 2, 3, 4):
+            for end in ('top', 'bottom'):
+                g_p = MiniGrid(-512, 512, -512, 512)
+                g_p.carve((-384, -256, 384, 256), 0, 256)
+                g_p.spawn(-320, -192, 0, 's1')
+                g_p.spawn(-320, 192, 0, 's2')
+                g_p.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+                x_start = -(8 - past) * 32 if end == 'top' else -128 - past * 32
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+                g_f = MiniGrid(-512, 512, -512, 512)
+                g_f.carve((-384, -256, 384, 256), 0, 256)
+                g_f.spawn(-320, -192, 0, 's1')
+                g_f.spawn(-320, 192, 0, 's2')
+                g_f.fill((-128, -32, 0, 0), 0, 256, None)
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+                self.assertEqual(res_p, [], f'straight past={past} end={end}: {res_p}')
+                self.assertEqual(res_f, [], f'fill past={past} end={end}: {res_f}')
+
+        # 2. Curved 90-deg stair running past a shorter 45/60/75-deg curved_wall() (and 120/150-deg
+        # stair running past a 90-deg curved_wall()) gives 0 warnings.
+        for r, wdeg, segs, sdeg, steps in (
+            (160, 45, 4, 90, 8),
+            (192, 60, 6, 90, 8),
+            (256, 75, 6, 90, 8),
+            (192, 90, 8, 120, 10),
+            (256, 90, 8, 150, 12),
+        ):
+            g_c = MiniGrid(-512, 512, -512, 512)
+            g_c.carve((-448, -448, 448, 448), 0, 256)
+            g_c.spawn(-384, -384, 0, 's1')
+            g_c.spawn(-384, 384, 0, 's2')
+            for k in range(segs):
+                a0 = math.radians(wdeg * k / segs)
+                a1 = math.radians(wdeg * (k + 1) / segs)
+                g_c.prism([
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a0), 2), round((r + 32) * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a1), 2), round((r + 32) * math.sin(a1), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                ], 0, 256, kind=None)
+            for k in range(steps):
+                a0 = math.radians(sdeg * k / steps)
+                a1 = math.radians(sdeg * (k + 1) / steps)
+                g_c.prism([
+                    (round((r - 64) * math.cos(a0), 2), round((r - 64) * math.sin(a0), 2)),
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                    (round((r - 64) * math.cos(a1), 2), round((r - 64) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            d_c = g_c.to_dict()
+            d_c['prism_groups'] = [1] * segs + [None] * steps
+            res_c = check.check_map(d_c, quiet=True)['prism_separation']
+            self.assertEqual(res_c, [], f'curved r={r} wdeg={wdeg} sdeg={sdeg}: {res_c}')
+
+        # 3. Real gaps remain flagged:
+        # (a) 16u gap beside a prism partition (no step touches)
+        g_gap = MiniGrid(-512, 512, -512, 512)
+        g_gap.carve((-384, -256, 384, 256), 0, 256)
+        g_gap.spawn(-320, -192, 0, 's1')
+        g_gap.spawn(-320, 192, 0, 's2')
+        g_gap.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gap.prism([(x0, 16), (x0 + 32, 16), (x0 + 32, 80), (x0, 80)], 0, (k + 1) * 16, kind='stair')
+        res_gap = check.check_map(g_gap.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '16.0' in p for p in res_gap), res_gap)
+
+        # (b) Straight stair touching an angled wall at step 0, diverging at 15 deg
+        g_ang = MiniGrid(-512, 512, -512, 512)
+        g_ang.carve((-384, -256, 384, 256), 0, 256)
+        g_ang.spawn(-320, -192, 0, 's1')
+        g_ang.spawn(-320, 192, 0, 's2')
+        rad = math.radians(15.0)
+        dx, dy = 256 * math.cos(-rad), 256 * math.sin(-rad)
+        nx, ny = math.sin(-rad) * 32, -math.cos(-rad) * 32
+        g_ang.prism([(0, 0), (nx, ny), (dx + nx, dy + ny), (dx, dy)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = k * 32
+            g_ang.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)['prism_separation']
+        self.assertGreaterEqual(len(res_ang), 4, res_ang)
+
+        # (c) Upper-story step with a real 32u gap to a full-height wall directly over a lower
+        # story step (>= 128u below) must NOT be exempted by the distant lower step.
+        g_story = MiniGrid(-512, 512, -512, 512, bot=-64, top=384)
+        g_story.carve((-384, -256, 384, 256), 0, 160)
+        g_story.carve((-384, -256, 384, 256), 192, 320)
+        g_story.spawn(-320, -192, 0, 's1')
+        g_story.spawn(-320, 192, 192, 's2')
+        g_story.prism([(0, -64), (32, -64), (32, 64), (0, 64)], 0, 320, kind=None)
+        # Lower flight touching wall at x=0, upper flight in same prism_group 32u away at z=192..224
+        g_story.prism([(-64, -32), (0, -32), (0, 32), (-64, 32)], 0, 32, kind='stair')
+        g_story.prism([(-96, -32), (-32, -32), (-32, 32), (-96, 32)], 192, 224, kind='stair')
+        d_story = g_story.to_dict()
+        d_story['prism_groups'] = [None, 1, 1]
+        res_story = check.check_map(d_story, quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_story), res_story)
+
+    def test_prism_stair_setback_step_or_landing_flagged_all_orientations(self):
+        # All 8 dihedral symmetries (4 rotations x 2 mirrors); ensure CCW vertex order after mirror.
+        def _xform_poly(pts, rot, mirror):
+            out = []
+            for x, y in pts:
+                if mirror:
+                    x = -x
+                for _ in range(rot):
+                    x, y = -y, x
+                out.append((x, y))
+            area2 = sum(
+                out[i][0] * out[(i + 1) % len(out)][1] - out[(i + 1) % len(out)][0] * out[i][1]
+                for i in range(len(out))
+            )
+            if area2 < 0:
+                out.reverse()
+            return out
+
+        def _rect(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        # 1. 3 steps touch a prism() wall, then a 128u top landing set back 16, 32, or 48u:
+        # must be flagged in all 8 orientations.
+        for gap in (16, 32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 160, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(3):
+                        x0 = -128 + k * 32
+                        g.prism(
+                            _xform_poly(_rect(x0, 0, x0 + 32, 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    g.prism(
+                        _xform_poly(_rect(-32, gap, 96, gap + 64), rot, mirror),
+                        0, 64, kind='stair',
+                    )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'landing gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 2. One 32u step mid-stair set back 32 or 48u between wall-touching steps
+        # (<= 16u bracketed interior steps are intentionally allowed by _step_wall_hits for
+        # low-sided spiral column sagitta): must be flagged in all 8 orientations.
+        for gap in (32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 128, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(5):
+                        x0 = -128 + k * 32
+                        y0 = gap if k == 2 else 0
+                        g.prism(
+                            _xform_poly(_rect(x0, y0, x0 + 32, y0 + 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'mid-step gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 3. Narrow 16u mid-stair step set back 32u with a wall vertex aligned on one step edge:
+        # duplicate vertex-to-vertex shortest lines must not skew the midpoint toward that edge.
+        g_dup = MiniGrid(-512, 512, -512, 512)
+        g_dup.carve((-384, -384, 384, 384), 0, 256)
+        g_dup.spawn(-320, -320, 0, 's1')
+        g_dup.spawn(320, 320, 0, 's2')
+        g_dup.prism(_rect(0, -32, 160, 0), 0, 256, kind=None)
+        g_dup.prism(_rect(-32, 0, 0, 64), 0, 16, kind='stair')
+        g_dup.prism(_rect(0, 32, 16, 96), 0, 32, kind='stair')
+        g_dup.prism(_rect(16, 0, 48, 64), 0, 48, kind='stair')
+        g_dup.prism(_rect(48, 0, 80, 64), 0, 64, kind='stair')
+        res_dup = check.check_map(g_dup.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_dup), res_dup)
+
+    def test_prism_stair_quarter_turn_corner_and_sunk_no_false_warnings(self):
+        """Quarter-turn curved stairs starting/ending flush on room walls (including tight 64u
+        inner radius) and straight stairs sunk 1-16u into a wall must produce 0 warnings."""
+        for corner in (True, False):
+            for r_in in (64, 96, 128, 192, 256):
+                for n_steps in (6, 8, 12):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    if corner:
+                        g.carve((0, 0, 448, 448), 0, 256)
+                    else:
+                        g.carve((-448, 0, 448, 448), 0, 256)
+                    g.spawn(384, 384, 0, 's1')
+                    g.spawn(384, 320, 0, 's2')
+                    r_out = r_in + 96
+                    for k in range(n_steps):
+                        a0 = math.radians(90.0 * k / n_steps)
+                        a1 = math.radians(90.0 * (k + 1) / n_steps)
+                        g.prism([
+                            (round(r_in * math.cos(a0), 2), round(r_in * math.sin(a0), 2)),
+                            (round(r_out * math.cos(a0), 2), round(r_out * math.sin(a0), 2)),
+                            (round(r_out * math.cos(a1), 2), round(r_out * math.sin(a1), 2)),
+                            (round(r_in * math.cos(a1), 2), round(r_in * math.sin(a1), 2)),
+                        ], 0, (k + 1) * 16, kind='stair')
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertEqual(
+                        res, [],
+                        f'corner={corner} r_in={r_in} n_steps={n_steps}: {res}',
+                    )
+
+        for sink in (1, 4, 8, 16):
+            g = MiniGrid(-512, 512, -512, 512)
+            g.carve((-256, 0, 256, 256), 0, 256)
+            g.spawn(-192, 192, 0, 's1')
+            g.spawn(192, 192, 0, 's2')
+            for k in range(6):
+                x0 = -128 + k * 32
+                g.prism(
+                    [(x0, -sink), (x0 + 32, -sink), (x0 + 32, 64 - sink), (x0, 64 - sink)],
+                    0, (k + 1) * 16, kind='stair',
+                )
+            res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+            self.assertEqual(res, [], f'sink={sink}: {res}')
+
+
+class TestTriggerPushReachability(unittest.TestCase):
+    def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
+        g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g.carve((-384, -256, gallery_x0, 256), 0, ceil_z)
+        g.carve((gallery_x0, -256, 384, 256), gallery_z, ceil_z)
+        g.spawn(-256, 0, 0, 's1')
+        g.spawn(256, 0, gallery_z, 's2')
+        g.item('weapon_rocketlauncher', 256, 128, gallery_z, label='RL')
+        return g
+
+    def test_vertical_trigger_push_makes_gallery_reachable_and_weak_push_fails(self):
+        # Strong vertical trigger_push (angle=-1, speed=55) lifts player onto z=128 gallery
+        d_ok = self._gallery_map().to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+        gallery_nodes = [n for n in res_ok['env']['nodes'] if n[2] == 128]
+        self.assertTrue(gallery_nodes)
+        self.assertTrue(all(n in res_ok['env']['r0'] for n in gallery_nodes))
+
+        # Too weak vertical trigger_push (speed=20 -> apex ~73u < 128u): gallery stays unreachable
+        d_weak = self._gallery_map().to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 20},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+        self.assertTrue(any('unreachable' in p for p in res_weak['item_problems']), res_weak['item_problems'])
+        self.assertFalse(any(n in res_weak['env']['r0'] for n in res_weak['env']['nodes'] if n[2] == 128))
+
+        # Low ceiling over shaft (z=160 -> max feet 104u < 128u) blocks even a strong push
+        g_low = self._gallery_map()
+        g_low.fill((48, -48, 128, 48), 160, 320, None)
+        d_low = g_low.to_dict()
+        d_low['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 80},
+        }]
+        res_low = check.check_map(d_low, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_low['problems']), res_low['problems'])
+
+        # 32u-wide narrow doorway opening onto the gallery still works for a strong vertical lift
+        g_door = self._gallery_map()
+        g_door.fill((128, -256, 144, -16), 128, 320, None)
+        g_door.fill((128, 16, 144, 256), 128, 320, None)
+        d_door = g_door.to_dict()
+        d_door['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_door = check.check_map(d_door, quiet=True)
+        self.assertEqual(res_door['problems'], [])
+
+    def test_angled_trigger_push_simulation_reaches_or_fails_gallery(self):
+        # Single angled trigger_push launching across a gap onto z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 70},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # Same angled push with speed too weak (25 -> hits cliff face and falls back to z=0)
+        d_weak = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 25},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+
+    def test_chained_trigger_push_lift_and_redirect(self):
+        # Aerowalk-style vertical shaft + horizontal east redirect (angle=360, since angle=0
+        # leaves movedir=(0,0,0) in Q1/KTX/Q2 InitTrigger) crossing a 128u gap to z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 50}},
+        ]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # angle=0 or angles='0 0 0' redirect stops the player in game (zero movedir) -> unreachable
+        for zero_keys in ({'angle': 0, 'speed': 50}, {'angles': '0 0 0', 'speed': 50}, {'speed': 50}):
+            d_zero = self._gallery_map(gallery_x0=192).to_dict()
+            d_zero['triggers'] = [
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angle': -1, 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+                 'keys': zero_keys},
+            ]
+            res_zero = check.check_map(d_zero, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_zero['problems']),
+                f'zero_keys={zero_keys}: {res_zero["problems"]}',
+            )
+
+        # Weak redirect fails to cross the gap
+        d_weak_redir = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_redir['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 20}},
+        ]
+        res_weak_redir = check.check_map(d_weak_redir, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_redir['problems']), res_weak_redir['problems'])
+
+        # Weak first stage never reaches the elevated redirect volume
+        d_weak_lift = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_lift['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 48,
+             'keys': {'angle': -1, 'speed': 20}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 50}},
+        ]
+        res_weak_lift = check.check_map(d_weak_lift, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_lift['problems']), res_weak_lift['problems'])
+
+    def test_trigger_push_explicit_landing_and_pit_rescue_and_flags(self):
+        # Explicit landing point ('dest' or 'landing') is used directly when present, including
+        # slightly elevated coords (e.g. +2u or +24u player-origin Z) over a walkable floor.
+        for key_name in ('dest', 'landing'):
+            for dz_ofs in (0, 2, 24):
+                d_exp = self._gallery_map(gallery_x0=192).to_dict()
+                d_exp['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [0, -32, 64, 32],
+                    'z0': 0,
+                    'z1': 48,
+                    'keys': {'angle': -1, 'speed': 10},
+                    key_name: [256, 0, 128 + dz_ofs],
+                }]
+                res_exp = check.check_map(d_exp, quiet=True)
+                self.assertEqual(res_exp['problems'], [], f'{key_name} +{dz_ofs}: {res_exp["problems"]}')
+
+        # Unresolvable explicit dest (inside solid wall) falls back to simulating the push
+        d_fallback = self._gallery_map().to_dict()
+        d_fallback['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+            'dest': [480, 480, 128],
+        }]
+        res_fallback = check.check_map(d_fallback, quiet=True)
+        self.assertEqual(res_fallback['problems'], [])
+
+        # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) trigger_push are not permanent routes in arena mode
+        for sf_val in (1, 2048):
+            d_sf = self._gallery_map().to_dict()
+            d_sf['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': [64, -32, 128, 32],
+                'z0': 0,
+                'z1': 48,
+                'keys': {'angle': -1, 'speed': 55, 'spawnflags': sf_val},
+            }]
+            res_sf = check.check_map(d_sf, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_sf['problems']),
+                f'spawnflags={sf_val}: {res_sf["problems"]}',
+            )
+
+        # Pit rescued only by a vertical trigger_push in triggers has 0 traps
+        g_pit = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_pit.carve((-384, -256, 384, 256), 128, 320)
+        g_pit.carve((-64, -64, 64, 64), 0, 128)  # 128u pit in center
+        g_pit.spawn(-256, 0, 128, 's1')
+        g_pit.spawn(256, 0, 128, 's2')
+        d_pit_bad = g_pit.to_dict()
+        self.assertTrue(check.check_map(d_pit_bad, quiet=True)['traps'])
+        d_pit_ok = g_pit.to_dict()
+        d_pit_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': 0,
+            'z1': 128,
+            'keys': {'angle': -1, 'speed': 50},
+        }]
+        res_pit = check.check_map(d_pit_ok, quiet=True)
+        self.assertEqual(res_pit['traps'], [])
+        self.assertEqual(res_pit['problems'], [])
+
+        # Q2 mode: vertical trigger_push reaches gallery cleanly
+        d_q2 = self._gallery_map().to_dict()
+        d_q2['game'] = 'q2'
+        d_q2['player_starts'] = [(-256, 0, 0, 0)]
+        d_q2['items'] = [['weapon_rocketlauncher', 256, 128, 128, 0, 'RL']]
+        d_q2['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_q2 = check.check_map(d_q2, game='q2', quiet=True)
+        self.assertEqual(res_q2['problems'], [])
+        self.assertEqual(res_q2['item_problems'], [])
+
 
 class TestBlindPockets(unittest.TestCase):
     def _arena_with_corridor(self, length=320, width=128):
@@ -1890,6 +2836,38 @@ class TestVprofilePushPads(unittest.TestCase):
             )
             self.assertEqual(proc_multi.returncode, 2)
             self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
+    def test_zero_angles_trigger_push_does_not_push_east(self):
+        # Vertical lift + horizontal redirect: angles '0 360 0' pushes east onto the ledge,
+        # while angles '0 0 0' leaves movedir=(0,0,0) in InitTrigger so the ledge stays unreachable.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_360 = pathlib.Path(td) / 'redir360.bsp'
+            _write_push_room_bsp(
+                bsp_360,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 360 0', 60),
+                ],
+            )
+            res_360, _ = self._run_check(bsp_360, map_json=False)
+            self.assertEqual(res_360['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_360['_check']['trapped'], [])
+
+            bsp_0 = pathlib.Path(td) / 'redir0.bsp'
+            _write_push_room_bsp(
+                bsp_0,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 0 0', 60),
+                ],
+            )
+            res_0, _ = self._run_check(bsp_0, map_json=False)
+            self.assertTrue(
+                res_0['_check']['spawn_pairs_cut'] or res_0['_check']['trapped'],
+                'angles 0 0 0 must not push east onto ledge',
+            )
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)

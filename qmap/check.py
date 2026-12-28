@@ -1,7 +1,7 @@
 """Gameplay and layout checks on the generator's column grid and prism list.
 
 - every spawn stands on floor with player clearance, spacing, mutual sightlines, and clearance from active MP brush movers (`func_plat` pits/shafts, closed/swept doors, gates, buttons, `func_train` paths), active `trigger_hurt` volumes, and Q2 `64x64` `dmspot` pads (SP starts checked against initial mover solids only in `--mode sp`)
-- walking/jumping/swimming/teleport/push graph: every spawn reaches every other (`clip()` brushes apply to `PLAYER_AIR` while keeping visual `AIR` / sightlines unblocked)
+- walking/jumping/swimming/teleport/push graph: every spawn reaches every other (`clip()` brushes apply to `PLAYER_AIR` while keeping visual `AIR` / sightlines unblocked; counts both `jumppad()` entries in `pushes` and all `trigger_push` volumes in `triggers`, using explicit landings when present or simulating launches including chained pushes)
 - liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement; vertical liquid faces bordering open air are flagged under `UNCONTAINED LIQUIDS:` (opt out with `open_sides=` / `waterfall=True`)
 - unreached floor at all heights (excluding hook-only perches)
 - item floor margins, reachability, overlaps (including teleporter source pads/collars/frames and destinations), and hook-only perches
@@ -10,7 +10,7 @@
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair (incl. pre-`CLIP` visible step-solid checks across full width) and axial ramp walkability (hull-footprint step checks), invisible floating `CLIP` floors (> 24u over visual air), and 16-unit player-blocking slots
 - deceptive vertical openings: wide (>= 48u) sub-hull (38..56u) overhangs and lintels between reachable floor/water zones that look passable in hull 0 but block Q1 hull 1
-- prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
+- prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64), exempting steps belonging to the same `kind='stair'` staircase component while still flagging obstacles and separate staircases
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
 - arch_door trims: verifies `arch_door(..., trim=True)` ring brushes (`z1 + 10`) do not protrude above walkable upper floors
 - panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms, and have continuous solid non-sky wall backing behind at least one broad face (unless `freestanding=True`)
@@ -856,6 +856,21 @@ def poly_poly_dist(P, Q):
     return best
 
 
+def _poly_seg_dist(P, s0, s1):
+    """Exact 2D Euclidean distance from convex CCW polygon P to segment [s0, s1]."""
+    if poly_pt_dist(P, s0[0], s0[1]) == 0.0 or poly_pt_dist(P, s1[0], s1[1]) == 0.0:
+        return 0.0
+    best = 1e18
+    n = len(P)
+    for k in range(n):
+        dist = _seg_seg_dist(P[k], P[(k + 1) % n], s0, s1)
+        if dist < best:
+            best = dist
+            if best == 0.0:
+                return 0.0
+    return best
+
+
 def poly_clip_area(P, Q):
     """Intersection area of two convex CCW polygons (Sutherland-Hodgman)."""
     poly = list(P)
@@ -1100,7 +1115,21 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
     walkable player heights. Flags separations below min_sep (default 64).
 
-    Walkable bridge slabs (kind == 'bridge') are skipped. Wall-attached structural prisms
+    Walkable bridge slabs (kind == 'bridge') are skipped. Steps belonging to the same staircase
+    component (kind == 'stair', grouped either explicitly via prism_groups or transitively through
+    abutting step geometry with <= STEP top-height delta) are exempt from warning against each
+    other, against structural wall prisms (kind None) when the step itself touches a segment in
+    that wall's prism_group (<= 2u, Z-overlapping, or <= 16u when bracketed by both a lower and a
+    higher touching step of the same staircase so spiral stairs clear low-sided columns) and that
+    wall segment is either touched by some step of the staircase or a smooth connected continuation
+    (<= 35 deg room-side deflection) along the same prism_group past the end of the stair, or when
+    another step of the staircase touches that wall segment and all tied shortest lines (plus
+    their midpoint) from the step to the wall stay within 4u of the staircase's other steps (a
+    stair running past the wall's end),
+    and against their mounted backing walls (including grid wall cells sealed behind a touched
+    structural wall prism or its prism_group) / upper landing faces, while freestanding obstacles
+    (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
+    flagged. Wall-attached structural prisms
     (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
     half-planes and edge/vertex contact with another structural prism without interior overlap;
     freestanding prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0.
@@ -1147,15 +1176,293 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if len(on_edge) >= 2 and min(max(on_edge), L) - max(min(on_edge), 0.0) > 1e-3:
                         mcells.append((i, j))
             if mcells:
-                mounts.append((ax, ay, enx, eny, mcells))
+                mounts.append((ax, ay, tx, ty, L, enx, eny, mcells))
         return mounts
 
-    # Precompute per-prism edge mounts for structural (kind=None) prisms so multi-segment curved
-    # walls / rotundas sharing a group can pool their outer backing-wall planes per floor band.
+    # Group neighbouring kind == 'stair' prisms belonging to the same staircase (either sharing an
+    # explicit prism_group or connected through abutting steps with top heights within STEP).
+    stair_idxs = [idx for idx, (_, _, _, kind) in enumerate(prisms) if kind == 'stair']
+    stair_comp = {}
+    stair_comp_members = {}
+    if stair_idxs:
+        stair_adj = {idx: [] for idx in stair_idxs}
+        for a_pos, idx in enumerate(stair_idxs):
+            P, z0, z1, _ = prisms[idx]
+            x0_, y0_, x1_, y1_, _, _ = meta[idx]
+            for jdx in stair_idxs[a_pos + 1:]:
+                if groups[idx] is not None and groups[idx] == groups[jdx]:
+                    stair_adj[idx].append(jdx)
+                    stair_adj[jdx].append(idx)
+                    continue
+                Q, qz0, qz1, _ = prisms[jdx]
+                if abs(z1 - qz1) > STEP or z0 > qz1 + STEP or qz0 > z1 + STEP:
+                    continue
+                qx0_, qy0_, qx1_, qy1_, _, _ = meta[jdx]
+                if qx1_ + 2.0 < x0_ or qx0_ - 2.0 > x1_ or qy1_ + 2.0 < y0_ or qy0_ - 2.0 > y1_:
+                    continue
+                if poly_poly_dist(P, Q) <= 2.0 + 1e-6:
+                    stair_adj[idx].append(jdx)
+                    stair_adj[jdx].append(idx)
+        comp_id = 0
+        for idx in stair_idxs:
+            if idx in stair_comp:
+                continue
+            members = []
+            q = deque([idx])
+            stair_comp[idx] = comp_id
+            while q:
+                cur = q.popleft()
+                members.append(cur)
+                for nxt in stair_adj[cur]:
+                    if nxt not in stair_comp:
+                        stair_comp[nxt] = comp_id
+                        q.append(nxt)
+            stair_comp_members[comp_id] = members
+            comp_id += 1
+
+    wall_idxs = [idx for idx, (_, _, _, kind) in enumerate(prisms) if kind is None]
+
+    def _stair_touches_wall(m, w):
+        if prisms[m][1] >= prisms[w][2] or prisms[m][2] <= prisms[w][1]:
+            return False
+        mx0, my0, mx1, my1, _, _ = meta[m]
+        wx0, wy0, wx1, wy1, _, _ = meta[w]
+        if wx1 + 2.0 < mx0 or wx0 - 2.0 > mx1 or wy1 + 2.0 < my0 or wy0 - 2.0 > my1:
+            return False
+        return poly_poly_dist(prisms[m][0], prisms[w][0]) <= 2.0 + 1e-6
+
+    def _step_wall_hits(sidx, peers):
+        hits = [w for w in peers if _stair_touches_wall(sidx, w)]
+        if hits:
+            return hits
+        sx0, sy0, sx1, sy1, _, _ = meta[sidx]
+        near = []
+        for w in peers:
+            if prisms[sidx][1] >= prisms[w][2] or prisms[sidx][2] <= prisms[w][1]:
+                continue
+            wx0, wy0, wx1, wy1, _, _ = meta[w]
+            if wx1 + 16.0 < sx0 or wx0 - 16.0 > sx1 or wy1 + 16.0 < sy0 or wy0 - 16.0 > sy1:
+                continue
+            if poly_poly_dist(prisms[sidx][0], prisms[w][0]) <= 16.0 + 1e-6:
+                near.append(w)
+        if not near:
+            return []
+        top = prisms[sidx][2]
+        tops = [
+            prisms[m][2] for m in stair_comp_members[stair_comp[sidx]]
+            if m != sidx and any(_stair_touches_wall(m, w) for w in peers)
+        ]
+        return near if (any(t < top for t in tops) and any(t > top for t in tops)) else []
+
+    def _closest_pt_on_poly(poly, x, y):
+        if poly_pt_dist(poly, x, y) == 0.0:
+            return x, y
+        best_d = 1e18
+        best_pt = poly[0]
+        n_v = len(poly)
+        for k in range(n_v):
+            ax, ay = poly[k]
+            bx, by = poly[(k + 1) % n_v]
+            dx, dy = bx - ax, by - ay
+            L2 = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2)) if L2 > 0.0 else 0.0
+            qx, qy = ax + t * dx, ay + t * dy
+            dd = math.hypot(x - qx, y - qy)
+            if dd < best_d:
+                best_d = dd
+                best_pt = (qx, qy)
+        return best_pt
+
+    def _steps_fill_gap_to_poly(Ps, Ptarget, others):
+        """True when all tied shortest lines between Ps and Ptarget (plus the midpoint between
+        the farthest tied pair) stay within 4.0u of the step polygons in others."""
+        if not others:
+            return False
+        lines = [(x, y, *_closest_pt_on_poly(Ptarget, x, y)) for x, y in Ps]
+        lines += [(*_closest_pt_on_poly(Ps, x, y), x, y) for x, y in Ptarget]
+        L = min(math.hypot(ax - bx, ay - by) for ax, ay, bx, by in lines)
+        # A step face parallel to the wall has several equally short lines: all of them, and the
+        # midpoint between the farthest tied pair, must be filled.
+        lines = [q for q in lines if math.hypot(q[0] - q[2], q[1] - q[3]) <= L + 0.05]
+        if len(lines) > 1:
+            q0, q1 = max(
+                ((a, b) for i, a in enumerate(lines) for b in lines[i + 1:]),
+                key=lambda ab: math.hypot(ab[0][0] - ab[1][0], ab[0][1] - ab[1][1])
+                + math.hypot(ab[0][2] - ab[1][2], ab[0][3] - ab[1][3]),
+            )
+            lines.append(tuple(0.5 * (u + v) for u, v in zip(q0, q1)))
+        n = max(2, int(L // 2.0))
+        return all(
+            min(poly_pt_dist(prisms[m][0], ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for m in others) <= 4.0 + 1e-6
+            for ax, ay, bx, by in lines
+            for k in range(n + 1)
+        )
+
+    def _own_steps_fill_gap(sidx, widx):
+        """True when another step of the staircase touches widx and every tied shortest line
+        (plus their midpoint) from sidx to widx stays within 4.0u of the staircase's other steps
+        (the stair runs past the wall's end)."""
+        wz0, wz1 = prisms[widx][1], prisms[widx][2]
+        sz1 = prisms[sidx][2]
+        max_dz = min_sep + HEAD
+        others = [
+            m for m in stair_comp_members[stair_comp[sidx]]
+            if m != sidx and prisms[m][1] < wz1 and prisms[m][2] > wz0
+            and abs(prisms[m][2] - sz1) <= max_dz
+        ]
+        if not any(_stair_touches_wall(m, widx) for m in others):
+            return False
+        return _steps_fill_gap_to_poly(prisms[sidx][0], prisms[widx][0], others)
+
+    def _seg_blocked_by_prisms(ax, ay, bx, by, walls):
+        dx, dy = bx - ax, by - ay
+        L = math.hypot(dx, dy)
+        if L <= 1e-6:
+            return False
+        nx, ny = -dy / L, dx / L
+        for w in walls:
+            Pw = prisms[w][0]
+            t0, t1 = 0.0, 1.0
+            n_v = len(Pw)
+            for k in range(n_v):
+                vx, vy = Pw[k]
+                ux, uy = Pw[(k + 1) % n_v]
+                ex, ey = ux - vx, uy - vy
+                num = (ax - vx) * ey - (ay - vy) * ex
+                den = dx * ey - dy * ex
+                if abs(den) <= 1e-12:
+                    if num > 1e-6:
+                        t1 = -1.0
+                        break
+                elif den > 0.0:
+                    t1 = min(t1, -num / den)
+                else:
+                    t0 = max(t0, -num / den)
+                if t0 > t1:
+                    break
+            if (t1 - t0) * L > 0.5:
+                tm = 0.5 * (t0 + t1)
+                mx, my = ax + tm * dx, ay + tm * dy
+                if (any(poly_pt_dist(prisms[u][0], mx + 0.02 * nx, my + 0.02 * ny) <= 1e-6 for u in walls)
+                        and any(poly_pt_dist(prisms[u][0], mx - 0.02 * nx, my - 0.02 * ny) <= 1e-6 for u in walls)):
+                    return True
+        return False
+
+    def _is_sealed_behind_walls(P, box, sealing, sealing_mounts):
+        for ax, ay, tx, ty, enx, eny, spans in sealing_mounts:
+            if min((u - ax) * enx + (v - ay) * eny for u, v in box) < -1e-6:
+                continue
+            pr = [(u - ax) * tx + (v - ay) * ty for u, v in box]
+            b_lo, b_hi = min(pr), max(pr)
+            if any(min(b_hi, hi) - max(b_lo, lo) > 1e-3 for lo, hi in spans):
+                return True
+        bcx = (box[0][0] + box[2][0]) * 0.5
+        bcy = (box[0][1] + box[2][1]) * 0.5
+        p0x, p0y = _closest_pt_on_poly(P, bcx, bcy)
+        p1x = min(max(p0x, box[0][0]), box[2][0])
+        p1y = min(max(p0y, box[0][1]), box[2][1])
+        return _seg_blocked_by_prisms(p0x, p0y, p1x, p1y, sealing)
+
+    def _room_side_seam_deflection(Pa, Pb, px, py):
+        """If convex CCW polygons Pa and Pb share a positive-length anti-parallel seam edge,
+        return the deflection angle (radians) between their boundary directions at the seam
+        endpoint closest to (px, py) (the room/stair side), or None if they share no seam."""
+        na, nb = len(Pa), len(Pb)
+        best = None
+        for ia in range(na):
+            a0, a1 = Pa[ia], Pa[(ia + 1) % na]
+            da = (a1[0] - a0[0], a1[1] - a0[1])
+            La = math.hypot(*da)
+            if La < 0.1:
+                continue
+            ua = (da[0] / La, da[1] / La)
+            for ib in range(nb):
+                b0, b1 = Pb[ib], Pb[(ib + 1) % nb]
+                db = (b1[0] - b0[0], b1[1] - b0[1])
+                Lb = math.hypot(*db)
+                if Lb < 0.1:
+                    continue
+                ub = (db[0] / Lb, db[1] / Lb)
+                if ua[0] * ub[0] + ua[1] * ub[1] > -0.999:
+                    continue
+                perp = abs((b0[0] - a0[0]) * (-ua[1]) + (b0[1] - a0[1]) * ua[0])
+                if perp > 0.1:
+                    continue
+                tb0 = (b0[0] - a0[0]) * ua[0] + (b0[1] - a0[1]) * ua[1]
+                tb1 = (b1[0] - a0[0]) * ua[0] + (b1[1] - a0[1]) * ua[1]
+                t_lo = max(0.0, min(tb0, tb1))
+                t_hi = min(La, max(tb0, tb1))
+                if t_hi - t_lo <= 0.1:
+                    continue
+                p_lo = (a0[0] + t_lo * ua[0], a0[1] + t_lo * ua[1])
+                p_hi = (a0[0] + t_hi * ua[0], a0[1] + t_hi * ua[1])
+                if math.hypot(p_lo[0] - px, p_lo[1] - py) <= math.hypot(p_hi[0] - px, p_hi[1] - py):
+                    va = (
+                        (Pa[(ia - 1) % na][0] - a0[0], Pa[(ia - 1) % na][1] - a0[1])
+                        if t_lo <= 0.1 else (-ua[0], -ua[1])
+                    )
+                    vb = (
+                        (Pb[(ib + 2) % nb][0] - b1[0], Pb[(ib + 2) % nb][1] - b1[1])
+                        if abs(tb1 - t_lo) <= 0.1 else (ub[0], ub[1])
+                    )
+                else:
+                    va = (
+                        (Pa[(ia + 2) % na][0] - a1[0], Pa[(ia + 2) % na][1] - a1[1])
+                        if La - t_hi <= 0.1 else (ua[0], ua[1])
+                    )
+                    vb = (
+                        (Pb[(ib - 1) % nb][0] - b0[0], Pb[(ib - 1) % nb][1] - b0[1])
+                        if abs(tb0 - t_hi) <= 0.1 else (-ub[0], -ub[1])
+                    )
+                l1, l2 = math.hypot(*va), math.hypot(*vb)
+                if l1 < 0.1 or l2 < 0.1:
+                    continue
+                dot = (va[0] * vb[0] + va[1] * vb[1]) / (l1 * l2)
+                defl = math.acos(max(-1.0, min(1.0, -dot)))
+                if best is None or defl < best:
+                    best = defl
+        return best
+
+    def _is_smooth_wall_continuation(sidx, widx, step_hits, peers):
+        """Return True when widx continues smoothly (<= 35 deg per seam and total room-side
+        deflection) from a facet in step_hits along shared seams in the same prism_group."""
+        if len(peers) <= 1:
+            return False
+        scx, scy = meta[sidx][4], meta[sidx][5]
+        max_turn = math.radians(35.0)
+        best_turn = {w0: 0.0 for w0 in step_hits}
+        q = deque(step_hits)
+        while q:
+            cur = q.popleft()
+            cur_t = best_turn[cur]
+            Pcur, cz0, cz1, _ = prisms[cur]
+            cx0, cy0, cx1, cy1, _, _ = meta[cur]
+            for nxt in peers:
+                Pn, nz0, nz1, _ = prisms[nxt]
+                if nz1 <= cz0 or nz0 >= cz1:
+                    continue
+                nx0, ny0, nx1, ny1, _, _ = meta[nxt]
+                if nx1 + 0.2 < cx0 or nx0 - 0.2 > cx1 or ny1 + 0.2 < cy0 or ny0 - 0.2 > cy1:
+                    continue
+                defl = _room_side_seam_deflection(Pcur, Pn, scx, scy)
+                if defl is None or defl > max_turn:
+                    continue
+                nt = cur_t + defl
+                if nt > max_turn + 1e-6:
+                    continue
+                if nxt == widx:
+                    return True
+                if nt < best_turn.get(nxt, 1e9) - 1e-6:
+                    best_turn[nxt] = nt
+                    q.append(nxt)
+        return False
+
+    # Precompute per-prism edge mounts for structural (kind=None) and stair (kind='stair') prisms
+    # so grouped curved walls / rotundas and multi-step staircases pool their backing-wall planes.
     all_edge_mounts = {}
     group_members = {}
     for idx, (P, z0, z1, kind) in enumerate(prisms):
-        if kind is None:
+        if kind in (None, 'stair'):
             x0_, y0_, x1_, y1_, _, _ = meta[idx]
             pad_ = min_sep + C
             all_edge_mounts[idx] = _collect_edge_mounts(
@@ -1163,8 +1470,112 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 max(0, int((x0_ - pad_ - XMIN) // C)), min(NX, int((x1_ + pad_ - XMIN) // C) + 1),
                 max(0, int((y0_ - pad_ - YMIN) // C)), min(NY, int((y1_ + pad_ - YMIN) // C) + 1),
             )
-            if groups[idx] is not None:
+            if kind is None and groups[idx] is not None:
                 group_members.setdefault(groups[idx], []).append(idx)
+
+    # Record each staircase's own prism stand-in spans in cols[i][j] so a step never treats
+    # another step's 'stair' grid cell as a backing wall or landing surface.
+    stair_own_spans = {}
+    for comp_id, members in stair_comp_members.items():
+        own = stair_own_spans[comp_id] = {}
+        for m_idx in members:
+            Pm, mz0, mz1, _ = prisms[m_idx]
+            mx0, my0, mx1, my1, _, _ = meta[m_idx]
+            for i in range(max(0, int((mx0 - XMIN) // C)), min(NX, int((mx1 - XMIN) // C) + 1)):
+                bx = XMIN + i * C
+                for j in range(max(0, int((my0 - YMIN) // C)), min(NY, int((my1 - YMIN) // C) + 1)):
+                    by = YMIN + j * C
+                    if poly_clip_area(Pm, [(bx, by), (bx + C, by), (bx + C, by + C), (bx, by + C)]) > 0.5:
+                        own.setdefault((i, j), []).append((mz0, mz1))
+
+    def _is_own_stair_span(comp_id, i, j, a, b, m):
+        if m != 'stair':
+            return False
+        return any(
+            pz0 - 1e-6 <= a and b <= pz1 + 1e-6
+            for pz0, pz1 in stair_own_spans.get(comp_id, {}).get((i, j), ())
+        )
+
+    # For each staircase component, collect upper-landing grid cells behind an exposed landing
+    # face touched by a landing-height step of the stair (handles angled/curved stairs meeting
+    # an axial landing cleanly without exempting freestanding walls or room side walls under a
+    # gallery that share the landing's top height).
+    stair_mount_mats = (None, 'wall', 'ramp', 'stair', 'stair_step', 'flank')
+    stair_landing_cells = {}
+    for comp_id, members in stair_comp_members.items():
+        cx0 = min(meta[m][0] for m in members)
+        cy0 = min(meta[m][1] for m in members)
+        cx1 = max(meta[m][2] for m in members)
+        cy1 = max(meta[m][3] for m in members)
+        pad_ = min_sep + C
+        ci0 = max(0, int((cx0 - pad_ - XMIN) // C))
+        ci1 = min(NX, int((cx1 + pad_ - XMIN) // C) + 1)
+        cj0 = max(0, int((cy0 - pad_ - YMIN) // C))
+        cj1 = min(NY, int((cy1 + pad_ - YMIN) // C) + 1)
+        landing_seeds = set()
+        for m_idx in members:
+            Pm, mz0, mz1, _ = prisms[m_idx]
+            mx0, my0, mx1, my1, _, _ = meta[m_idx]
+            si0 = max(ci0, int((mx0 - C - XMIN) // C))
+            si1 = min(ci1, int((mx1 + C - XMIN) // C) + 1)
+            sj0 = max(cj0, int((my0 - C - YMIN) // C))
+            sj1 = min(cj1, int((my1 + C - YMIN) // C) + 1)
+            for i in range(si0, si1):
+                bx = XMIN + i * C
+                for j in range(sj0, sj1):
+                    by = YMIN + j * C
+                    box = [(bx, by), (bx + C, by), (bx + C, by + C), (bx, by + C)]
+                    if poly_poly_dist(Pm, box) > 2.0 + 1e-6:
+                        continue
+                    for a, b, m in cols[i][j]:
+                        if _is_own_stair_span(comp_id, i, j, a, b, m):
+                            continue
+                        if m not in stair_mount_mats or b <= mz0 or a >= mz1:
+                            continue
+                        if abs(b - mz1) <= STEP:
+                            landing_seeds.add(((i, j), b))
+        exempt = set(landing_seeds)
+        lq = deque(landing_seeds)
+        while lq:
+            (li, lj), lb = lq.popleft()
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ni, nj = li + di, lj + dj
+                if not (ci0 <= ni < ci1 and cj0 <= nj < cj1) or ((ni, nj), lb) in exempt:
+                    continue
+                if any(
+                    m in stair_mount_mats and b == lb and not _is_own_stair_span(comp_id, ni, nj, a, b, m)
+                    for a, b, m in cols[ni][nj]
+                ):
+                    exempt.add(((ni, nj), lb))
+                    lq.append(((ni, nj), lb))
+        planes_by_lb = {}
+        for (li, lj), lb in landing_seeds:
+            bx, by = XMIN + li * C, YMIN + lj * C
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if ((li + di, lj + dj), lb) in exempt:
+                    continue
+                if di:
+                    fx = bx + (C if di > 0 else 0)
+                    s0, s1, lim = (fx, by), (fx, by + C), di * fx
+                else:
+                    fy = by + (C if dj > 0 else 0)
+                    s0, s1, lim = (bx, fy), (bx + C, fy), dj * fy
+                for m_idx in members:
+                    Pm, mz0, mz1, _ = prisms[m_idx]
+                    if abs(lb - mz1) > STEP or mz0 >= lb:
+                        continue
+                    if max(di * x + dj * y for x, y in Pm) > lim + 1.0 and _poly_seg_dist(Pm, s0, s1) <= 2.0 + 1e-6:
+                        planes_by_lb.setdefault(lb, set()).add((di, dj, lim))
+                        break
+        stair_landing_cells[comp_id] = {
+            ((li, lj), lb)
+            for (li, lj), lb in exempt
+            if any(
+                max(di * (XMIN + li * C), di * (XMIN + li * C + C))
+                + max(dj * (YMIN + lj * C), dj * (YMIN + lj * C + C)) <= lim + 1e-6
+                for di, dj, lim in planes_by_lb.get(lb, ())
+            )
+        }
 
     for idx, (P, z0, z1, kind) in enumerate(prisms):
         if kind == 'bridge':
@@ -1184,6 +1595,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         if not floors:
             continue
         attached_kind = kind is None
+        is_stair = kind == 'stair'
         klabel = kind or 'wall'
 
         # 1. Prism vs every other prism overlapping vertically at a walkable floor
@@ -1192,6 +1604,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
             if qkind == 'bridge':
                 continue
             if groups[idx] is not None and groups[idx] == groups[jdx]:
+                continue
+            if is_stair and qkind == 'stair' and stair_comp.get(idx) == stair_comp.get(jdx):
                 continue
             if qz1 <= z0 or qz0 >= z1:
                 continue
@@ -1203,7 +1617,19 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 continue
             dist = poly_poly_dist(P, Q)
             if dist < min_sep - 1e-6:
-                if dist <= 1e-6 and attached_kind and qkind is None and poly_clip_area(P, Q) < 1.0:
+                if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
+                    sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
+                    peers = group_members.get(groups[widx], [widx]) if groups[widx] is not None else [widx]
+                    step_hits = _step_wall_hits(sidx, peers)
+                    if step_hits and (
+                        any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
+                        or _is_smooth_wall_continuation(sidx, widx, step_hits, peers)
+                    ):
+                        continue
+                    if _own_steps_fill_gap(sidx, widx):
+                        continue
+                if (dist <= 1e-6 and poly_clip_area(P, Q) < 1.0
+                        and attached_kind and qkind is None):
                     continue
                 qklabel = qkind or 'wall'
                 probs.append(
@@ -1212,35 +1638,76 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 )
 
         # 2. Prism vs non-prism grid solids (walls, fill() rects, stairs) at each nearby floor.
-        # Wall-attached structural prisms (kind=None, e.g. chamfers, rotunda wedges) may sit flush
-        # on backing walls: an edge is mounted on a floor band only when a plain grid wall cell
-        # (m is None) overlapping that band lies completely on its outward side with positive-length
-        # collinear face contact. Grouped structural walls (curved_wall / rotunda) share their
-        # group's active backing-wall planes on the same floor band.
+        # Wall-attached structural prisms (kind=None, e.g. chamfers, rotunda wedges) and staircases
+        # (kind='stair') may sit flush on backing walls: an edge is mounted on a floor band only
+        # when a backing grid wall cell overlapping that band lies completely on its outward side
+        # with positive-length collinear face contact. Grouped structural walls (curved_wall /
+        # rotunda) and staircase components share their active backing-wall planes per floor band.
         floor_bands = [(f, max(f + STEP, z0), min(f + HEAD, z1)) for f in sorted(floors)]
         if attached_kind:
             if groups[idx] is not None:
                 mount_sources = group_members.get(groups[idx], [idx])
             else:
                 mount_sources = [idx]
+        elif is_stair:
+            mount_sources = stair_comp_members.get(stair_comp[idx], [idx])
         else:
             mount_sources = []
 
         backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank')
+        stair_exempt_cells = stair_landing_cells.get(stair_comp[idx], ()) if is_stair else ()
+        touched_wall_prisms = [w for w in wall_idxs if _stair_touches_wall(idx, w)] if is_stair else ()
         best_grid = None
         for f, zlo, zhi in floor_bands:
             mounted_planes = []
             for m_idx in mount_sources:
                 _, mz0, mz1, _ = prisms[m_idx]
-                if mz1 <= zlo or mz0 >= zhi:
+                if not is_stair and (mz1 <= zlo or mz0 >= zhi):
                     continue
-                for ax, ay, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
-                    if any(
-                        m is None and b > zlo and a < zhi
-                        for i, j in mcells
-                        for a, b, m in cols[i][j]
-                    ):
+                for ax, ay, _tx, _ty, _L, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
+                    if is_stair:
+                        mounted = any(
+                            m in stair_mount_mats
+                            and not _is_own_stair_span(stair_comp[idx], i, j, a, b, m)
+                            and b > zlo and a < zhi and b > mz0 and a < mz1
+                            for i, j in mcells
+                            for a, b, m in cols[i][j]
+                        )
+                    else:
+                        mounted = any(
+                            m is None and b > zlo and a < zhi
+                            for i, j in mcells
+                            for a, b, m in cols[i][j]
+                        )
+                    if mounted:
                         mounted_planes.append((ax, ay, enx, eny))
+            sealing = []
+            sealing_mounts = []
+            if touched_wall_prisms:
+                seen_sealing = set()
+                for w_idx in touched_wall_prisms:
+                    w_peers = group_members.get(groups[w_idx], [w_idx]) if groups[w_idx] is not None else [w_idx]
+                    for p_idx in w_peers:
+                        if p_idx not in seen_sealing and prisms[p_idx][2] > zlo and prisms[p_idx][1] < zhi:
+                            seen_sealing.add(p_idx)
+                            sealing.append(p_idx)
+                for w_idx in sealing:
+                    for ax, ay, tx, ty, L, enx, eny, mcells in all_edge_mounts.get(w_idx, ()):
+                        if max((u - ax) * enx + (v - ay) * eny for u, v in P) > 2.0 + 1e-6:
+                            continue
+                        spans = []
+                        for mi, mj in mcells:
+                            if any(m is None and b > zlo and a < zhi for a, b, m in cols[mi][mj]):
+                                bx0, by0 = XMIN + mi * C, YMIN + mj * C
+                                ts = [
+                                    (u - ax) * tx + (v - ay) * ty
+                                    for u, v in ((bx0, by0), (bx0 + C, by0), (bx0 + C, by0 + C), (bx0, by0 + C))
+                                ]
+                                lo, hi = max(0.0, min(ts)), min(L, max(ts))
+                                if hi - lo > 1e-3:
+                                    spans.append((lo, hi))
+                        if spans:
+                            sealing_mounts.append((ax, ay, tx, ty, enx, eny, spans))
             solid_cells = {}
             for i in range(i0, i1):
                 for j in range(j0, j1):
@@ -1263,13 +1730,19 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                                         break
                         if is_prism_cell:
                             continue
-                        solid_cells[(i, j)] = (m or 'wall', box)
+                        solid_cells[(i, j)] = (m or 'wall', box, b)
                         break
 
-            for cell, (mat, box) in solid_cells.items():
-                if attached_kind and mat in backing_mats and mounted_planes:
-                    if any(all((u - ax) * enx + (v - ay) * eny >= -1e-6 for u, v in box)
-                           for ax, ay, enx, eny in mounted_planes):
+            for cell, (mat, box, sb) in solid_cells.items():
+                if (attached_kind or is_stair) and mat in backing_mats:
+                    if is_stair and (cell, sb) in stair_exempt_cells:
+                        continue
+                    if mounted_planes and any(
+                        all((u - ax) * enx + (v - ay) * eny >= -1e-6 for u, v in box)
+                        for ax, ay, enx, eny in mounted_planes
+                    ):
+                        continue
+                    if sealing and _is_sealed_behind_walls(P, box, sealing, sealing_mounts):
                         continue
                 dist = poly_poly_dist(P, box)
                 if dist < min_sep - 1e-6:
@@ -4707,6 +5180,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     TELE_VOLS = []
     TELE_BY_COL = {}
     PUSH_MAP = {}
+    PUSH_EDGES = {}
     tele_meta_in = d.get('tele_meta') or {}
     tele_fixtures_in = d.get('tele_fixtures') or []
 
@@ -4778,12 +5252,402 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
                         TELE_ONLY.setdefault((i, j, a), []).append(dest)
+    def _add_push_edge(src, dst):
+        if dst not in nodes or src == dst:
+            return
+        TELEPORTS.setdefault(src, dst)
+        PUSH_MAP.setdefault(src, dst)
+        lst = PUSH_EDGES.setdefault(src, [])
+        if dst not in lst:
+            lst.append(dst)
+
     for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
         for i in range(int((r[0] - XMIN) // C), int((r[2] - XMIN) // C)):
             for j in range(int((r[1] - YMIN) // C), int((r[3] - YMIN) // C)):
                 TELEPORTS[(i, j, z)] = dest
                 PUSH_MAP[(i, j, z)] = dest
+                if dest in nodes and (i, j, z) != dest:
+                    lst = PUSH_EDGES.setdefault((i, j, z), [])
+                    if dest not in lst:
+                        lst.append(dest)
+
+    # Also count every trigger_push in d['triggers'] (not just jumppad() entries in d['pushes']):
+    # use an explicit landing point ('dest' / 'landing') when present; otherwise simulate the
+    # launch against PLAYER_AIR as vprofile.py does, including chained trigger_push volumes.
+    hull_half = float(-gspec.standing_box.mins[0]) if gspec is not None else 16.0
+    hull_z = float(-gspec.standing_box.mins[2]) if gspec is not None else 24.0
+    hull_top = float(gspec.standing_box.maxs[2]) if gspec is not None else 32.0
+    push_default_speed = float(gspec.push_default_speed) if gspec is not None else 1000.0
+    push_max_vel = float(gspec.max_velocity) if gspec is not None else 2000.0
+    push_gravity = float(sp_gravity) if mode == 'sp' else (float(gspec.gravity) if gspec is not None else DEFAULT_SP_GRAVITY)
+
+    def _parse_trigger_push_vel(keys):
+        try:
+            sp_key = float(keys.get('speed') or 0)
+        except (TypeError, ValueError):
+            sp_key = 0.0
+        if sp_key <= 0.0:
+            sp_key = push_default_speed
+        sp = sp_key * 10.0
+        raw_angles = keys.get('angles')
+        if raw_angles is not None and (not isinstance(raw_angles, str) or raw_angles.strip()):
+            try:
+                if isinstance(raw_angles, (list, tuple)):
+                    parts = [float(v) for v in raw_angles]
+                else:
+                    parts = [float(v) for v in str(raw_angles).split()]
+                p = parts[0] if len(parts) >= 1 else 0.0
+                yw = parts[1] if len(parts) >= 2 else 0.0
+                rl = parts[2] if len(parts) >= 3 else 0.0
+            except (TypeError, ValueError):
+                p, yw, rl = 0.0, 0.0, 0.0
+            # Q1/KTX InitTrigger and Q2 InitTrigger skip SetMovedir when angles == (0, 0, 0),
+            # leaving movedir = (0, 0, 0) so the trigger stops the player (use angle=360 for east).
+            if p == 0.0 and yw == 0.0 and rl == 0.0:
+                return (0.0, 0.0, 0.0)
+            if p == 0.0 and rl == 0.0 and yw in (-1.0, -2.0):
+                p, yw = (-90.0, 0.0) if yw == -1.0 else (90.0, 0.0)
+        else:
+            try:
+                a = float(keys.get('angle', 0) or 0)
+            except (TypeError, ValueError):
+                a = 0.0
+            if a == 0.0:
+                return (0.0, 0.0, 0.0)
+            p, yw = (-90.0, 0.0) if a == -1.0 else (90.0, 0.0) if a == -2.0 else (0.0, a)
+        pr, yr = math.radians(-p), math.radians(yw)
+        vx = max(-push_max_vel, min(push_max_vel, math.cos(pr) * math.cos(yr) * sp))
+        vy = max(-push_max_vel, min(push_max_vel, math.cos(pr) * math.sin(yr) * sp))
+        vz = max(-push_max_vel, min(push_max_vel, math.sin(pr) * sp))
+        return (vx, vy, vz)
+
+    def _parse_trigger_push_landing(tr):
+        raw = tr.get('dest') if tr.get('dest') is not None else tr.get('landing')
+        if isinstance(raw, (list, tuple)) and len(raw) >= 3:
+            try:
+                dx_, dy_, dz_ = float(raw[0]), float(raw[1]), float(raw[2])
+                if all(math.isfinite(v) for v in (dx_, dy_, dz_)):
+                    return (dx_, dy_, dz_)
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    trig_pushes = []
+    for tr_p in (d.get('triggers') or ()):
+        if not isinstance(tr_p, dict) or tr_p.get('classname') != 'trigger_push':
+            continue
+        if 'rect' not in tr_p or 'z0' not in tr_p or 'z1' not in tr_p:
+            continue
+        pkeys = tr_p.get('keys') or {}
+        try:
+            psf = int(float(pkeys.get('spawnflags', 0) or 0))
+        except (TypeError, ValueError):
+            psf = 0
+        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes: Q1 triggers.qc and
+        # Q2 g_trigger.c remove PUSH_ONCE triggers on first touch, so they are not permanent
+        # multiplayer/race routes.
+        if mode != 'sp' and (psf & (1 | 2048)):
+            continue
+        pr_rect = tr_p['rect']
+        if not isinstance(pr_rect, (list, tuple)) or len(pr_rect) < 4:
+            continue
+        bx0, by0, bx1, by1 = float(pr_rect[0]), float(pr_rect[1]), float(pr_rect[2]), float(pr_rect[3])
+        bz0, bz1 = float(tr_p['z0']), float(tr_p['z1'])
+        if bx1 <= bx0 or by1 <= by0 or bz1 <= bz0:
+            continue
+        trig_pushes.append((
+            bx0, by0, bz0, bx1, by1, bz1,
+            _parse_trigger_push_vel(pkeys),
+            _parse_trigger_push_landing(tr_p),
+        ))
+
+    if trig_pushes:
+        push_nodes_by_col = {}
+        for ni_, nj_, nf_ in nodes:
+            push_nodes_by_col.setdefault((ni_, nj_), []).append(nf_)
+        for fl_ in push_nodes_by_col.values():
+            fl_.sort()
+
+        def _push_hull_solid(px, py, pz):
+            eps = 1e-4
+            i0_ = int(math.floor((px - hull_half + eps - XMIN) / C))
+            i1_ = int(math.ceil((px + hull_half - eps - XMIN) / C))
+            j0_ = int(math.floor((py - hull_half + eps - YMIN) / C))
+            j1_ = int(math.ceil((py + hull_half - eps - YMIN) / C))
+            if i0_ < 0 or i1_ > NX or j0_ < 0 or j1_ > NY:
+                return True
+            fz_ = pz - hull_z
+            hz_ = pz + hull_top
+            for ci_ in range(i0_, i1_):
+                col_air = PLAYER_AIR[ci_]
+                for cj_ in range(j0_, j1_):
+                    if not any(lo_ <= fz_ + eps and hi_ >= hz_ - eps for lo_, hi_ in col_air[cj_]):
+                        return True
+            return False
+
+        def _in_trig_push(px, py, pz):
+            hit = None
+            for bx0_, by0_, bz0_, bx1_, by1_, bz1_, v0_, _exp_ in trig_pushes:
+                if (bx0_ - hull_half <= px <= bx1_ + hull_half
+                        and by0_ - hull_half <= py <= by1_ + hull_half
+                        and bz0_ - hull_top <= pz <= bz1_ + hull_z):
+                    hit = v0_
+            return hit
+
+        def _push_node_near(px, py, pz):
+            feet = pz - hull_z
+            ci, cj = int((px - XMIN) // C), int((py - YMIN) // C)
+            best = None
+            best_key = None
+            for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+                fl_ = push_nodes_by_col.get((ci + di, cj + dj))
+                if not fl_:
+                    continue
+                cand_f = None
+                for f_ in fl_:
+                    if f_ <= feet + 12.5:
+                        cand_f = f_
+                    else:
+                        break
+                if cand_f is not None and feet - cand_f < 96.0:
+                    key = (abs(feet - cand_f), abs(di) + abs(dj))
+                    if best_key is None or key < best_key:
+                        best_key = key
+                        best = (ci + di, cj + dj, cand_f)
+            return best
+
+        def _push_src_nodes(bx0_, by0_, bz0_, bx1_, by1_, bz1_):
+            def _scan(pad_xy):
+                i0_ = max(0, int(math.floor((bx0_ - pad_xy - XMIN) / C)))
+                i1_ = min(NX, int(math.ceil((bx1_ + pad_xy - XMIN) / C)))
+                j0_ = max(0, int(math.floor((by0_ - pad_xy - YMIN) / C)))
+                j1_ = min(NY, int(math.ceil((by1_ + pad_xy - YMIN) / C)))
+                out_s = []
+                for ci_ in range(i0_, i1_):
+                    cx_ = XMIN + ci_ * C + C / 2.0
+                    if not (bx0_ - pad_xy - 1e-6 <= cx_ <= bx1_ + pad_xy + 1e-6):
+                        continue
+                    for cj_ in range(j0_, j1_):
+                        cy_ = YMIN + cj_ * C + C / 2.0
+                        if not (by0_ - pad_xy - 1e-6 <= cy_ <= by1_ + pad_xy + 1e-6):
+                            continue
+                        for f_ in push_nodes_by_col.get((ci_, cj_), ()):
+                            if bz0_ < f_ + head_h and f_ < bz1_:
+                                out_s.append((ci_, cj_, f_))
+                return out_s
+
+            res_s = _scan(0.0)
+            return res_s if res_s else _scan(C / 2.0)
+
+        def _push_horiz_clear(x0_, y0_, x1_, y1_, pz_):
+            dist_ = math.hypot(x1_ - x0_, y1_ - y0_)
+            steps_ = max(1, int(math.ceil(dist_ / 8.0)))
+            return all(
+                not _push_hull_solid(
+                    x0_ + (x1_ - x0_) * t_ / steps_,
+                    y0_ + (y1_ - y0_) * t_ / steps_,
+                    pz_,
+                )
+                for t_ in range(steps_ + 1)
+            )
+
+        def _push_vert_clear(px_, py_, pz0_, pz1_):
+            dist_ = abs(pz1_ - pz0_)
+            steps_ = max(1, int(math.ceil(dist_ / 8.0)))
+            return all(
+                not _push_hull_solid(px_, py_, pz0_ + (pz1_ - pz0_) * t_ / steps_)
+                for t_ in range(steps_ + 1)
+            )
+
+        for bx0, by0, bz0, bx1, by1, bz1, v0, explicit in trig_pushes:
+            src = _push_src_nodes(bx0, by0, bz0, bx1, by1, bz1)
+            if not src:
+                continue
+            if explicit is not None:
+                edx, edy, edz = explicit
+                ei, ej = int((edx - XMIN) // C), int((edy - YMIN) // C)
+                iz = int(round(edz))
+                dest = (ei, ej, iz) if (ei, ej, iz) in nodes else next(
+                    ((ei + di, ej + dj, iz)
+                     for di, dj in ((0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0), (0, 1), (1, 1), (-1, 1), (1, -1))
+                     if (ei + di, ej + dj, iz) in nodes),
+                    None,
+                )
+                if dest is None:
+                    # Also resolve explicit coords slightly above a floor (e.g. +2u margin or
+                    # +24u player-origin Z) within the same open PLAYER_AIR span.
+                    best_k = None
+                    for di, dj in ((0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0), (0, 1), (1, 1), (-1, 1), (1, -1)):
+                        ni_, nj_ = ei + di, ej + dj
+                        if not (0 <= ni_ < NX and 0 <= nj_ < NY):
+                            continue
+                        for f_ in push_nodes_by_col.get((ni_, nj_), ()):
+                            if not (f_ - 2.0 <= edz <= f_ + 32.0):
+                                continue
+                            if not any(lo_ <= f_ + 1e-6 and hi_ >= edz - 1e-6 for lo_, hi_ in PLAYER_AIR[ni_][nj_]):
+                                continue
+                            k_ = (abs(edz - f_), abs(di) + abs(dj))
+                            if best_k is None or k_ < best_k:
+                                best_k = k_
+                                dest = (ni_, nj_, f_)
+                if dest is not None:
+                    for s in src:
+                        _add_push_edge(s, dest)
+                    continue
+
+            src_set = set(src)
+            f_start = min(f_ for _, _, f_ in src)
+            cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+            z_start = float(f_start) + hull_z + 0.5
+            start_xy = None
+            if not _push_hull_solid(cx, cy, z_start):
+                start_xy = (cx, cy)
+            else:
+                cands = []
+                for ox_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                    for oy_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                        tx_, ty_ = cx + ox_, cy + oy_
+                        if (bx0 - hull_half <= tx_ <= bx1 + hull_half
+                                and by0 - hull_half <= ty_ <= by1 + hull_half
+                                and not _push_hull_solid(tx_, ty_, z_start)):
+                            cands.append((math.hypot(tx_ - cx, ty_ - cy), tx_, ty_))
+                for si_, sj_, sf_ in src:
+                    if sf_ != f_start:
+                        continue
+                    tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                    if not _push_hull_solid(tx_, ty_, z_start):
+                        cands.append((math.hypot(tx_ - cx, ty_ - cy), tx_, ty_))
+                if cands:
+                    cands.sort()
+                    start_xy = (cands[0][1], cands[0][2])
+            if start_xy is None:
+                continue
+
+            px, py, pz = start_xy[0], start_xy[1], z_start
+            vx, vy, vz = v0
+            land = None
+            max_pz = pz
+            moved_xy = False
+            for _ in range(600):
+                pv = _in_trig_push(px, py, pz)
+                if pv is not None:
+                    vx, vy, vz = pv
+                vz -= push_gravity * 0.01
+                nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz + vz * 0.01
+                if abs(vx) > 1e-3 or abs(vy) > 1e-3:
+                    moved_xy = True
+                if _push_hull_solid(nx_, ny_, nz_):
+                    vert_hit = _push_hull_solid(px, py, nz_)
+                    if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
+                        land = _push_node_near(nx_, ny_, pz)
+                        break
+                    if vert_hit:
+                        vz = 0.0
+                        if not _push_hull_solid(nx_, ny_, pz):
+                            px, py = nx_, ny_
+                    else:
+                        vx = vy = 0.0
+                        if not _push_hull_solid(px, py, nz_):
+                            pz = nz_
+                            if pz > max_pz:
+                                max_pz = pz
+                    continue
+                px, py, pz = nx_, ny_, nz_
+                if pz > max_pz:
+                    max_pz = pz
+
+            if land is not None and land not in src_set:
+                for s in src:
+                    _add_push_edge(s, land)
+            elif land is None and not moved_xy and max_pz - hull_z > f_start + step_h:
+                # Purely vertical lift (e.g. angle=-1) with no redirect trigger: player rides up to
+                # apex_feet and can step/air-move onto unobstructed ledges immediately bordering
+                # the lift shaft at floor height <= apex_feet.
+                apex_feet = max_pz - hull_z
+                sx, sy = start_xy
+                max_pad_l = 96.0
+                li0 = max(0, int(math.floor((bx0 - max_pad_l - XMIN) / C)))
+                li1 = min(NX, int(math.ceil((bx1 + max_pad_l - XMIN) / C)))
+                lj0 = max(0, int(math.floor((by0 - max_pad_l - YMIN) / C)))
+                lj1 = min(NY, int(math.ceil((by1 + max_pad_l - YMIN) / C)))
+                ledge_cands = set()
+                for ci_ in range(li0, li1):
+                    lx_ = XMIN + ci_ * C + C / 2.0
+                    dx_out = max(0.0, bx0 - lx_, lx_ - bx1)
+                    if dx_out > max_pad_l + 1e-6:
+                        continue
+                    for cj_ in range(lj0, lj1):
+                        ly_ = YMIN + cj_ * C + C / 2.0
+                        dy_out = max(0.0, by0 - ly_, ly_ - by1)
+                        if dy_out > max_pad_l + 1e-6:
+                            continue
+                        d_out = math.hypot(dx_out, dy_out)
+                        for lf_ in push_nodes_by_col.get((ci_, cj_), ()):
+                            if lf_ <= f_start + step_h or lf_ > apex_feet + 1e-3:
+                                continue
+                            excess_z = max(0.0, apex_feet - lf_)
+                            t_dn = math.sqrt(2.0 * excess_z / max(1.0, push_gravity))
+                            reach_xy = min(max_pad_l, 32.0 + 150.0 * t_dn)
+                            if d_out > reach_xy + 1e-6:
+                                continue
+                            cand = (ci_, cj_, lf_)
+                            if cand in src_set:
+                                continue
+                            pz_land = float(lf_) + hull_z + 0.1
+                            # For cells flush against a doorway/shaft side wall (e.g. a 32u-wide
+                            # opening), allow shifting the target origin up to 8u toward the shaft
+                            # centerline while staying within the cell's footprint.
+                            target_pts = [(lx_, ly_)]
+                            if _push_hull_solid(lx_, ly_, pz_land):
+                                for ox_ in (0.0, -8.0, 8.0):
+                                    for oy_ in (0.0, -8.0, 8.0):
+                                        if ox_ == 0.0 and oy_ == 0.0:
+                                            continue
+                                        tx_, ty_ = lx_ + ox_, ly_ + oy_
+                                        if not _push_hull_solid(tx_, ty_, pz_land):
+                                            target_pts.append((tx_, ty_))
+                            ok_step = False
+                            for tx_, ty_ in target_pts:
+                                px_in = max(bx0 + hull_half, min(bx1 - hull_half, tx_)) if (bx1 - bx0 >= 2.0 * hull_half) else sx
+                                py_in = max(by0 + hull_half, min(by1 - hull_half, ty_)) if (by1 - by0 >= 2.0 * hull_half) else sy
+                                if (_push_horiz_clear(sx, sy, px_in, py_in, pz_land)
+                                        and _push_horiz_clear(px_in, py_in, tx_, ty_, pz_land)):
+                                    ok_step = True
+                                    break
+                                if apex_feet > lf_ + 1.0:
+                                    pz_hi = min(max_pz - 0.1, float(lf_) + hull_z + 32.0)
+                                    if (pz_hi > pz_land
+                                            and _push_horiz_clear(sx, sy, px_in, py_in, pz_hi)
+                                            and _push_horiz_clear(px_in, py_in, tx_, ty_, pz_hi)
+                                            and _push_vert_clear(tx_, ty_, pz_hi, pz_land)):
+                                        ok_step = True
+                                        break
+                            if ok_step:
+                                ledge_cands.add(cand)
+                # Pick one closest representative landing node per 4-connected ledge component
+                seen_l = set()
+                for c0 in sorted(ledge_cands):
+                    if c0 in seen_l:
+                        continue
+                    comp_l = []
+                    lq = deque([c0])
+                    seen_l.add(c0)
+                    while lq:
+                        u_ = lq.popleft()
+                        comp_l.append(u_)
+                        ui_, uj_, uf_ = u_
+                        for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            v_ = (ui_ + di_, uj_ + dj_, uf_)
+                            if v_ in ledge_cands and v_ not in seen_l:
+                                seen_l.add(v_)
+                                lq.append(v_)
+                    rep = min(
+                        comp_l,
+                        key=lambda n_: math.hypot((XMIN + n_[0] * C + C / 2.0) - sx, (YMIN + n_[1] * C + C / 2.0) - sy),
+                    )
+                    for s in src:
+                        _add_push_edge(s, rep)
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
@@ -5049,8 +5913,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     def neighbours(n, step=step_h):
         yield from _neighbours_walk(n, step)
         yield from _neighbours_swim(n)
-        if n in TELEPORTS and TELEPORTS[n] in nodes:
-            yield TELEPORTS[n]
+        tdst = TELEPORTS.get(n)
+        if tdst is not None and tdst in nodes:
+            yield tdst
+        for dst in PUSH_EDGES.get(n, ()):
+            if dst in nodes and dst != tdst:
+                yield dst
 
     def _race_neigh_weighted(n, step=jump_h, max_gap=None):
         if n in TELE_ONLY:
@@ -5087,8 +5955,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             yield m, False
         for m in _neighbours_swim(n):
             yield m, False
-        if n in PUSH_MAP and PUSH_MAP[n] in nodes:
-            yield PUSH_MAP[n], False
+        for dst in PUSH_EDGES.get(n, ()):
+            if dst in nodes:
+                yield dst, False
 
     def _race_neigh(n, step=jump_h, max_gap=None):
         for m, _is_tele in _race_neigh_weighted(n, step, max_gap=max_gap):
@@ -6337,8 +7206,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     dst = _tele_land(dst) if tname in fired_targets else None
                     if dst is not None:
                         yield dst
-                if n in PUSH_MAP and PUSH_MAP[n] in all_sp_nodes and not _node_blocked(PUSH_MAP[n]):
-                    yield PUSH_MAP[n]
+                for dst in PUSH_EDGES.get(n, ()):
+                    if dst in all_sp_nodes and not _node_blocked(dst):
+                        yield dst
                 for dst in plat_adj.get(n, ()):
                     if not _node_blocked(dst):
                         yield dst

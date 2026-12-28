@@ -2075,9 +2075,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   room or doorway themes leak onto the opposite team's half.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
-  `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
+  `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; `kind='stair'` prisms group into a
+  staircase component and are allowed flush contact with backing walls, upper landings, and
+  `kind=None` structural walls (`curved_wall`, `rotunda`); wall-attached structural prisms
   (`chamfer`, `diag_wall`) are allowed flush contact with their mounting wall; freestanding prisms
-  (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
+  (pillars, cover blocks) must stay clear of every solid — so when wrapping a spiral prism stair
+  flush around a central column, pass `kind=None` (e.g. `cylinder(..., kind=None)`) rather than
+  the default `kind='pillar'`. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
 * **Stair feet, stair/ramp walkability & `diag_ramp` continuity**: the floor in front of every stair's

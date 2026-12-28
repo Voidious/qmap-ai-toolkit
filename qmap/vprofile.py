@@ -5267,12 +5267,25 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             sp_key = push_default_speed
         sp = sp_key * 10
         if 'angles' in e:
-            p, yw, _ = [float(v) for v in e['angles'].split()]
+            parts = [float(v) for v in e['angles'].split()]
+            p = parts[0] if len(parts) >= 1 else 0.0
+            yw = parts[1] if len(parts) >= 2 else 0.0
+            rl = parts[2] if len(parts) >= 3 else 0.0
+            # Q1/KTX InitTrigger and Q2 InitTrigger skip SetMovedir when angles == (0, 0, 0),
+            # leaving movedir = (0, 0, 0) so the trigger stops the player (use angle=360 for east).
+            zero_dir = (p == 0.0 and yw == 0.0 and rl == 0.0)
+            if not zero_dir and p == 0.0 and rl == 0.0 and yw in (-1.0, -2.0):
+                p, yw = (-90.0, 0.0) if yw == -1.0 else (90.0, 0.0)
         else:
-            a = float(e.get('angle', 0))
-            p, yw = (-90, 0) if a == -1 else (90, 0) if a == -2 else (0, a)
-        pr, yr = math.radians(-p), math.radians(yw)
-        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -max_velocity, max_velocity), sp_key, (p, yw)))
+            a = float(e.get('angle', 0) or 0)
+            zero_dir = (a == 0.0)
+            p, yw = (-90.0, 0.0) if a == -1.0 else (90.0, 0.0) if a == -2.0 else (0.0, a)
+        if zero_dir:
+            v_push = np.zeros(3, float)
+        else:
+            pr, yr = math.radians(-p), math.radians(yw)
+            v_push = np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -max_velocity, max_velocity)
+        PUSH.append((M, v_push, sp_key, (p, yw)))
 
     def in_push(pos):
         hit = None
