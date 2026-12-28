@@ -476,6 +476,285 @@ class TestPrismSeparation(unittest.TestCase):
         self.assertEqual(res64['prism_separation'], [])
         self.assertEqual(len(res96['prism_separation']), 1)
 
+    @staticmethod
+    def _add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224, steps=8, z0=0, step_h=16,
+                          a_start=0.0, a_end=90.0):
+        for k in range(steps):
+            a0 = math.radians(a_start + (a_end - a_start) * k / steps)
+            a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / steps)
+            pts = [
+                (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+            ]
+            g.prism(pts, z0, z0 + (k + 1) * step_h, kind='stair')
+
+    def test_curved_prism_stair_gives_zero_separation_warnings(self):
+        # 8-step curved stair built from prism(..., kind='stair') -> 0 warnings (5.1.0 gave 15)
+        g = self._arena()
+        self._add_curved_stair(g)
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['prism_separation'], [])
+
+        # Same 8-step curved stair abutting an upper landing platform at z=128 -> still 0 warnings
+        g2 = self._arena()
+        g2.fill((-256, 0, -128, 96), 0, 128, None)
+        self._add_curved_stair(g2)
+        res2 = check.check_map(g2.to_dict(), quiet=True)
+        self.assertEqual(res2['prism_separation'], [])
+
+        # Non-axial (60 deg) curved stair abutting an axial upper landing at z=128 -> 0 warnings
+        g3 = self._arena()
+        g3.fill((-128, 128, 64, 256), 0, 128, None)
+        self._add_curved_stair(g3, cx=-128, cy=-64, r_in=128, r_out=224, steps=8, a_start=0.0, a_end=60.0)
+        res3 = check.check_map(g3.to_dict(), quiet=True)
+        self.assertEqual(res3['prism_separation'], [])
+
+    def test_pillar_near_curved_prism_stair_is_still_flagged(self):
+        # Pillar prism 40u from the outer curve of the 8-step stair is flagged (both orderings)
+        pillar_pts = [(136, -128), (168, -128), (168, -96), (136, -96)]  # 40u east of step 0/1 outer edge x=96
+        g_after = self._arena()
+        self._add_curved_stair(g_after)
+        g_after.prism(pillar_pts, 0, 256, kind='pillar')
+        res_after = check.check_map(g_after.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_after['prism_separation']),
+            res_after['prism_separation'],
+        )
+
+        g_before = self._arena()
+        g_before.prism(pillar_pts, 0, 256, kind='pillar')
+        self._add_curved_stair(g_before)
+        res_before = check.check_map(g_before.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_before['prism_separation']),
+            res_before['prism_separation'],
+        )
+
+        # Grid fill(..., 'pillar') ~38u from the stair is also flagged
+        g_fill = self._arena()
+        self._add_curved_stair(g_fill)
+        g_fill.fill((128, -128, 160, -96), 0, 256, 'pillar')
+        res_fill = check.check_map(g_fill.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_fill['prism_separation']),
+            res_fill['prism_separation'],
+        )
+
+    def test_two_separate_prism_staircases_too_close_are_flagged(self):
+        # Two independent prism staircases separated by a 40u gap must still warn
+        g = self._arena()
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -24), (x0 + 32, -24), (x0 + 32, 40), (x0, 40)], 0, (k + 1) * 16, kind='stair')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and '40.0' in p for p in res['prism_separation']),
+            res['prism_separation'],
+        )
+
+
+class TestTriggerPushReachability(unittest.TestCase):
+    def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
+        g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g.carve((-384, -256, gallery_x0, 256), 0, ceil_z)
+        g.carve((gallery_x0, -256, 384, 256), gallery_z, ceil_z)
+        g.spawn(-256, 0, 0, 's1')
+        g.spawn(256, 0, gallery_z, 's2')
+        g.item('weapon_rocketlauncher', 256, 128, gallery_z, label='RL')
+        return g
+
+    def test_vertical_trigger_push_makes_gallery_reachable_and_weak_push_fails(self):
+        # Strong vertical trigger_push (angle=-1, speed=55) lifts player onto z=128 gallery
+        d_ok = self._gallery_map().to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+        gallery_nodes = [n for n in res_ok['env']['nodes'] if n[2] == 128]
+        self.assertTrue(gallery_nodes)
+        self.assertTrue(all(n in res_ok['env']['r0'] for n in gallery_nodes))
+
+        # Too weak vertical trigger_push (speed=20 -> apex ~73u < 128u): gallery stays unreachable
+        d_weak = self._gallery_map().to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 20},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+        self.assertTrue(any('unreachable' in p for p in res_weak['item_problems']), res_weak['item_problems'])
+        self.assertFalse(any(n in res_weak['env']['r0'] for n in res_weak['env']['nodes'] if n[2] == 128))
+
+        # Low ceiling over shaft (z=160 -> max feet 104u < 128u) blocks even a strong push
+        g_low = self._gallery_map()
+        g_low.fill((48, -48, 128, 48), 160, 320, None)
+        d_low = g_low.to_dict()
+        d_low['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 80},
+        }]
+        res_low = check.check_map(d_low, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_low['problems']), res_low['problems'])
+
+        # 32u-wide narrow doorway opening onto the gallery still works for a strong vertical lift
+        g_door = self._gallery_map()
+        g_door.fill((128, -256, 144, -16), 128, 320, None)
+        g_door.fill((128, 16, 144, 256), 128, 320, None)
+        d_door = g_door.to_dict()
+        d_door['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_door = check.check_map(d_door, quiet=True)
+        self.assertEqual(res_door['problems'], [])
+
+    def test_angled_trigger_push_simulation_reaches_or_fails_gallery(self):
+        # Single angled trigger_push launching across a gap onto z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 70},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # Same angled push with speed too weak (25 -> hits cliff face and falls back to z=0)
+        d_weak = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 25},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+
+    def test_chained_trigger_push_lift_and_redirect(self):
+        # Aerowalk-style vertical shaft + horizontal redirect crossing a 128u gap to z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 0, 'speed': 50}},
+        ]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # Weak redirect fails to cross the gap
+        d_weak_redir = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_redir['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 0, 'speed': 20}},
+        ]
+        res_weak_redir = check.check_map(d_weak_redir, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_redir['problems']), res_weak_redir['problems'])
+
+        # Weak first stage never reaches the elevated redirect volume
+        d_weak_lift = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_lift['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 48,
+             'keys': {'angle': -1, 'speed': 20}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 0, 'speed': 50}},
+        ]
+        res_weak_lift = check.check_map(d_weak_lift, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_lift['problems']), res_weak_lift['problems'])
+
+    def test_trigger_push_explicit_landing_and_pit_rescue_and_flags(self):
+        # Explicit landing point ('dest' or 'landing') is used directly when present
+        for key_name in ('dest', 'landing'):
+            d_exp = self._gallery_map(gallery_x0=192).to_dict()
+            d_exp['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': [0, -32, 64, 32],
+                'z0': 0,
+                'z1': 48,
+                'keys': {'angle': -1, 'speed': 10},
+                key_name: [256, 0, 128],
+            }]
+            res_exp = check.check_map(d_exp, quiet=True)
+            self.assertEqual(res_exp['problems'], [], f'{key_name}: {res_exp["problems"]}')
+
+        # NOT_DEATHMATCH (spawnflags=2048) trigger_push is ignored in arena mode
+        d_nodm = self._gallery_map().to_dict()
+        d_nodm['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55, 'spawnflags': 2048},
+        }]
+        res_nodm = check.check_map(d_nodm, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_nodm['problems']), res_nodm['problems'])
+
+        # Pit rescued only by a vertical trigger_push in triggers has 0 traps
+        g_pit = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_pit.carve((-384, -256, 384, 256), 128, 320)
+        g_pit.carve((-64, -64, 64, 64), 0, 128)  # 128u pit in center
+        g_pit.spawn(-256, 0, 128, 's1')
+        g_pit.spawn(256, 0, 128, 's2')
+        d_pit_bad = g_pit.to_dict()
+        self.assertTrue(check.check_map(d_pit_bad, quiet=True)['traps'])
+        d_pit_ok = g_pit.to_dict()
+        d_pit_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': 0,
+            'z1': 128,
+            'keys': {'angle': -1, 'speed': 50},
+        }]
+        res_pit = check.check_map(d_pit_ok, quiet=True)
+        self.assertEqual(res_pit['traps'], [])
+        self.assertEqual(res_pit['problems'], [])
+
+        # Q2 mode: vertical trigger_push reaches gallery cleanly
+        d_q2 = self._gallery_map().to_dict()
+        d_q2['game'] = 'q2'
+        d_q2['player_starts'] = [(-256, 0, 0, 0)]
+        d_q2['items'] = [['weapon_rocketlauncher', 256, 128, 128, 0, 'RL']]
+        d_q2['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_q2 = check.check_map(d_q2, game='q2', quiet=True)
+        self.assertEqual(res_q2['problems'], [])
+        self.assertEqual(res_q2['item_problems'], [])
+
 
 class TestBlindPockets(unittest.TestCase):
     def _arena_with_corridor(self, length=320, width=128):
