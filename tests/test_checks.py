@@ -1146,6 +1146,114 @@ class TestPrismSeparation(unittest.TestCase):
         res_dup = check.check_map(g_dup.to_dict(), quiet=True)['prism_separation']
         self.assertTrue(any('stair' in p and '32.0' in p for p in res_dup), res_dup)
 
+        # 4. Same set-back top landing (16/32/48u) and mid-stair step (16/32/48u) beside a fill()
+        # wall must also be flagged in all 8 orientations, while a straight stair ending flush
+        # against a perpendicular room wall (top or bottom) still gives 0 warnings.
+        def _xform_box(x0, y0, x1, y1, rot, mirror):
+            pts = _xform_poly(_rect(x0, y0, x1, y1), rot, mirror)
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        for gap in (16, 32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g_fl = MiniGrid(-512, 512, -512, 512)
+                    g_fl.carve((-384, -384, 384, 384), 0, 256)
+                    g_fl.spawn(-320, -320, 0, 's1')
+                    g_fl.spawn(320, 320, 0, 's2')
+                    g_fl.fill(_xform_box(-128, -32, 160, 0, rot, mirror), 0, 256, None)
+                    for k in range(3):
+                        x0 = -128 + k * 32
+                        g_fl.prism(
+                            _xform_poly(_rect(x0, 0, x0 + 32, 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    g_fl.prism(
+                        _xform_poly(_rect(-32, gap, 96, gap + 64), rot, mirror),
+                        0, 64, kind='stair',
+                    )
+                    res_fl = check.check_map(g_fl.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res_fl),
+                        f'fill landing gap={gap} rot={rot} mirror={mirror}: {res_fl}',
+                    )
+
+                    g_fm = MiniGrid(-512, 512, -512, 512)
+                    g_fm.carve((-384, -384, 384, 384), 0, 256)
+                    g_fm.spawn(-320, -320, 0, 's1')
+                    g_fm.spawn(320, 320, 0, 's2')
+                    g_fm.fill(_xform_box(-128, -32, 128, 0, rot, mirror), 0, 256, None)
+                    for k in range(5):
+                        x0 = -128 + k * 32
+                        y0 = gap if k == 2 else 0
+                        g_fm.prism(
+                            _xform_poly(_rect(x0, y0, x0 + 32, y0 + 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    res_fm = check.check_map(g_fm.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res_fm),
+                        f'fill mid-step gap={gap} rot={rot} mirror={mirror}: {res_fm}',
+                    )
+
+        # Curved stair touching a straight fill() wall at step 0 and curving away -> flagged
+        g_faway = MiniGrid(-512, 512, -512, 512)
+        g_faway.carve((-384, -384, 384, 384), 0, 256)
+        g_faway.spawn(-320, -320, 0, 's1')
+        g_faway.spawn(320, 320, 0, 's2')
+        g_faway.fill((-128, 0, 192, 32), 0, 256, None)
+        for k in range(6):
+            t0 = math.radians(90.0 - 10.0 * k)
+            t1 = math.radians(90.0 - 10.0 * (k + 1))
+            g_faway.prism([
+                (round(128 * math.cos(t1), 2), round(-224 + 128 * math.sin(t1), 2)),
+                (round(224 * math.cos(t1), 2), round(-224 + 224 * math.sin(t1), 2)),
+                (round(224 * math.cos(t0), 2), round(-224 + 224 * math.sin(t0), 2)),
+                (round(128 * math.cos(t0), 2), round(-224 + 128 * math.sin(t0), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        res_faway = check.check_map(g_faway.to_dict(), quiet=True)['prism_separation']
+        self.assertGreaterEqual(len(res_faway), 3, res_faway)
+
+        # Straight stair ending flush against a full perpendicular room wall -> 0 warnings
+        g_perp = MiniGrid(-512, 512, -512, 512)
+        g_perp.carve((-256, -256, 128, 256), 0, 256)
+        g_perp.spawn(-192, -192, 0, 's1')
+        g_perp.spawn(-192, 192, 0, 's2')
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_perp.prism(_rect(x0, 0, x0 + 32, 64), 0, (k + 1) * 16, kind='stair')
+        self.assertEqual(check.check_map(g_perp.to_dict(), quiet=True)['prism_separation'], [])
+
+        # Separate collinear fill() wall across a 64u doorway (untouched by any step) -> flagged
+        g_door = MiniGrid(-512, 512, -512, 512)
+        g_door.carve((-384, -384, 384, 384), 0, 256)
+        g_door.spawn(-320, -320, 0, 's1')
+        g_door.spawn(320, 320, 0, 's2')
+        g_door.fill((-128, -32, -32, 0), 0, 256, None)
+        g_door.fill((32, -32, 160, 0), 0, 256, None)
+        for k in range(3):
+            x0 = -128 + k * 32
+            g_door.prism(_rect(x0, 0, x0 + 32, 64), 0, (k + 1) * 16, kind='stair')
+        g_door.prism(_rect(-32, 16, 128, 80), 0, 64, kind='stair')
+        res_door = check.check_map(g_door.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '16.0' in p for p in res_door), res_door)
+
+        # Upper-story step with a real 32u gap to a full-height fill() wall over a lower touching
+        # flight in the same prism_group -> flagged
+        g_fstory = MiniGrid(-512, 512, -512, 512, bot=-64, top=384)
+        g_fstory.carve((-384, -256, 384, 256), 0, 160)
+        g_fstory.carve((-384, -256, 384, 256), 192, 320)
+        g_fstory.spawn(-320, -192, 0, 's1')
+        g_fstory.spawn(-320, 192, 192, 's2')
+        g_fstory.fill((0, -64, 32, 64), 0, 320, None)
+        g_fstory.prism(_rect(-64, -32, 0, 32), 0, 32, kind='stair')
+        g_fstory.prism(_rect(-96, -32, -32, 32), 192, 224, kind='stair')
+        d_fstory = g_fstory.to_dict()
+        d_fstory['prism_groups'] = [1, 1]
+        res_fstory = check.check_map(d_fstory, quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_fstory), res_fstory)
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
