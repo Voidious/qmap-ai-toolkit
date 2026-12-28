@@ -10,7 +10,7 @@
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair (incl. pre-`CLIP` visible step-solid checks across full width) and axial ramp walkability (hull-footprint step checks), invisible floating `CLIP` floors (> 24u over visual air), and 16-unit player-blocking slots
 - deceptive vertical openings: wide (>= 48u) sub-hull (38..56u) overhangs and lintels between reachable floor/water zones that look passable in hull 0 but block Q1 hull 1
-- prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64), exempting neighbouring steps of the same `kind='stair'` staircase while still flagging obstacles and separate staircases
+- prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64), exempting steps belonging to the same `kind='stair'` staircase component while still flagging obstacles and separate staircases
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
 - arch_door trims: verifies `arch_door(..., trim=True)` ring brushes (`z1 + 10`) do not protrude above walkable upper floors
 - panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms, and have continuous solid non-sky wall backing behind at least one broad face (unless `freestanding=True`)
@@ -1115,11 +1115,13 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
     walkable player heights. Flags separations below min_sep (default 64).
 
-    Walkable bridge slabs (kind == 'bridge') are skipped. Neighbouring steps of the same staircase
-    (kind == 'stair', grouped either explicitly via prism_groups or by abutting step geometry with
-    <= STEP top-height delta) are exempt from warning against each other and against their mounted
-    backing walls / upper landing platform, while freestanding obstacles (e.g. pillars, crates) and
-    separate staircases within min_sep are still flagged. Wall-attached structural prisms
+    Walkable bridge slabs (kind == 'bridge') are skipped. Steps belonging to the same staircase
+    component (kind == 'stair', grouped either explicitly via prism_groups or transitively through
+    abutting step geometry with <= STEP top-height delta) are exempt from warning against each
+    other, against structural wall prisms (kind None) touched flush by any step of the staircase,
+    and against their mounted backing walls / upper landing faces, while freestanding obstacles
+    (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
+    flagged. Wall-attached structural prisms
     (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
     half-planes and edge/vertex contact with another structural prism without interior overlap;
     freestanding prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0.
@@ -4975,15 +4977,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
                         TELE_ONLY.setdefault((i, j, a), []).append(dest)
-    def _add_push_edge(src, dst, *, overwrite_tele=False):
+    def _add_push_edge(src, dst):
         if dst not in nodes or src == dst:
             return
-        if overwrite_tele:
-            TELEPORTS[src] = dst
-            PUSH_MAP[src] = dst
-        else:
-            TELEPORTS.setdefault(src, dst)
-            PUSH_MAP.setdefault(src, dst)
+        TELEPORTS.setdefault(src, dst)
+        PUSH_MAP.setdefault(src, dst)
         lst = PUSH_EDGES.setdefault(src, [])
         if dst not in lst:
             lst.append(dst)
