@@ -1545,6 +1545,9 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
         res['techs'] = techs_summary
         if res['hook'] is not None:
             res['hook']['model'] = cmodel['hook_model']
+    for _sk in ('footprint_fill', 'headroom_p25', 'headroom_p50', 'headroom_p90', 'headroom_ratio'):
+        if _sk in vp:
+            res[_sk] = vp[_sk]
     res['_draw'] = dict(
         P=P, R_walk=R_walk, f1=f1, f2=f2,
         walk_mid=walk_mid, hook_draw=hook_draw,

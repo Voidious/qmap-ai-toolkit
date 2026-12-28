@@ -739,6 +739,8 @@ class TestCtfRouteIndependence(unittest.TestCase):
             eff_levels=2.0, dominant_level=0.8, stacked_share=0.0,
             overlook_share=0.1, cross_level_sight=0.1, route_vert_per_1000=50,
             angled_walls=0.0, teleporters=0, pads=0,
+            footprint_fill=0.72, headroom_p25=128, headroom_p50=256,
+            headroom_p90=304, headroom_ratio=2.38,
             _navigation=dict(bsp=fake_bsp, adjacency=adj, swim_edges=swim_edges),
             _draw=dict(nodes=nodes, x0=x0, y0=y0, R=[True] * len(nodes)),
             _check={},
@@ -754,6 +756,12 @@ class TestCtfRouteIndependence(unittest.TestCase):
         self.assertEqual(res['vantage_grid'], 256)
         self.assertTrue(res['walk']['connected'])
         self.assertTrue(res['hook']['connected'])
+        self.assertNotIn('model', res['hook'])
+        self.assertEqual(res['footprint_fill'], 0.72)
+        self.assertEqual(res['headroom_p25'], 128)
+        self.assertEqual(res['headroom_p50'], 256)
+        self.assertEqual(res['headroom_p90'], 304)
+        self.assertEqual(res['headroom_ratio'], 2.38)
         self.assertTrue(res['flags_mutual_los'])
         self.assertEqual(res['title'], 'Synthetic CTF Room')
         self.assertGreaterEqual(res['hook']['speedup_vs_walk'], 1.0)
@@ -1253,6 +1261,8 @@ class TestCtfRouteIndependence(unittest.TestCase):
                     h = res['hook']
                     self.assertTrue(h['connected'])
                     self.assertEqual(h['model'], 'q2_grapple')
+                    for _sk in ('footprint_fill', 'headroom_p25', 'headroom_p50', 'headroom_p90', 'headroom_ratio'):
+                        self.assertIn(_sk, res)
                     self.assertGreater(h['hook_edges'], 0)
                     self.assertGreaterEqual(h['mid_los_route_count'], 2)
                     self.assertFalse(h['mid_single_vantage_cuts_all'])
