@@ -1123,8 +1123,9 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     higher touching step of the same staircase so spiral stairs clear low-sided columns) and that
     wall segment is either touched by some step of the staircase or a smooth connected continuation
     (<= 35 deg room-side deflection) along the same prism_group past the end of the stair, or when
-    another step of the staircase touches that wall segment and the shortest line from the step to
-    the wall stays within 4u of the staircase's other steps (a stair running past the wall's end),
+    another step of the staircase touches that wall segment and all tied shortest lines (plus
+    their midpoint) from the step to the wall stay within 4u of the staircase's other steps (a
+    stair running past the wall's end),
     and against their mounted backing walls (including grid wall cells sealed behind a touched
     structural wall prism or its prism_group) / upper landing faces, while freestanding obstacles
     (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
@@ -1272,9 +1273,35 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 best_pt = (qx, qy)
         return best_pt
 
+    def _steps_fill_gap_to_poly(Ps, Ptarget, others):
+        """True when all tied shortest lines between Ps and Ptarget (plus the midpoint between
+        the farthest tied pair) stay within 4.0u of the step polygons in others."""
+        if not others:
+            return False
+        lines = [(x, y, *_closest_pt_on_poly(Ptarget, x, y)) for x, y in Ps]
+        lines += [(*_closest_pt_on_poly(Ps, x, y), x, y) for x, y in Ptarget]
+        L = min(math.hypot(ax - bx, ay - by) for ax, ay, bx, by in lines)
+        # A step face parallel to the wall has several equally short lines: all of them, and the
+        # midpoint between the farthest tied pair, must be filled.
+        lines = [q for q in lines if math.hypot(q[0] - q[2], q[1] - q[3]) <= L + 0.05]
+        if len(lines) > 1:
+            q0, q1 = max(
+                ((a, b) for i, a in enumerate(lines) for b in lines[i + 1:]),
+                key=lambda ab: math.hypot(ab[0][0] - ab[1][0], ab[0][1] - ab[1][1])
+                + math.hypot(ab[0][2] - ab[1][2], ab[0][3] - ab[1][3]),
+            )
+            lines.append(tuple(0.5 * (u + v) for u, v in zip(q0, q1)))
+        n = max(2, int(L // 2.0))
+        return all(
+            min(poly_pt_dist(prisms[m][0], ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for m in others) <= 4.0 + 1e-6
+            for ax, ay, bx, by in lines
+            for k in range(n + 1)
+        )
+
     def _own_steps_fill_gap(sidx, widx):
-        """True when another step of the staircase touches widx and the shortest line from sidx to
-        widx stays within 4.0u of the staircase's other steps (the stair runs past the wall's end)."""
+        """True when another step of the staircase touches widx and every tied shortest line
+        (plus their midpoint) from sidx to widx stays within 4.0u of the staircase's other steps
+        (the stair runs past the wall's end)."""
         wz0, wz1 = prisms[widx][1], prisms[widx][2]
         sz1 = prisms[sidx][2]
         max_dz = min_sep + HEAD
@@ -1285,20 +1312,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         ]
         if not any(_stair_touches_wall(m, widx) for m in others):
             return False
-        Ps, Pw = prisms[sidx][0], prisms[widx][0]
-        best = None
-        for x, y in Ps:
-            qx, qy = _closest_pt_on_poly(Pw, x, y)
-            best = min(best or (1e18,), (math.hypot(x - qx, y - qy), x, y, qx, qy))
-        for x, y in Pw:
-            qx, qy = _closest_pt_on_poly(Ps, x, y)
-            best = min(best, (math.hypot(x - qx, y - qy), qx, qy, x, y))
-        L, ax, ay, bx, by = best
-        n = max(2, int(L // 2.0))
-        return all(
-            min(poly_pt_dist(prisms[m][0], ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for m in others) <= 4.0 + 1e-6
-            for k in range(n + 1)
-        )
+        return _steps_fill_gap_to_poly(prisms[sidx][0], prisms[widx][0], others)
 
     def _seg_blocked_by_prisms(ax, ay, bx, by, walls):
         dx, dy = bx - ax, by - ay

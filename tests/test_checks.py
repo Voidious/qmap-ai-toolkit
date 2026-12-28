@@ -1061,6 +1061,91 @@ class TestPrismSeparation(unittest.TestCase):
         res_story = check.check_map(d_story, quiet=True)['prism_separation']
         self.assertTrue(any('stair' in p and '32.0' in p for p in res_story), res_story)
 
+    def test_prism_stair_setback_step_or_landing_flagged_all_orientations(self):
+        # All 8 dihedral symmetries (4 rotations x 2 mirrors); ensure CCW vertex order after mirror.
+        def _xform_poly(pts, rot, mirror):
+            out = []
+            for x, y in pts:
+                if mirror:
+                    x = -x
+                for _ in range(rot):
+                    x, y = -y, x
+                out.append((x, y))
+            area2 = sum(
+                out[i][0] * out[(i + 1) % len(out)][1] - out[(i + 1) % len(out)][0] * out[i][1]
+                for i in range(len(out))
+            )
+            if area2 < 0:
+                out.reverse()
+            return out
+
+        def _rect(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        # 1. 3 steps touch a prism() wall, then a 128u top landing set back 16, 32, or 48u:
+        # must be flagged in all 8 orientations.
+        for gap in (16, 32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 160, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(3):
+                        x0 = -128 + k * 32
+                        g.prism(
+                            _xform_poly(_rect(x0, 0, x0 + 32, 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    g.prism(
+                        _xform_poly(_rect(-32, gap, 96, gap + 64), rot, mirror),
+                        0, 64, kind='stair',
+                    )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'landing gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 2. One 32u step mid-stair set back 32 or 48u between wall-touching steps
+        # (<= 16u bracketed interior steps are intentionally allowed by _step_wall_hits for
+        # low-sided spiral column sagitta): must be flagged in all 8 orientations.
+        for gap in (32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 128, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(5):
+                        x0 = -128 + k * 32
+                        y0 = gap if k == 2 else 0
+                        g.prism(
+                            _xform_poly(_rect(x0, y0, x0 + 32, y0 + 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'mid-step gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 3. Narrow 16u mid-stair step set back 32u with a wall vertex aligned on one step edge:
+        # duplicate vertex-to-vertex shortest lines must not skew the midpoint toward that edge.
+        g_dup = MiniGrid(-512, 512, -512, 512)
+        g_dup.carve((-384, -384, 384, 384), 0, 256)
+        g_dup.spawn(-320, -320, 0, 's1')
+        g_dup.spawn(320, 320, 0, 's2')
+        g_dup.prism(_rect(0, -32, 160, 0), 0, 256, kind=None)
+        g_dup.prism(_rect(-32, 0, 0, 64), 0, 16, kind='stair')
+        g_dup.prism(_rect(0, 32, 16, 96), 0, 32, kind='stair')
+        g_dup.prism(_rect(16, 0, 48, 64), 0, 48, kind='stair')
+        g_dup.prism(_rect(48, 0, 80, 64), 0, 64, kind='stair')
+        res_dup = check.check_map(g_dup.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_dup), res_dup)
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
