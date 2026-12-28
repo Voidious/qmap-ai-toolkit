@@ -262,8 +262,7 @@ rather than sleepwalking into a copy-pasted room plan or the safest metric-pleas
 Proven vocabulary (hubs, galleries, loops, broad stairs, two-way high ground, covered low routes)
 belongs in every good map; two maps sharing a broad form play completely differently once their
 elevations, sightlines, and focal spaces differ. Creative risks and deliberate metric trade-offs
-(see *Reference variance & deliberate metric trade-offs* below) are welcome whenever the layout
-plays cleanly.
+(see *Targets & reference variance* below) are welcome whenever the layout plays cleanly.
 
 **The concept step:**
 1. Skim `gallery/GALLERY.md` as reference for what worked (and its height profiles) — not as a
