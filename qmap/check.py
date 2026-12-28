@@ -5198,10 +5198,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                      if (ei + di, ej + dj, iz) in nodes),
                     None,
                 )
+                if dest is None:
+                    # Also resolve explicit coords slightly above a floor (e.g. +2u margin or
+                    # +24u player-origin Z) within the same open PLAYER_AIR span.
+                    best_k = None
+                    for di, dj in ((0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0), (0, 1), (1, 1), (-1, 1), (1, -1)):
+                        ni_, nj_ = ei + di, ej + dj
+                        if not (0 <= ni_ < NX and 0 <= nj_ < NY):
+                            continue
+                        for f_ in push_nodes_by_col.get((ni_, nj_), ()):
+                            if not (f_ - 2.0 <= edz <= f_ + 32.0):
+                                continue
+                            if not any(lo_ <= f_ + 1e-6 and hi_ >= edz - 1e-6 for lo_, hi_ in PLAYER_AIR[ni_][nj_]):
+                                continue
+                            k_ = (abs(edz - f_), abs(di) + abs(dj))
+                            if best_k is None or k_ < best_k:
+                                best_k = k_
+                                dest = (ni_, nj_, f_)
                 if dest is not None:
                     for s in src:
                         _add_push_edge(s, dest)
-                continue
+                    continue
 
             src_set = set(src)
             f_start = min(f_ for _, _, f_ in src)

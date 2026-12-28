@@ -818,19 +818,34 @@ class TestTriggerPushReachability(unittest.TestCase):
         self.assertTrue(any('cannot walk to' in p for p in res_weak_lift['problems']), res_weak_lift['problems'])
 
     def test_trigger_push_explicit_landing_and_pit_rescue_and_flags(self):
-        # Explicit landing point ('dest' or 'landing') is used directly when present
+        # Explicit landing point ('dest' or 'landing') is used directly when present, including
+        # slightly elevated coords (e.g. +2u or +24u player-origin Z) over a walkable floor.
         for key_name in ('dest', 'landing'):
-            d_exp = self._gallery_map(gallery_x0=192).to_dict()
-            d_exp['triggers'] = [{
-                'classname': 'trigger_push',
-                'rect': [0, -32, 64, 32],
-                'z0': 0,
-                'z1': 48,
-                'keys': {'angle': -1, 'speed': 10},
-                key_name: [256, 0, 128],
-            }]
-            res_exp = check.check_map(d_exp, quiet=True)
-            self.assertEqual(res_exp['problems'], [], f'{key_name}: {res_exp["problems"]}')
+            for dz_ofs in (0, 2, 24):
+                d_exp = self._gallery_map(gallery_x0=192).to_dict()
+                d_exp['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [0, -32, 64, 32],
+                    'z0': 0,
+                    'z1': 48,
+                    'keys': {'angle': -1, 'speed': 10},
+                    key_name: [256, 0, 128 + dz_ofs],
+                }]
+                res_exp = check.check_map(d_exp, quiet=True)
+                self.assertEqual(res_exp['problems'], [], f'{key_name} +{dz_ofs}: {res_exp["problems"]}')
+
+        # Unresolvable explicit dest (inside solid wall) falls back to simulating the push
+        d_fallback = self._gallery_map().to_dict()
+        d_fallback['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+            'dest': [480, 480, 128],
+        }]
+        res_fallback = check.check_map(d_fallback, quiet=True)
+        self.assertEqual(res_fallback['problems'], [])
 
         # NOT_DEATHMATCH (spawnflags=2048) trigger_push is ignored in arena mode
         d_nodm = self._gallery_map().to_dict()
