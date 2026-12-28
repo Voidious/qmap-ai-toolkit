@@ -610,6 +610,62 @@ class TestPrismSeparation(unittest.TestCase):
             g_gal_flush.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
         self.assertEqual(check.check_map(g_gal_flush.to_dict(), quiet=True)['prism_separation'], [])
 
+    def test_curved_stair_flush_against_curved_wall_passes_and_gapped_warns(self):
+        def _add_curved_wall(g, cx, cy, r_in, r_out, segs=8, z0=0, z1=256, a_start=0.0, a_end=90.0):
+            for k in range(segs):
+                a0 = math.radians(a_start + (a_end - a_start) * k / segs)
+                a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / segs)
+                pts = [
+                    (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                    (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+                ]
+                g.prism(pts, z0, z1, kind=None)
+
+        # Flush 8-step curved stair against 8-segment curved_wall in both orderings -> 0 warnings
+        for wall_first in (True, False):
+            g = self._arena()
+            if wall_first:
+                _add_curved_wall(g, -128, -128, 224, 256)
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+            else:
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+                _add_curved_wall(g, -128, -128, 224, 256)
+            d = g.to_dict()
+            d['prism_groups'] = ([1] * 8 + [None] * 8) if wall_first else ([None] * 8 + [1] * 8)
+            res = check.check_map(d, quiet=True)
+            self.assertEqual(res['prism_separation'], [], f'wall_first={wall_first}: {res["prism_separation"]}')
+
+        # Curved wall 16u or 40u away from the curved stair must still be flagged
+        for gap in (16, 40):
+            g_gap = self._arena()
+            _add_curved_wall(g_gap, -128, -128, 224 + gap, 256 + gap)
+            self._add_curved_stair(g_gap, cx=-128, cy=-128, r_in=128, r_out=224)
+            d_gap = g_gap.to_dict()
+            d_gap['prism_groups'] = [1] * 8 + [None] * 8
+            res_gap = check.check_map(d_gap, quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_gap['prism_separation']),
+                f'curved_wall gap={gap}: {res_gap["prism_separation"]}',
+            )
+
+        # Wall prism in the same prism_group as a touched segment, but itself 32u away -> flagged
+        g_sep = self._arena()
+        # Straight 4-step stair touching wall A on +x, with wall B (same prism_group) 32u north
+        g_sep.prism([(0, -32), (32, -32), (32, 32), (0, 32)], 0, 256, kind=None)
+        g_sep.prism([(-128, 64), (0, 64), (0, 96), (-128, 96)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_sep.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_sep = g_sep.to_dict()
+        d_sep['prism_groups'] = [1, 1] + [None] * 4
+        res_sep = check.check_map(d_sep, quiet=True)
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_sep['prism_separation']),
+            res_sep['prism_separation'],
+        )
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

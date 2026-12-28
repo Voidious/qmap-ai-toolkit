@@ -1370,9 +1370,19 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 continue
             dist = poly_poly_dist(P, Q)
             if dist < min_sep - 1e-6:
+                if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
+                    sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
+                    Pw, wz0, wz1, _ = prisms[widx]
+                    if (poly_clip_area(P, Q) < 1.0
+                            and any(
+                                prisms[m][1] < wz1 and prisms[m][2] > wz0
+                                and poly_poly_dist(prisms[m][0], Pw) <= 0.05
+                                and poly_clip_area(prisms[m][0], Pw) < 1.0
+                                for m in stair_comp_members[stair_comp[sidx]]
+                            )):
+                        continue
                 if (dist <= 1e-6 and poly_clip_area(P, Q) < 1.0
-                        and ((attached_kind and qkind in (None, 'stair'))
-                             or (is_stair and qkind is None))):
+                        and attached_kind and qkind is None):
                     continue
                 qklabel = qkind or 'wall'
                 probs.append(
