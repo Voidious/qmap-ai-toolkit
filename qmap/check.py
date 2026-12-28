@@ -5071,7 +5071,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             psf = int(float(pkeys.get('spawnflags', 0) or 0))
         except (TypeError, ValueError):
             psf = 0
-        if mode != 'sp' and (psf & 2048):
+        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes: Q1 triggers.qc and
+        # Q2 g_trigger.c remove PUSH_ONCE triggers on first touch, so they are not permanent
+        # multiplayer/race routes.
+        if mode != 'sp' and (psf & (1 | 2048)):
             continue
         pr_rect = tr_p['rect']
         if not isinstance(pr_rect, (list, tuple)) or len(pr_rect) < 4:

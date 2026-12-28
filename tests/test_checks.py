@@ -847,17 +847,21 @@ class TestTriggerPushReachability(unittest.TestCase):
         res_fallback = check.check_map(d_fallback, quiet=True)
         self.assertEqual(res_fallback['problems'], [])
 
-        # NOT_DEATHMATCH (spawnflags=2048) trigger_push is ignored in arena mode
-        d_nodm = self._gallery_map().to_dict()
-        d_nodm['triggers'] = [{
-            'classname': 'trigger_push',
-            'rect': [64, -32, 128, 32],
-            'z0': 0,
-            'z1': 48,
-            'keys': {'angle': -1, 'speed': 55, 'spawnflags': 2048},
-        }]
-        res_nodm = check.check_map(d_nodm, quiet=True)
-        self.assertTrue(any('cannot walk to' in p for p in res_nodm['problems']), res_nodm['problems'])
+        # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) trigger_push are not permanent routes in arena mode
+        for sf_val in (1, 2048):
+            d_sf = self._gallery_map().to_dict()
+            d_sf['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': [64, -32, 128, 32],
+                'z0': 0,
+                'z1': 48,
+                'keys': {'angle': -1, 'speed': 55, 'spawnflags': sf_val},
+            }]
+            res_sf = check.check_map(d_sf, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_sf['problems']),
+                f'spawnflags={sf_val}: {res_sf["problems"]}',
+            )
 
         # Pit rescued only by a vertical trigger_push in triggers has 0 traps
         g_pit = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
