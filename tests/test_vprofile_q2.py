@@ -1659,6 +1659,54 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn('SPAWN info_player_deathmatch at (176, 176, 24)', out)
             self.assertNotIn('every spawn reaches every other; no traps', out)
 
+    def test_q2_footprint_fill_and_headroom_advisory_shape(self):
+        ents = [
+            {'classname': 'worldspawn', 'message': 'Q2 Shape Test'},
+            {'classname': 'info_player_start', 'origin': '80 80 24', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '80 128 24', 'angle': '0'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # Compact square (uniform 256u) vs L-shape vs mixed ceiling (128u + 512u)
+            p_sq = _write_q2_bsp(td, 'q2_sq.bsp', _room_shell(0, 0, 0, 512, 512, 256), ents)
+            p_l = _write_q2_bsp(
+                td, 'q2_l.bsp',
+                _room_shell(0, 0, 0, 512, 512, 256) + [_solid(160, 160, 0, 512, 512, 256)],
+                ents,
+            )
+            p_mix = _write_q2_bsp(
+                td, 'q2_mix.bsp',
+                _room_shell(0, 0, 0, 512, 256, 512) + [_solid(0, 0, 128, 256, 256, 512)],
+                ents,
+            )
+
+            r_sq = vprofile.profile(str(p_sq), map_json=False)
+            r_l = vprofile.profile(str(p_l), map_json=False)
+            r_mix = vprofile.profile(str(p_mix), map_json=False)
+
+            self.assertEqual(r_sq['footprint_fill'], 1.0)
+            self.assertLess(r_l['footprint_fill'], 0.60)
+            self.assertEqual(r_sq['headroom_p25'], 256)
+            self.assertEqual(r_sq['headroom_p50'], 256)
+            self.assertEqual(r_sq['headroom_p90'], 256)
+            self.assertEqual(r_sq['headroom_ratio'], 1.0)
+            self.assertEqual(r_mix['headroom_p25'], 128)
+            self.assertEqual(r_mix['headroom_p90'], 512)
+            self.assertEqual(r_mix['headroom_ratio'], 4.0)
+
+            for ref in ('q2duel', 'q2dm'):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    vprofile.targets(r_sq, ref=ref)
+                out = buf.getvalue()
+                self.assertIn('advisory shape (not pass/fail):', out)
+                adv_block = out.split('advisory shape (not pass/fail):', 1)[1]
+                for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
+                    line = next(ln for ln in adv_block.splitlines() if sk in ln)
+                    self.assertIn('ref ', line)
+                    self.assertIn(' info ', line)
+                    self.assertNotIn('LOW', line)
+                    self.assertNotIn('HIGH', line)
+
 
 if __name__ == '__main__':
     unittest.main()

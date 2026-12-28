@@ -11,7 +11,8 @@ from its collision geometry alone, so any map can be measured the same way - our
 default, uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics;
 --ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
 is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160 or q2duel/q2dm on Q2
-at travel_median <= 1500);
+at travel_median <= 1500), plus advisory shape metrics (footprint_fill and headroom_p25/p50/p90/ratio,
+shown as info next to pool ranges, never as pass/fail checks);
 --check reports cut-off spawns (scoped per arena on multi-arena OpenRA2 maps), MP spawns overlapping brush movers (lowered func_plat pits/shafts, closed/swept doors, trains, gates, buttons, and Q2 dmspot pads) or active trigger_hurt submodels, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
@@ -690,6 +691,38 @@ def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P, eye_h=46.0, bo
                 if dz <= -64.0:
                     over[a] = True
     return over, vis_all, vis_x
+
+
+@njit(cache=True)
+def _headroom_q1_numba(roots0, nplane, nchild, lcont, pn, pd, pts, z_top, min_h, probe_z, contentmask):
+    """Exact hull-0 upward floor-to-ceiling clearance for each reachable floor coord in pts (M x 3)."""
+    m = pts.shape[0]
+    out = np.full(m, -1.0, np.float64)
+    nroots = len(roots0)
+    for a in range(m):
+        ax = pts[a, 0]
+        ay = pts[a, 1]
+        fz = pts[a, 2]
+        sz = fz + probe_z
+        ez = z_top if z_top > fz + min_h + 16.0 else fz + min_h + 16.0
+        best_frac = 1.0
+        any_startsolid = False
+        for k in range(nroots):
+            allsolid, startsolid, frac, _, _, _, _, _, _, _, _, _, _ = trace._q1_trace_tree(
+                roots0[k], nplane, nchild, lcont, True, pn, pd,
+                ax, ay, sz, ax, ay, ez, contentmask,
+            )
+            if allsolid or startsolid:
+                any_startsolid = True
+                break
+            if frac < best_frac:
+                best_frac = frac
+        if any_startsolid:
+            continue
+        h = (sz + best_frac * (ez - sz)) - fz
+        if h >= min_h:
+            out[a] = h
+    return out
 
 
 _RJ_TAG_OFFSETS = tuple(
@@ -3145,6 +3178,54 @@ def _overlooks_q2_numba(
                 if dz <= -dz_thresh:
                     over[a] = True
     return over, vis_all, vis_x
+
+
+@njit(cache=True)
+def _headroom_q2_numba(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    pts, z_top, min_h, probe_z, contentmask,
+):
+    """Exact MASK_SOLID upward floor-to-ceiling clearance for each reachable floor coord in pts (M x 3)."""
+    m = pts.shape[0]
+    out = np.full(m, -1.0, np.float64)
+    single = len(headnodes) == 1
+    h0 = headnodes[0]
+    for a in range(m):
+        ax = pts[a, 0]
+        ay = pts[a, 1]
+        fz = pts[a, 2]
+        sz = fz + probe_z
+        ez = z_top if z_top > fz + min_h + 16.0 else fz + min_h + 16.0
+        if single:
+            allsolid, startsolid, frac, _, _, endz, _, _, _, _, _, _, _ = trace.q2_box_trace(
+                h0, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ax, ay, sz, ax, ay, ez,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+            )
+        else:
+            allsolid, startsolid, frac, _, _, endz, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ax, ay, sz, ax, ay, ez,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+            )
+        if allsolid or startsolid:
+            continue
+        h = endz - fz
+        if h >= min_h:
+            out[a] = h
+    return out
 
 
 @njit(cache=True)
@@ -13280,7 +13361,53 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         i, j, f = nodes[n]
         colsR[(i, j)].append(f)
     foot = max(len(colsR) * C * C, 1)
+    if colsR:
+        is_r = [k[0] for k in colsR]
+        js_r = [k[1] for k in colsR]
+        bbox_cells = (max(is_r) - min(is_r) + 1) * (max(js_r) - min(js_r) + 1)
+        footprint_fill = round(len(colsR) / bbox_cells, 2) if bbox_cells > 0 else 0.0
+    else:
+        footprint_fill = 0.0
     stacked = sum(1 for fl in colsR.values() if max(fl) - min(fl) >= 64) * C * C
+    if len(reach):
+        z_top_hr = float(B.models[0]['mx'][2]) + 16.0
+        min_hr = float(game.standing_box.height)
+        probe_hr = min_hr * 0.5
+        P_all = np.array(
+            [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in reach],
+            dtype=np.float64,
+        ).reshape(-1, 3)
+        if B.is_q2:
+            col = B.col
+            tr = B.tracer
+            hrs_raw = _headroom_q2_numba(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P_all, z_top_hr, min_hr, probe_hr, np.int32(trace.MASK_SOLID),
+            )
+        else:
+            hrs_raw = _headroom_q1_numba(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                P_all, z_top_hr, min_hr, probe_hr, np.int32(trace.MASK_SOLID),
+            )
+        hrs = hrs_raw[hrs_raw >= min_hr]
+        if len(hrs):
+            hr25_f = float(np.percentile(hrs, 25))
+            hr50_f = float(np.percentile(hrs, 50))
+            hr90_f = float(np.percentile(hrs, 90))
+            headroom_p25 = round(hr25_f)
+            headroom_p50 = round(hr50_f)
+            headroom_p90 = round(hr90_f)
+            headroom_ratio = round(hr90_f / hr25_f, 2) if hr25_f > 0.0 else 0.0
+        else:
+            headroom_p25 = headroom_p50 = headroom_p90 = 0
+            headroom_ratio = 0.0
+    else:
+        headroom_p25 = headroom_p50 = headroom_p90 = 0
+        headroom_ratio = 0.0
     FR = F[reach]
     if len(FR):
         lo = np.percentile(FR, 0)
@@ -13444,8 +13571,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     res = dict(
         map=name, bsp_format=B.bsp_format, spawns=len(spn),
         floor_area_k=round(A / 1000), footprint_k=round(foot / 1000),
+        footprint_fill=footprint_fill,
         stacking=round(A / foot, 2) if foot else 0.0, stacked_share=round(stacked / foot, 2) if foot else 0.0,
         height_span=round(span), height_full=height_full,
+        headroom_p25=headroom_p25, headroom_p50=headroom_p50,
+        headroom_p90=headroom_p90, headroom_ratio=headroom_ratio,
         eff_levels=round(eff_levels, 2), dominant_level=dom_share,
         graded_share=round(float(np.mean([n in graded for n in reach])), 2) if len(reach) else 0.0,
         sloped_floor_faces=round(sl / fa, 2) if fa else 0, angled_walls=round(ang / wa, 2) if wa else 0,
@@ -13583,6 +13713,34 @@ REFERENCE_LARGE = {
 }
 
 
+# Advisory shape diagnostics (never pass/fail checks — shown as info next to reference ranges).
+ADVISORY_SHAPE_SPECS = (
+    ('footprint_fill', 'floor footprint / XY bounding rectangle'),
+    ('headroom_p25',   '25th-percentile floor-to-ceiling height (u)'),
+    ('headroom_p50',   'median floor-to-ceiling height (u)'),
+    ('headroom_p90',   '90th-percentile floor-to-ceiling height (u)'),
+    ('headroom_ratio', 'headroom p90 / p25 contrast'),
+)
+
+# Measured on the five compact QW classics (gallery/profiles/profiles.json).
+REFERENCE_SHAPE = {
+    'footprint_fill': (0.46, 0.56, 'floor footprint / XY bounding rectangle'),
+    'headroom_p25':   (128, 128,   '25th-percentile floor-to-ceiling height (u)'),
+    'headroom_p50':   (128, 192,   'median floor-to-ceiling height (u)'),
+    'headroom_p90':   (323, 620,   '90th-percentile floor-to-ceiling height (u)'),
+    'headroom_ratio': (2.52, 4.84, 'headroom p90 / p25 contrast'),
+}
+
+# Measured on the ten larger QW classics (gallery/profiles/large_refs.json).
+REFERENCE_LARGE_SHAPE = {
+    'footprint_fill': (0.35, 0.62, 'floor footprint / XY bounding rectangle'),
+    'headroom_p25':   (128, 224,   '25th-percentile floor-to-ceiling height (u)'),
+    'headroom_p50':   (160, 416,   'median floor-to-ceiling height (u)'),
+    'headroom_p90':   (224, 720,   '90th-percentile floor-to-ceiling height (u)'),
+    'headroom_ratio': (1.75, 3.88, 'headroom p90 / p25 contrast'),
+}
+
+
 Q2_REFS_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     'gallery', 'profiles', 'q2_refs.json',
@@ -13602,6 +13760,7 @@ Q2_TARGET_METRIC_SPECS = (
 )
 
 _Q2_REFS_CACHE = {}
+_Q2_SHAPE_CACHE = {}
 
 # v3.3: SIZE BY TRAVEL - median and 90th-percentile walking distance between random spots (teleporters,
 # pads, lifts and drops included). Floor area overrates vertical maps; travel is what players feel. Measured
@@ -13663,6 +13822,38 @@ def load_q2_ref_targets(path=None):
     return out
 
 
+def load_q2_ref_shape_targets(path=None):
+    """Load advisory Q2 shape ranges ('q2duel', 'q2dm') from gallery/profiles/q2_refs.json.
+    Returns {pool: {metric: (lo, hi, desc)}} (empty dict per pool if fields are absent)."""
+    ref_path = os.path.abspath(path or Q2_REFS_PATH)
+    st = os.stat(ref_path)
+    cache_key = (ref_path, st.st_mtime_ns, st.st_size)
+    cached = _Q2_SHAPE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    with open(ref_path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    maps = data.get('maps', [])
+    by_pool = defaultdict(list)
+    for entry in maps:
+        pool = entry.get('pool')
+        if pool in ('q2duel', 'q2dm'):
+            by_pool[pool].append(entry)
+    out = {}
+    for pool in ('q2duel', 'q2dm'):
+        rows = by_pool.get(pool, [])
+        table = {}
+        for metric, desc in ADVISORY_SHAPE_SPECS:
+            vals = [row['verticality'][metric] for row in rows
+                    if 'verticality' in row and row['verticality'].get(metric) is not None]
+            if len(vals) == len(rows) and vals:
+                table[metric] = (min(vals), max(vals), desc)
+        out[pool] = table
+    _Q2_SHAPE_CACHE.clear()
+    _Q2_SHAPE_CACHE[cache_key] = out
+    return out
+
+
 def size_line(res, ref=None):
     use_q2 = (ref in ('q2duel', 'q2dm')) or (ref is None and res.get('game') == 'q2')
     bands = Q2_SIZE_BANDS if use_q2 else SIZE_BANDS
@@ -13698,11 +13889,14 @@ def targets(res, ref=None):
     resolved = resolve_ref(res, ref)
     if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
+        shape_table = REFERENCE_LARGE_SHAPE
     elif resolved == 'duel':
         table, label = REFERENCE, 'five compact QW classics'
+        shape_table = REFERENCE_SHAPE
     else:
         try:
             table, label = load_q2_ref_targets()[resolved]
+            shape_table = load_q2_ref_shape_targets().get(resolved, {})
         except FileNotFoundError:
             print(
                 f"verticality profile of {res['map']}: Q2 --ref {resolved} targets unavailable "
@@ -13719,6 +13913,16 @@ def targets(res, ref=None):
         if verdict == 'HIGH' and way == 'up' or verdict == 'LOW' and way == 'down':
             verdict = 'ok+'                    # past the range in the good direction
         print(f'   {k:20s} {str(v):>6s}   ref {lo}-{hi:<6}  {verdict:4s}  {desc}')
+    adv_rows = [(k, desc) for k, desc in ADVISORY_SHAPE_SPECS if res.get(k) is not None]
+    if adv_rows:
+        print('   advisory shape (not pass/fail):')
+        for k, desc in adv_rows:
+            v = res[k]
+            if k in shape_table:
+                lo, hi, sdesc = shape_table[k]
+                print(f'   {k:20s} {str(v):>6s}   ref {lo}-{hi:<6}  info  {sdesc}')
+            else:
+                print(f'   {k:20s} {str(v):>6s}   {"":15s} info  {desc}')
 
 
 def check_report(res):

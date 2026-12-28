@@ -1842,6 +1842,47 @@ class TestVprofilePassageWidth(unittest.TestCase):
                 out = buf.getvalue()
                 self.assertNotIn('LOW', out, f"{row['map']} flagged LOW against {ref} ref:\n{out}")
                 self.assertNotIn('HIGH', out, f"{row['map']} flagged HIGH against {ref} ref:\n{out}")
+                self.assertIn('advisory shape (not pass/fail):', out)
+                for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
+                    self.assertIn(sk, out)
+
+        # Backfilled advisory shape fields and reference tables across all 4 profile JSONs
+        ctf_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'ctf_refs.json').read_text(encoding='utf-8')
+        )
+        shape_keys = [k for k, _ in vprofile.ADVISORY_SHAPE_SPECS]
+        for label, all_rows in (
+            ('profiles.json', profiles),
+            ('large_refs.json', large_rows),
+            ('ctf_refs.json', ctf_rows),
+            ('q2_refs.json', q2duel_rows + q2dm_rows),
+        ):
+            for row in all_rows:
+                for sk in shape_keys:
+                    self.assertIn(sk, row, f"{label} {row.get('map')} missing {sk}")
+                    self.assertGreater(row[sk], 0, f"{label} {row.get('map')} {sk}={row[sk]}")
+                self.assertLessEqual(row['footprint_fill'], 1.0)
+                self.assertLessEqual(row['headroom_p25'], row['headroom_p50'])
+                self.assertLessEqual(row['headroom_p50'], row['headroom_p90'])
+
+        q2_shape_tables = vprofile.load_q2_ref_shape_targets()
+        for ref, rows, stable in (
+            ('duel', duel_rows, vprofile.REFERENCE_SHAPE),
+            ('large', large_rows, vprofile.REFERENCE_LARGE_SHAPE),
+            ('q2duel', q2duel_rows, q2_shape_tables['q2duel']),
+            ('q2dm', q2dm_rows, q2_shape_tables['q2dm']),
+        ):
+            for sk in shape_keys:
+                lo, hi, _ = stable[sk]
+                vals = [r[sk] for r in rows]
+                self.assertEqual(lo, min(vals), f'{ref} shape {sk} lo mismatch')
+                self.assertEqual(hi, max(vals), f'{ref} shape {sk} hi mismatch')
+            if ref in ('q2duel', 'q2dm'):
+                adv_doc = q2_doc['pools'][ref]['advisory_shape']
+                for sk in shape_keys:
+                    lo, hi, _ = stable[sk]
+                    self.assertEqual(adv_doc[sk]['min'], lo, f'{ref} advisory_shape {sk} min')
+                    self.assertEqual(adv_doc[sk]['max'], hi, f'{ref} advisory_shape {sk} max')
 
 
 class TestItemPrismClearance(unittest.TestCase):
@@ -6730,6 +6771,79 @@ class TestProfileCliPngFlags(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn('map_a', out)
             self.assertIn('map_b', out)
+
+    def test_vprofile_footprint_fill_and_headroom_shape_diagnostics(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+
+            # 1. Compact square (512x512, uniform 256u ceiling) vs L-shape vs horseshoe
+            p_sq = td_p / 'compact_square.bsp'
+            _write_boxes_room_bsp(
+                p_sq,
+                bounds=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                spawns=[(128, 128, 24)],
+            )
+            p_l = td_p / 'l_shape.bsp'
+            _write_boxes_room_bsp(
+                p_l,
+                bounds=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                solid_boxes=[(160.0, 160.0, 0.0, 512.0, 512.0, 256.0)],
+                spawns=[(80, 80, 24)],
+            )
+            p_u = td_p / 'horseshoe.bsp'
+            _write_boxes_room_bsp(
+                p_u,
+                bounds=(0.0, 0.0, 0.0, 640.0, 512.0, 256.0),
+                solid_boxes=[(160.0, 160.0, 0.0, 480.0, 512.0, 256.0)],
+                spawns=[(80, 80, 24)],
+            )
+
+            r_sq = vprofile.profile(str(p_sq), map_json=False)
+            r_l = vprofile.profile(str(p_l), map_json=False)
+            r_u = vprofile.profile(str(p_u), map_json=False)
+
+            self.assertEqual(r_sq['footprint_fill'], 1.0)
+            self.assertLess(r_l['footprint_fill'], 0.60)
+            self.assertLess(r_u['footprint_fill'], 0.70)
+            self.assertGreater(r_sq['footprint_fill'], r_u['footprint_fill'])
+            self.assertGreater(r_u['footprint_fill'], r_l['footprint_fill'])
+
+            # 2. Uniform ceiling (256u) vs mixed ceiling (128u gallery + 512u hall)
+            self.assertEqual(r_sq['headroom_p25'], 256)
+            self.assertEqual(r_sq['headroom_p50'], 256)
+            self.assertEqual(r_sq['headroom_p90'], 256)
+            self.assertEqual(r_sq['headroom_ratio'], 1.0)
+
+            p_mix = td_p / 'mixed_ceil.bsp'
+            _write_boxes_room_bsp(
+                p_mix,
+                bounds=(0.0, 0.0, 0.0, 512.0, 256.0, 512.0),
+                solid_boxes=[(0.0, 0.0, 128.0, 256.0, 256.0, 512.0)],
+                spawns=[(128, 128, 24)],
+            )
+            r_mix = vprofile.profile(str(p_mix), map_json=False)
+            self.assertEqual(r_mix['headroom_p25'], 128)
+            self.assertEqual(r_mix['headroom_p90'], 512)
+            self.assertEqual(r_mix['headroom_ratio'], 4.0)
+
+            # 3. --targets prints both measures with reference ranges as advisory info (never LOW/HIGH)
+            for ref in ('duel', 'large'):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    vprofile.targets(r_sq, ref=ref)
+                out = buf.getvalue()
+                self.assertIn('advisory shape (not pass/fail):', out)
+                adv_block = out.split('advisory shape (not pass/fail):', 1)[1]
+                for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
+                    self.assertIn(sk, adv_block)
+                    line = next(ln for ln in adv_block.splitlines() if sk in ln)
+                    self.assertIn('ref ', line)
+                    self.assertIn(' info ', line)
+                    self.assertNotIn('LOW', line)
+                    self.assertNotIn('HIGH', line)
 
 
 if __name__ == '__main__':
