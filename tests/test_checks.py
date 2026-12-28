@@ -766,18 +766,34 @@ class TestTriggerPushReachability(unittest.TestCase):
         self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
 
     def test_chained_trigger_push_lift_and_redirect(self):
-        # Aerowalk-style vertical shaft + horizontal redirect crossing a 128u gap to z=128 gallery
+        # Aerowalk-style vertical shaft + horizontal east redirect (angle=360, since angle=0
+        # leaves movedir=(0,0,0) in Q1/KTX/Q2 InitTrigger) crossing a 128u gap to z=128 gallery
         d_ok = self._gallery_map(gallery_x0=192).to_dict()
         d_ok['triggers'] = [
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
              'keys': {'angle': -1, 'speed': 50}},
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
-             'keys': {'angle': 0, 'speed': 50}},
+             'keys': {'angle': 360, 'speed': 50}},
         ]
         res_ok = check.check_map(d_ok, quiet=True)
         self.assertEqual(res_ok['problems'], [])
         self.assertEqual(res_ok['item_problems'], [])
         self.assertEqual(res_ok['traps'], [])
+
+        # angle=0 or angles='0 0 0' redirect stops the player in game (zero movedir) -> unreachable
+        for zero_keys in ({'angle': 0, 'speed': 50}, {'angles': '0 0 0', 'speed': 50}, {'speed': 50}):
+            d_zero = self._gallery_map(gallery_x0=192).to_dict()
+            d_zero['triggers'] = [
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angle': -1, 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+                 'keys': zero_keys},
+            ]
+            res_zero = check.check_map(d_zero, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_zero['problems']),
+                f'zero_keys={zero_keys}: {res_zero["problems"]}',
+            )
 
         # Weak redirect fails to cross the gap
         d_weak_redir = self._gallery_map(gallery_x0=192).to_dict()
@@ -785,7 +801,7 @@ class TestTriggerPushReachability(unittest.TestCase):
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
              'keys': {'angle': -1, 'speed': 50}},
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
-             'keys': {'angle': 0, 'speed': 20}},
+             'keys': {'angle': 360, 'speed': 20}},
         ]
         res_weak_redir = check.check_map(d_weak_redir, quiet=True)
         self.assertTrue(any('cannot walk to' in p for p in res_weak_redir['problems']), res_weak_redir['problems'])
@@ -796,7 +812,7 @@ class TestTriggerPushReachability(unittest.TestCase):
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 48,
              'keys': {'angle': -1, 'speed': 20}},
             {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
-             'keys': {'angle': 0, 'speed': 50}},
+             'keys': {'angle': 360, 'speed': 50}},
         ]
         res_weak_lift = check.check_map(d_weak_lift, quiet=True)
         self.assertTrue(any('cannot walk to' in p for p in res_weak_lift['problems']), res_weak_lift['problems'])
@@ -2278,6 +2294,38 @@ class TestVprofilePushPads(unittest.TestCase):
             )
             self.assertEqual(proc_multi.returncode, 2)
             self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
+    def test_zero_angles_trigger_push_does_not_push_east(self):
+        # Vertical lift + horizontal redirect: angles '0 360 0' pushes east onto the ledge,
+        # while angles '0 0 0' leaves movedir=(0,0,0) in InitTrigger so the ledge stays unreachable.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_360 = pathlib.Path(td) / 'redir360.bsp'
+            _write_push_room_bsp(
+                bsp_360,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 360 0', 60),
+                ],
+            )
+            res_360, _ = self._run_check(bsp_360, map_json=False)
+            self.assertEqual(res_360['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_360['_check']['trapped'], [])
+
+            bsp_0 = pathlib.Path(td) / 'redir0.bsp'
+            _write_push_room_bsp(
+                bsp_0,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 0 0', 60),
+                ],
+            )
+            res_0, _ = self._run_check(bsp_0, map_json=False)
+            self.assertTrue(
+                res_0['_check']['spawn_pairs_cut'] or res_0['_check']['trapped'],
+                'angles 0 0 0 must not push east onto ledge',
+            )
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)

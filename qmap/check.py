@@ -5026,14 +5026,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     parts = [float(v) for v in str(raw_angles).split()]
                 p = parts[0] if len(parts) >= 1 else 0.0
                 yw = parts[1] if len(parts) >= 2 else 0.0
+                rl = parts[2] if len(parts) >= 3 else 0.0
             except (TypeError, ValueError):
-                p, yw = 0.0, 0.0
+                p, yw, rl = 0.0, 0.0, 0.0
+            # Q1/KTX InitTrigger and Q2 InitTrigger skip SetMovedir when angles == (0, 0, 0),
+            # leaving movedir = (0, 0, 0) so the trigger stops the player (use angle=360 for east).
+            if p == 0.0 and yw == 0.0 and rl == 0.0:
+                return (0.0, 0.0, 0.0)
+            if p == 0.0 and rl == 0.0 and yw in (-1.0, -2.0):
+                p, yw = (-90.0, 0.0) if yw == -1.0 else (90.0, 0.0)
         else:
             try:
                 a = float(keys.get('angle', 0) or 0)
             except (TypeError, ValueError):
                 a = 0.0
-            p, yw = (-90.0, 0.0) if a == -1 else (90.0, 0.0) if a == -2 else (0.0, a)
+            if a == 0.0:
+                return (0.0, 0.0, 0.0)
+            p, yw = (-90.0, 0.0) if a == -1.0 else (90.0, 0.0) if a == -2.0 else (0.0, a)
         pr, yr = math.radians(-p), math.radians(yw)
         vx = max(-push_max_vel, min(push_max_vel, math.cos(pr) * math.cos(yr) * sp))
         vy = max(-push_max_vel, min(push_max_vel, math.cos(pr) * math.sin(yr) * sp))
