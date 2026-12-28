@@ -557,6 +557,59 @@ class TestPrismSeparation(unittest.TestCase):
             res['prism_separation'],
         )
 
+    def test_wall_gap_beside_prism_stair_is_still_flagged(self):
+        # 1. Short ordinary wall 16, 32, or 48u beside any of the first five steps of an 8-step
+        # straight prism stair must be flagged (own 'stair' cells must not count as a backing wall).
+        for step_idx in range(5):
+            for gap in (16, 32, 48):
+                g = self._arena()
+                for k in range(8):
+                    x0 = -128 + k * 32
+                    g.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+                wx0 = -128 + step_idx * 32
+                g.fill((wx0, 32 + gap, wx0 + 32, 32 + gap + 32), 0, 128, None)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertTrue(
+                    any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                    f'step={step_idx} gap={gap}: {res["prism_separation"]}',
+                )
+
+        # Flush backing wall along the side of the stair gives 0 warnings
+        g_flush = self._arena()
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_flush.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        g_flush.fill((-128, 32, 128, 64), 0, 128, None)
+        self.assertEqual(check.check_map(g_flush.to_dict(), quiet=True)['prism_separation'], [])
+
+        # 2. Stair in a room under a wrap-around gallery (room side wall shares landing top z=128):
+        # 32u and 48u gaps from the room side wall must still be flagged, while 0u flush passes.
+        for gap in (32, 48):
+            g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+            g.carve((-256, -128, 128, 128), 0, 256)
+            g.carve((-256, -256, 256, 256), 128, 256)
+            g.spawn(-192, 0, 0, 's1')
+            g.spawn(192, 0, 128, 's2')
+            sy0 = -128 + gap
+            for k in range(8):
+                x0 = -128 + k * 32
+                g.prism([(x0, sy0), (x0 + 32, sy0), (x0 + 32, sy0 + 64), (x0, sy0 + 64)], 0, (k + 1) * 16, kind='stair')
+            res = check.check_map(g.to_dict(), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                f'gallery side-wall gap={gap}: {res["prism_separation"]}',
+            )
+
+        g_gal_flush = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_gal_flush.carve((-256, -128, 128, 128), 0, 256)
+        g_gal_flush.carve((-256, -256, 256, 256), 128, 256)
+        g_gal_flush.spawn(-192, 0, 0, 's1')
+        g_gal_flush.spawn(192, 0, 128, 's2')
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gal_flush.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        self.assertEqual(check.check_map(g_gal_flush.to_dict(), quiet=True)['prism_separation'], [])
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

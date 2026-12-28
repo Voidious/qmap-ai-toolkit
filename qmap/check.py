@@ -856,6 +856,21 @@ def poly_poly_dist(P, Q):
     return best
 
 
+def _poly_seg_dist(P, s0, s1):
+    """Exact 2D Euclidean distance from convex CCW polygon P to segment [s0, s1]."""
+    if poly_pt_dist(P, s0[0], s0[1]) == 0.0 or poly_pt_dist(P, s1[0], s1[1]) == 0.0:
+        return 0.0
+    best = 1e18
+    n = len(P)
+    for k in range(n):
+        dist = _seg_seg_dist(P[k], P[(k + 1) % n], s0, s1)
+        if dist < best:
+            best = dist
+            if best == 0.0:
+                return 0.0
+    return best
+
+
 def poly_clip_area(P, Q):
     """Intersection area of two convex CCW polygons (Sutherland-Hodgman)."""
     poly = list(P)
@@ -1211,9 +1226,33 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
             if kind is None and groups[idx] is not None:
                 group_members.setdefault(groups[idx], []).append(idx)
 
-    # For each staircase component, collect upper-landing grid cells contiguous with any landing
-    # wall touched by the stair (handles angled/curved stairs meeting an axial landing cleanly
-    # while never exempting freestanding pillars, crates, or unattached room walls).
+    # Record each staircase's own prism stand-in spans in cols[i][j] so a step never treats
+    # another step's 'stair' grid cell as a backing wall or landing surface.
+    stair_own_spans = {}
+    for comp_id, members in stair_comp_members.items():
+        own = stair_own_spans[comp_id] = {}
+        for m_idx in members:
+            Pm, mz0, mz1, _ = prisms[m_idx]
+            mx0, my0, mx1, my1, _, _ = meta[m_idx]
+            for i in range(max(0, int((mx0 - XMIN) // C)), min(NX, int((mx1 - XMIN) // C) + 1)):
+                bx = XMIN + i * C
+                for j in range(max(0, int((my0 - YMIN) // C)), min(NY, int((my1 - YMIN) // C) + 1)):
+                    by = YMIN + j * C
+                    if poly_clip_area(Pm, [(bx, by), (bx + C, by), (bx + C, by + C), (bx, by + C)]) > 0.5:
+                        own.setdefault((i, j), []).append((mz0, mz1))
+
+    def _is_own_stair_span(comp_id, i, j, a, b, m):
+        if m != 'stair':
+            return False
+        return any(
+            pz0 - 1e-6 <= a and b <= pz1 + 1e-6
+            for pz0, pz1 in stair_own_spans.get(comp_id, {}).get((i, j), ())
+        )
+
+    # For each staircase component, collect upper-landing grid cells behind an exposed landing
+    # face touched by a landing-height step of the stair (handles angled/curved stairs meeting
+    # an axial landing cleanly without exempting freestanding walls or room side walls under a
+    # gallery that share the landing's top height).
     stair_mount_mats = (None, 'wall', 'ramp', 'stair', 'stair_step', 'flank')
     stair_landing_cells = {}
     for comp_id, members in stair_comp_members.items():
@@ -1242,6 +1281,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if poly_poly_dist(Pm, box) > 2.0 + 1e-6:
                         continue
                     for a, b, m in cols[i][j]:
+                        if _is_own_stair_span(comp_id, i, j, a, b, m):
+                            continue
                         if m not in stair_mount_mats or b <= mz0 or a >= mz1:
                             continue
                         if abs(b - mz1) <= STEP:
@@ -1254,10 +1295,40 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 ni, nj = li + di, lj + dj
                 if not (ci0 <= ni < ci1 and cj0 <= nj < cj1) or ((ni, nj), lb) in exempt:
                     continue
-                if any(m in stair_mount_mats and b == lb for _a, b, m in cols[ni][nj]):
+                if any(
+                    m in stair_mount_mats and b == lb and not _is_own_stair_span(comp_id, ni, nj, a, b, m)
+                    for a, b, m in cols[ni][nj]
+                ):
                     exempt.add(((ni, nj), lb))
                     lq.append(((ni, nj), lb))
-        stair_landing_cells[comp_id] = exempt
+        planes_by_lb = {}
+        for (li, lj), lb in landing_seeds:
+            bx, by = XMIN + li * C, YMIN + lj * C
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if ((li + di, lj + dj), lb) in exempt:
+                    continue
+                if di:
+                    fx = bx + (C if di > 0 else 0)
+                    s0, s1, lim = (fx, by), (fx, by + C), di * fx
+                else:
+                    fy = by + (C if dj > 0 else 0)
+                    s0, s1, lim = (bx, fy), (bx + C, fy), dj * fy
+                for m_idx in members:
+                    Pm, mz0, mz1, _ = prisms[m_idx]
+                    if abs(lb - mz1) > STEP or mz0 >= lb:
+                        continue
+                    if max(di * x + dj * y for x, y in Pm) > lim + 1.0 and _poly_seg_dist(Pm, s0, s1) <= 2.0 + 1e-6:
+                        planes_by_lb.setdefault(lb, set()).add((di, dj, lim))
+                        break
+        stair_landing_cells[comp_id] = {
+            ((li, lj), lb)
+            for (li, lj), lb in exempt
+            if any(
+                max(di * (XMIN + li * C), di * (XMIN + li * C + C))
+                + max(dj * (YMIN + lj * C), dj * (YMIN + lj * C + C)) <= lim + 1e-6
+                for di, dj, lim in planes_by_lb.get(lb, ())
+            )
+        }
 
     for idx, (P, z0, z1, kind) in enumerate(prisms):
         if kind == 'bridge':
@@ -1338,7 +1409,9 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 for ax, ay, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
                     if is_stair:
                         mounted = any(
-                            m in stair_mount_mats and b > zlo and a < zhi and b > mz0 and a < mz1
+                            m in stair_mount_mats
+                            and not _is_own_stair_span(stair_comp[idx], i, j, a, b, m)
+                            and b > zlo and a < zhi and b > mz0 and a < mz1
                             for i, j in mcells
                             for a, b, m in cols[i][j]
                         )
