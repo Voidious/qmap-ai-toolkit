@@ -678,13 +678,34 @@ class TestPrismSeparation(unittest.TestCase):
                 'spawns': ns['spawns'], 'items': ns['items'],
             }
 
-        for r in (256, 320):
-            res_rot = check.check_map(_rotunda_stair_dict(12, r), quiet=True)
-            self.assertEqual(res_rot['prism_separation'], [], f'rotunda r={r}: {res_rot["prism_separation"]}')
-        res_rot_gap = check.check_map(_rotunda_stair_dict(12, 256, gap=16), quiet=True)
+        for sides, radii in ((12, (192, 256, 320)), (16, (192, 256, 320)), (32, (192, 256, 320))):
+            for r in radii:
+                res_rot = check.check_map(_rotunda_stair_dict(sides, r), quiet=True)
+                self.assertEqual(
+                    res_rot['prism_separation'], [],
+                    f'rotunda sides={sides} r={r}: {res_rot["prism_separation"]}',
+                )
+        for sides in (12, 32):
+            res_rot_gap = check.check_map(_rotunda_stair_dict(sides, 256, gap=16), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_rot_gap['prism_separation']),
+                f'rotunda gap sides={sides}: {res_rot_gap["prism_separation"]}',
+            )
+
+        # Negative control for smooth continuation: a 90-degree corner in the same prism_group
+        # 32u past the end of a flush stair must still be flagged.
+        g_corner = self._arena()
+        g_corner.prism([(256, -256), (288, -256), (288, 256), (256, 256)], 0, 256, kind=None)
+        g_corner.prism([(-256, 256), (288, 256), (288, 288), (-256, 288)], 0, 256, kind=None)
+        for k in range(8):
+            y0 = -32 + k * 32
+            g_corner.prism([(160, y0), (256, y0), (256, y0 + 32), (160, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        d_corner = g_corner.to_dict()
+        d_corner['prism_groups'] = [1, 1] + [None] * 8
+        res_corner = check.check_map(d_corner, quiet=True)
         self.assertTrue(
-            any('stair' in p and 'wall' in p for p in res_rot_gap['prism_separation']),
-            res_rot_gap['prism_separation'],
+            any('stair' in p and '32.0' in p for p in res_corner['prism_separation']),
+            res_corner['prism_separation'],
         )
 
         # Curved wall 8u, 16u, or 40u away from the curved stair must still be flagged

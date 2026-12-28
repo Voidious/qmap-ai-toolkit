@@ -1118,12 +1118,13 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     Walkable bridge slabs (kind == 'bridge') are skipped. Steps belonging to the same staircase
     component (kind == 'stair', grouped either explicitly via prism_groups or transitively through
     abutting step geometry with <= STEP top-height delta) are exempt from warning against each
-    other, against structural wall prisms (kind None) when some step of the staircase touches that
-    wall segment (<= 2u, Z-overlapping) and the step itself touches that segment or a peer in its
-    prism_group, and against their mounted backing walls (including grid walls sealed behind a
-    touched structural wall prism) / upper landing faces, while freestanding obstacles
-    (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
-    flagged. Wall-attached structural prisms
+    other, against structural wall prisms (kind None) when the step itself touches a segment in
+    that wall's prism_group (<= 2u, Z-overlapping) and that wall segment is either touched by some
+    step of the staircase or a smooth connected continuation (<= 35 deg room-side deflection) along
+    the same prism_group past the end of the stair, and against their mounted backing walls
+    (including grid walls sealed behind a touched structural wall prism) / upper landing faces,
+    while freestanding obstacles (e.g. pillars, crates), unattached walls, and separate staircases
+    within min_sep are still flagged. Wall-attached structural prisms
     (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
     half-planes and edge/vertex contact with another structural prism without interior overlap;
     freestanding prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0.
@@ -1224,6 +1225,100 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         if wx1 + 2.0 < mx0 or wx0 - 2.0 > mx1 or wy1 + 2.0 < my0 or wy0 - 2.0 > my1:
             return False
         return poly_poly_dist(prisms[m][0], prisms[w][0]) <= 2.0 + 1e-6
+
+    def _room_side_seam_deflection(Pa, Pb, px, py):
+        """If convex CCW polygons Pa and Pb share a positive-length anti-parallel seam edge,
+        return the deflection angle (radians) between their boundary directions at the seam
+        endpoint closest to (px, py) (the room/stair side), or None if they share no seam."""
+        na, nb = len(Pa), len(Pb)
+        best = None
+        for ia in range(na):
+            a0, a1 = Pa[ia], Pa[(ia + 1) % na]
+            da = (a1[0] - a0[0], a1[1] - a0[1])
+            La = math.hypot(*da)
+            if La < 0.1:
+                continue
+            ua = (da[0] / La, da[1] / La)
+            for ib in range(nb):
+                b0, b1 = Pb[ib], Pb[(ib + 1) % nb]
+                db = (b1[0] - b0[0], b1[1] - b0[1])
+                Lb = math.hypot(*db)
+                if Lb < 0.1:
+                    continue
+                ub = (db[0] / Lb, db[1] / Lb)
+                if ua[0] * ub[0] + ua[1] * ub[1] > -0.999:
+                    continue
+                perp = abs((b0[0] - a0[0]) * (-ua[1]) + (b0[1] - a0[1]) * ua[0])
+                if perp > 0.1:
+                    continue
+                tb0 = (b0[0] - a0[0]) * ua[0] + (b0[1] - a0[1]) * ua[1]
+                tb1 = (b1[0] - a0[0]) * ua[0] + (b1[1] - a0[1]) * ua[1]
+                t_lo = max(0.0, min(tb0, tb1))
+                t_hi = min(La, max(tb0, tb1))
+                if t_hi - t_lo <= 0.1:
+                    continue
+                p_lo = (a0[0] + t_lo * ua[0], a0[1] + t_lo * ua[1])
+                p_hi = (a0[0] + t_hi * ua[0], a0[1] + t_hi * ua[1])
+                if math.hypot(p_lo[0] - px, p_lo[1] - py) <= math.hypot(p_hi[0] - px, p_hi[1] - py):
+                    va = (
+                        (Pa[(ia - 1) % na][0] - a0[0], Pa[(ia - 1) % na][1] - a0[1])
+                        if t_lo <= 0.1 else (-ua[0], -ua[1])
+                    )
+                    vb = (
+                        (Pb[(ib + 2) % nb][0] - b1[0], Pb[(ib + 2) % nb][1] - b1[1])
+                        if abs(tb1 - t_lo) <= 0.1 else (ub[0], ub[1])
+                    )
+                else:
+                    va = (
+                        (Pa[(ia + 2) % na][0] - a1[0], Pa[(ia + 2) % na][1] - a1[1])
+                        if La - t_hi <= 0.1 else (ua[0], ua[1])
+                    )
+                    vb = (
+                        (Pb[(ib - 1) % nb][0] - b0[0], Pb[(ib - 1) % nb][1] - b0[1])
+                        if abs(tb0 - t_hi) <= 0.1 else (-ub[0], -ub[1])
+                    )
+                l1, l2 = math.hypot(*va), math.hypot(*vb)
+                if l1 < 0.1 or l2 < 0.1:
+                    continue
+                dot = (va[0] * vb[0] + va[1] * vb[1]) / (l1 * l2)
+                defl = math.acos(max(-1.0, min(1.0, -dot)))
+                if best is None or defl < best:
+                    best = defl
+        return best
+
+    def _is_smooth_wall_continuation(sidx, widx, step_hits, peers):
+        """Return True when widx continues smoothly (<= 35 deg per seam and total room-side
+        deflection) from a facet in step_hits along shared seams in the same prism_group."""
+        if len(peers) <= 1:
+            return False
+        scx, scy = meta[sidx][4], meta[sidx][5]
+        max_turn = math.radians(35.0)
+        best_turn = {w0: 0.0 for w0 in step_hits}
+        q = deque(step_hits)
+        while q:
+            cur = q.popleft()
+            cur_t = best_turn[cur]
+            Pcur, cz0, cz1, _ = prisms[cur]
+            cx0, cy0, cx1, cy1, _, _ = meta[cur]
+            for nxt in peers:
+                Pn, nz0, nz1, _ = prisms[nxt]
+                if nz1 <= cz0 or nz0 >= cz1:
+                    continue
+                nx0, ny0, nx1, ny1, _, _ = meta[nxt]
+                if nx1 + 0.2 < cx0 or nx0 - 0.2 > cx1 or ny1 + 0.2 < cy0 or ny0 - 0.2 > cy1:
+                    continue
+                defl = _room_side_seam_deflection(Pcur, Pn, scx, scy)
+                if defl is None or defl > max_turn:
+                    continue
+                nt = cur_t + defl
+                if nt > max_turn + 1e-6:
+                    continue
+                if nxt == widx:
+                    return True
+                if nt < best_turn.get(nxt, 1e9) - 1e-6:
+                    best_turn[nxt] = nt
+                    q.append(nxt)
+        return False
 
     # Precompute per-prism edge mounts for structural (kind=None) and stair (kind='stair') prisms
     # so grouped curved walls / rotundas and multi-step staircases pool their backing-wall planes.
@@ -1388,8 +1483,11 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
                     sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
                     peers = group_members.get(groups[widx], [widx]) if groups[widx] is not None else [widx]
-                    if (any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
-                            and any(_stair_touches_wall(sidx, w) for w in peers)):
+                    step_hits = [w for w in peers if _stair_touches_wall(sidx, w)]
+                    if step_hits and (
+                        any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
+                        or _is_smooth_wall_continuation(sidx, widx, step_hits, peers)
+                    ):
                         continue
                 if (dist <= 1e-6 and poly_clip_area(P, Q) < 1.0
                         and attached_kind and qkind is None):
