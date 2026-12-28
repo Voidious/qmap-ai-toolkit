@@ -1171,7 +1171,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if len(on_edge) >= 2 and min(max(on_edge), L) - max(min(on_edge), 0.0) > 1e-3:
                         mcells.append((i, j))
             if mcells:
-                mounts.append((ax, ay, enx, eny, mcells))
+                mounts.append((ax, ay, tx, ty, L, enx, eny, mcells))
         return mounts
 
     # Group neighbouring kind == 'stair' prisms belonging to the same staircase (either sharing an
@@ -1225,6 +1225,74 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         if wx1 + 2.0 < mx0 or wx0 - 2.0 > mx1 or wy1 + 2.0 < my0 or wy0 - 2.0 > my1:
             return False
         return poly_poly_dist(prisms[m][0], prisms[w][0]) <= 2.0 + 1e-6
+
+    def _closest_pt_on_poly(poly, x, y):
+        if poly_pt_dist(poly, x, y) == 0.0:
+            return x, y
+        best_d = 1e18
+        best_pt = poly[0]
+        n_v = len(poly)
+        for k in range(n_v):
+            ax, ay = poly[k]
+            bx, by = poly[(k + 1) % n_v]
+            dx, dy = bx - ax, by - ay
+            L2 = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2)) if L2 > 0.0 else 0.0
+            qx, qy = ax + t * dx, ay + t * dy
+            dd = math.hypot(x - qx, y - qy)
+            if dd < best_d:
+                best_d = dd
+                best_pt = (qx, qy)
+        return best_pt
+
+    def _seg_blocked_by_prisms(ax, ay, bx, by, walls):
+        dx, dy = bx - ax, by - ay
+        L = math.hypot(dx, dy)
+        if L <= 1e-6:
+            return False
+        nx, ny = -dy / L, dx / L
+        for w in walls:
+            Pw = prisms[w][0]
+            t0, t1 = 0.0, 1.0
+            n_v = len(Pw)
+            for k in range(n_v):
+                vx, vy = Pw[k]
+                ux, uy = Pw[(k + 1) % n_v]
+                ex, ey = ux - vx, uy - vy
+                num = (ax - vx) * ey - (ay - vy) * ex
+                den = dx * ey - dy * ex
+                if abs(den) <= 1e-12:
+                    if num > 1e-6:
+                        t1 = -1.0
+                        break
+                elif den > 0.0:
+                    t1 = min(t1, -num / den)
+                else:
+                    t0 = max(t0, -num / den)
+                if t0 > t1:
+                    break
+            if (t1 - t0) * L > 0.5:
+                tm = 0.5 * (t0 + t1)
+                mx, my = ax + tm * dx, ay + tm * dy
+                if (any(poly_pt_dist(prisms[u][0], mx + 0.02 * nx, my + 0.02 * ny) <= 1e-6 for u in walls)
+                        and any(poly_pt_dist(prisms[u][0], mx - 0.02 * nx, my - 0.02 * ny) <= 1e-6 for u in walls)):
+                    return True
+        return False
+
+    def _is_sealed_behind_walls(P, box, sealing, sealing_mounts):
+        for ax, ay, tx, ty, enx, eny, spans in sealing_mounts:
+            if min((u - ax) * enx + (v - ay) * eny for u, v in box) < -1e-6:
+                continue
+            pr = [(u - ax) * tx + (v - ay) * ty for u, v in box]
+            b_lo, b_hi = min(pr), max(pr)
+            if any(min(b_hi, hi) - max(b_lo, lo) > 1e-3 for lo, hi in spans):
+                return True
+        bcx = (box[0][0] + box[2][0]) * 0.5
+        bcy = (box[0][1] + box[2][1]) * 0.5
+        p0x, p0y = _closest_pt_on_poly(P, bcx, bcy)
+        p1x = min(max(p0x, box[0][0]), box[2][0])
+        p1y = min(max(p0y, box[0][1]), box[2][1])
+        return _seg_blocked_by_prisms(p0x, p0y, p1x, p1y, sealing)
 
     def _room_side_seam_deflection(Pa, Pb, px, py):
         """If convex CCW polygons Pa and Pb share a positive-length anti-parallel seam edge,
@@ -1525,7 +1593,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 _, mz0, mz1, _ = prisms[m_idx]
                 if not is_stair and (mz1 <= zlo or mz0 >= zhi):
                     continue
-                for ax, ay, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
+                for ax, ay, _tx, _ty, _L, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
                     if is_stair:
                         mounted = any(
                             m in stair_mount_mats
@@ -1542,14 +1610,33 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         )
                     if mounted:
                         mounted_planes.append((ax, ay, enx, eny))
+            sealing = []
+            sealing_mounts = []
             if touched_wall_prisms:
+                seen_sealing = set()
                 for w_idx in touched_wall_prisms:
-                    _, wz0, wz1, _ = prisms[w_idx]
-                    if wz1 <= zlo or wz0 >= zhi:
-                        continue
-                    for ax, ay, enx, eny, mcells in all_edge_mounts.get(w_idx, ()):
-                        if any(m is None and b > zlo and a < zhi for i, j in mcells for a, b, m in cols[i][j]):
-                            mounted_planes.append((ax, ay, enx, eny))
+                    w_peers = group_members.get(groups[w_idx], [w_idx]) if groups[w_idx] is not None else [w_idx]
+                    for p_idx in w_peers:
+                        if p_idx not in seen_sealing and prisms[p_idx][2] > zlo and prisms[p_idx][1] < zhi:
+                            seen_sealing.add(p_idx)
+                            sealing.append(p_idx)
+                for w_idx in sealing:
+                    for ax, ay, tx, ty, L, enx, eny, mcells in all_edge_mounts.get(w_idx, ()):
+                        if max((u - ax) * enx + (v - ay) * eny for u, v in P) > 2.0 + 1e-6:
+                            continue
+                        spans = []
+                        for mi, mj in mcells:
+                            if any(m is None and b > zlo and a < zhi for a, b, m in cols[mi][mj]):
+                                bx0, by0 = XMIN + mi * C, YMIN + mj * C
+                                ts = [
+                                    (u - ax) * tx + (v - ay) * ty
+                                    for u, v in ((bx0, by0), (bx0 + C, by0), (bx0 + C, by0 + C), (bx0, by0 + C))
+                                ]
+                                lo, hi = max(0.0, min(ts)), min(L, max(ts))
+                                if hi - lo > 1e-3:
+                                    spans.append((lo, hi))
+                        if spans:
+                            sealing_mounts.append((ax, ay, tx, ty, enx, eny, spans))
             solid_cells = {}
             for i in range(i0, i1):
                 for j in range(j0, j1):
@@ -1583,6 +1670,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         all((u - ax) * enx + (v - ay) * eny >= -1e-6 for u, v in box)
                         for ax, ay, enx, eny in mounted_planes
                     ):
+                        continue
+                    if sealing and _is_sealed_behind_walls(P, box, sealing, sealing_mounts):
                         continue
                 dist = poly_poly_dist(P, box)
                 if dist < min_sep - 1e-6:

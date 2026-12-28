@@ -763,6 +763,143 @@ class TestPrismSeparation(unittest.TestCase):
             res_sep['prism_separation'],
         )
 
+    def test_prism_wall_room_wall_gap_and_offset_rotunda_stair(self):
+        # 1. Partition prism running into a room wall must NOT exempt exposed room wall cells
+        # beyond the partition: 8/16/32/48u gaps from the top step to the room wall must match
+        # a fill() partition (2 warns for 8/16u, 1 warn for 32/48u; 0 when flush at 0u).
+        for gap, expected in ((8, 2), (16, 2), (32, 1), (48, 1), (0, 0)):
+            g_p = MiniGrid(-512, 512, -512, 512)
+            g_p.carve((-256, -256, 256, 256), 0, 256)
+            g_p.spawn(-192, -192, 0, 's1')
+            g_p.spawn(-192, 192, 0, 's2')
+            g_p.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+            x_end = 256 - gap
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+            g_f = MiniGrid(-512, 512, -512, 512)
+            g_f.carve((-256, -256, 256, 256), 0, 256)
+            g_f.spawn(-192, -192, 0, 's1')
+            g_f.spawn(-192, 192, 0, 's2')
+            g_f.fill((0, -32, 256, 0), 0, 256, None)
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+            self.assertEqual(len(res_p), expected, f'partition gap={gap}: {res_p}')
+            self.assertEqual(len(res_p), len(res_f), f'partition gap={gap}: prism={res_p} fill={res_f}')
+
+        # Stub 16u wall right on the partition boundary y=[0,16] must still be flagged (no grazing exemption)
+        g_stub = MiniGrid(-512, 512, -512, 512)
+        g_stub.carve((-256, -256, 384, 256), 0, 256)
+        g_stub.spawn(-192, -192, 0, 's1')
+        g_stub.spawn(-192, 192, 0, 's2')
+        g_stub.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+        g_stub.fill((256, 0, 272, 16), 0, 256, None)
+        g_stub.prism([(208, 0), (240, 0), (240, 64), (208, 64)], 0, 64, kind='stair')
+        res_stub = check.check_map(g_stub.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '16.0' in p for p in res_stub),
+            res_stub,
+        )
+
+        # Freestanding partition prism must not exempt a grid wall 32u across open air on the stair side
+        g_free = self._arena()
+        g_free.prism([(0, -128), (32, -128), (32, 128), (0, 128)], 0, 256, kind=None)
+        g_free.fill((128, -64, 160, 64), 0, 256, None)
+        for k in range(8):
+            y0 = -128 + k * 32
+            g_free.prism([(32, y0), (96, y0), (96, y0 + 32), (32, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        res_free = check.check_map(g_free.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_free),
+            res_free,
+        )
+
+        # 2. Step touching a chamfer() must still flag 16/32/48u gaps to the room's exposed side wall
+        for gap in (16, 32, 48):
+            g_ch = MiniGrid(-512, 512, -512, 512)
+            g_ch.carve((-256, -256, 256, 256), 0, 256)
+            g_ch.spawn(-192, -192, 0, 's1')
+            g_ch.spawn(-192, 192, 0, 's2')
+            g_ch.chamfer((-256, -256, 256, 256), 'ne', 128, 0, 256)
+            x1 = 256 - gap
+            y1 = 128 + gap
+            g_ch.prism([(x1 - 32, y1 - 64), (x1, y1 - 64), (x1, y1), (x1 - 32, y1)], 0, 64, kind='stair')
+            res_ch = check.check_map(g_ch.to_dict(), quiet=True)['prism_separation']
+            self.assertTrue(
+                any('stair' in p and f'{gap:.1f}' in p for p in res_ch),
+                f'chamfer gap={gap}: {res_ch}',
+            )
+
+        # 3. 6-step stair beside an 8-segment curved_wall mounted on a room wall, stopping short
+        # of the room wall -> exposed room wall gap is still flagged.
+        g_cw = MiniGrid(-512, 512, -512, 512)
+        g_cw.carve((-256, 0, 256, 256), 0, 256)
+        g_cw.spawn(-192, 64, 0, 's1')
+        g_cw.spawn(-192, 192, 0, 's2')
+        for k in range(8):
+            a0 = math.radians(90.0 * k / 8)
+            a1 = math.radians(90.0 * (k + 1) / 8)
+            g_cw.prism([
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(224 * math.cos(a0), 2), round(224 * math.sin(a0), 2)),
+                (round(224 * math.cos(a1), 2), round(224 * math.sin(a1), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+            ], 0, 256, kind=None)
+        for k in range(6):
+            a0 = math.radians(15.0 + 75.0 * k / 6)
+            a1 = math.radians(15.0 + 75.0 * (k + 1) / 6)
+            g_cw.prism([
+                (round(128 * math.cos(a0), 2), round(128 * math.sin(a0), 2)),
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+                (round(128 * math.cos(a1), 2), round(128 * math.sin(a1), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        d_cw = g_cw.to_dict()
+        d_cw['prism_groups'] = [1] * 8 + [None] * 6
+        res_cw = check.check_map(d_cw, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and 'wall @' in p for p in res_cw),
+            res_cw,
+        )
+
+        # 4. 12-sided rotunda() at r=160 and r=192 with offset stair start angles (20..110, 35..125)
+        # gives 0 warnings because the carved box walls are sealed behind the rotunda's prism_group.
+        import re
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        core_src = re.sub(r'XMIN,\s*XMAX\s*=\s*-?\d+,\s*\d+', 'XMIN, XMAX = -512, 512', core_src)
+        core_src = re.sub(r'YMIN,\s*YMAX\s*=\s*-?\d+,\s*\d+', 'YMIN, YMAX = -512, 512', core_src)
+        for r in (160, 192):
+            for a_start in (20.0, 35.0):
+                ns = {}
+                exec(core_src, ns)
+                ns['SYM'] = 'none'
+                ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=12, sym=False)
+                ns['spawn'](0, 0, 0, 's1', sym=False)
+                ns['spawn'](32, 0, 0, 's2', sym=False)
+                for k in range(8):
+                    t0 = math.radians(a_start + 90.0 * k / 8)
+                    t1 = math.radians(a_start + 90.0 * (k + 1) / 8)
+                    ns['prism']([
+                        (round((r - 64) * math.cos(t0), 2), round((r - 64) * math.sin(t0), 2)),
+                        (round(r * math.cos(t0), 2), round(r * math.sin(t0), 2)),
+                        (round(r * math.cos(t1), 2), round(r * math.sin(t1), 2)),
+                        (round((r - 64) * math.cos(t1), 2), round((r - 64) * math.sin(t1), 2)),
+                    ], 0, (k + 1) * 16, kind='stair', sym=False)
+                d_rot = {
+                    'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                    'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                    'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                    'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                    'spawns': ns['spawns'], 'items': ns['items'],
+                }
+                res_rot = check.check_map(d_rot, quiet=True)['prism_separation']
+                self.assertEqual(res_rot, [], f'rotunda 12 r={r} a0={a_start}: {res_rot}')
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
