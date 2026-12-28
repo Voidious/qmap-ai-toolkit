@@ -1118,8 +1118,10 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     Walkable bridge slabs (kind == 'bridge') are skipped. Steps belonging to the same staircase
     component (kind == 'stair', grouped either explicitly via prism_groups or transitively through
     abutting step geometry with <= STEP top-height delta) are exempt from warning against each
-    other, against structural wall prisms (kind None) touched flush by any step of the staircase,
-    and against their mounted backing walls / upper landing faces, while freestanding obstacles
+    other, against structural wall prisms (kind None) when some step of the staircase touches that
+    wall segment (<= 2u, Z-overlapping) and the step itself touches that segment or a peer in its
+    prism_group, and against their mounted backing walls (including grid walls sealed behind a
+    touched structural wall prism) / upper landing faces, while freestanding obstacles
     (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
     flagged. Wall-attached structural prisms
     (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
@@ -1211,6 +1213,17 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         q.append(nxt)
             stair_comp_members[comp_id] = members
             comp_id += 1
+
+    wall_idxs = [idx for idx, (_, _, _, kind) in enumerate(prisms) if kind is None]
+
+    def _stair_touches_wall(m, w):
+        if prisms[m][1] >= prisms[w][2] or prisms[m][2] <= prisms[w][1]:
+            return False
+        mx0, my0, mx1, my1, _, _ = meta[m]
+        wx0, wy0, wx1, wy1, _, _ = meta[w]
+        if wx1 + 2.0 < mx0 or wx0 - 2.0 > mx1 or wy1 + 2.0 < my0 or wy0 - 2.0 > my1:
+            return False
+        return poly_poly_dist(prisms[m][0], prisms[w][0]) <= 2.0 + 1e-6
 
     # Precompute per-prism edge mounts for structural (kind=None) and stair (kind='stair') prisms
     # so grouped curved walls / rotundas and multi-step staircases pool their backing-wall planes.
@@ -1374,14 +1387,9 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
             if dist < min_sep - 1e-6:
                 if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
                     sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
-                    Pw, wz0, wz1, _ = prisms[widx]
-                    if (poly_clip_area(P, Q) < 1.0
-                            and any(
-                                prisms[m][1] < wz1 and prisms[m][2] > wz0
-                                and poly_poly_dist(prisms[m][0], Pw) <= 0.05
-                                and poly_clip_area(prisms[m][0], Pw) < 1.0
-                                for m in stair_comp_members[stair_comp[sidx]]
-                            )):
+                    peers = group_members.get(groups[widx], [widx]) if groups[widx] is not None else [widx]
+                    if (any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
+                            and any(_stair_touches_wall(sidx, w) for w in peers)):
                         continue
                 if (dist <= 1e-6 and poly_clip_area(P, Q) < 1.0
                         and attached_kind and qkind is None):
@@ -1411,6 +1419,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
 
         backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank')
         stair_exempt_cells = stair_landing_cells.get(stair_comp[idx], ()) if is_stair else ()
+        touched_wall_prisms = [w for w in wall_idxs if _stair_touches_wall(idx, w)] if is_stair else ()
         best_grid = None
         for f, zlo, zhi in floor_bands:
             mounted_planes = []
@@ -1435,6 +1444,14 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         )
                     if mounted:
                         mounted_planes.append((ax, ay, enx, eny))
+            if touched_wall_prisms:
+                for w_idx in touched_wall_prisms:
+                    _, wz0, wz1, _ = prisms[w_idx]
+                    if wz1 <= zlo or wz0 >= zhi:
+                        continue
+                    for ax, ay, enx, eny, mcells in all_edge_mounts.get(w_idx, ()):
+                        if any(m is None and b > zlo and a < zhi for i, j in mcells for a, b, m in cols[i][j]):
+                            mounted_planes.append((ax, ay, enx, eny))
             solid_cells = {}
             for i in range(i0, i1):
                 for j in range(j0, j1):

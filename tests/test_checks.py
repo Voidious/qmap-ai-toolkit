@@ -637,8 +637,58 @@ class TestPrismSeparation(unittest.TestCase):
             res = check.check_map(d, quiet=True)
             self.assertEqual(res['prism_separation'], [], f'wall_first={wall_first}: {res["prism_separation"]}')
 
-        # Curved wall 16u or 40u away from the curved stair must still be flagged
-        for gap in (16, 40):
+        # Mismatched step vs wall segment counts on the same arc -> 0 warnings
+        for steps, segs in ((6, 3), (6, 12), (8, 6), (8, 12), (10, 6), (12, 8), (12, 16)):
+            g_mm = self._arena()
+            _add_curved_wall(g_mm, -128, -128, 224, 256, segs=segs)
+            self._add_curved_stair(g_mm, cx=-128, cy=-128, r_in=128, r_out=224, steps=steps)
+            d_mm = g_mm.to_dict()
+            d_mm['prism_groups'] = [1] * segs + [None] * steps
+            res_mm = check.check_map(d_mm, quiet=True)
+            self.assertEqual(
+                res_mm['prism_separation'], [],
+                f'steps={steps} segs={segs}: {res_mm["prism_separation"]}',
+            )
+
+        # Curved stair inside a 12-sided rotunda() (perimeter wedges backing onto carved box walls)
+        # passes with 0 warnings across radii, while a 16u gap inside the rotunda is still flagged.
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        def _rotunda_stair_dict(sides, r, gap=0):
+            ns = {}
+            exec(core_src, ns)
+            ns['SYM'] = 'none'
+            ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=sides, sym=False)
+            ns['spawn'](0, 0, 0, 's1', sym=False)
+            ns['spawn'](48, 0, 0, 's2', sym=False)
+            rout = r - gap
+            for k in range(8):
+                a0 = math.radians(90.0 * k / 8)
+                a1 = math.radians(90.0 * (k + 1) / 8)
+                ns['prism']([
+                    (round((rout - 96) * math.cos(a0), 2), round((rout - 96) * math.sin(a0), 2)),
+                    (round(rout * math.cos(a0), 2), round(rout * math.sin(a0), 2)),
+                    (round(rout * math.cos(a1), 2), round(rout * math.sin(a1), 2)),
+                    (round((rout - 96) * math.cos(a1), 2), round((rout - 96) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair', sym=False)
+            return {
+                'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                'spawns': ns['spawns'], 'items': ns['items'],
+            }
+
+        for r in (256, 320):
+            res_rot = check.check_map(_rotunda_stair_dict(12, r), quiet=True)
+            self.assertEqual(res_rot['prism_separation'], [], f'rotunda r={r}: {res_rot["prism_separation"]}')
+        res_rot_gap = check.check_map(_rotunda_stair_dict(12, 256, gap=16), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'wall' in p for p in res_rot_gap['prism_separation']),
+            res_rot_gap['prism_separation'],
+        )
+
+        # Curved wall 8u, 16u, or 40u away from the curved stair must still be flagged
+        for gap in (8, 16, 40):
             g_gap = self._arena()
             _add_curved_wall(g_gap, -128, -128, 224 + gap, 256 + gap)
             self._add_curved_stair(g_gap, cx=-128, cy=-128, r_in=128, r_out=224)
@@ -649,6 +699,32 @@ class TestPrismSeparation(unittest.TestCase):
                 any('stair' in p and 'wall' in p for p in res_gap['prism_separation']),
                 f'curved_wall gap={gap}: {res_gap["prism_separation"]}',
             )
+
+        # Stair whose first step touches a straight prism wall and then curves away must flag the
+        # gaps beside the subsequent steps.
+        g_away = self._arena()
+        g_away.prism([(-128, 0), (192, 0), (192, 32), (-128, 32)], 0, 256, kind=None)
+        for k in range(6):
+            t0 = math.radians(90.0 - 10.0 * k)
+            t1 = math.radians(90.0 - 10.0 * (k + 1))
+            g_away.prism([
+                (round(128 * math.cos(t1), 2), round(-224 + 128 * math.sin(t1), 2)),
+                (round(224 * math.cos(t1), 2), round(-224 + 224 * math.sin(t1), 2)),
+                (round(224 * math.cos(t0), 2), round(-224 + 224 * math.sin(t0), 2)),
+                (round(128 * math.cos(t0), 2), round(-224 + 128 * math.sin(t0), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        res_away = check.check_map(g_away.to_dict(), quiet=True)
+        self.assertGreaterEqual(len(res_away['prism_separation']), 3, res_away['prism_separation'])
+
+        # Straight stair touching an angled prism wall at step 0 only must flag the widening gap
+        # beside the remaining steps.
+        g_ang = self._arena()
+        g_ang.prism([(-128, 32), (128, 80), (128, 112), (-128, 64)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_ang.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)
+        self.assertEqual(len(res_ang['prism_separation']), 7, res_ang['prism_separation'])
 
         # Wall prism in the same prism_group as a touched segment, but itself 32u away -> flagged
         g_sep = self._arena()
