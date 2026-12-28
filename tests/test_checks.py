@@ -3047,8 +3047,10 @@ class TestVprofilePushPads(unittest.TestCase):
                 self.assertEqual(res_ok['_check']['trapped'], [], label)
                 self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [], label)
 
-            # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) are ignored in non-SP modes, active in SP mode
-            for sf_val in (1, 2048):
+            # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) are ignored in non-SP modes, active in SP mode;
+            # companion JSON `pushes` reports the skip reason (not "no matching trigger_push entity in BSP").
+            pit_json = {'pushes': [[[224, 160, 288, 224], 0, 160, 192, 128, 90]]}
+            for sf_val, exp_tag in ((1, 'PUSH_ONCE'), (2048, 'NOT_DEATHMATCH'), (2049, 'PUSH_ONCE/NOT_DEATHMATCH')):
                 bsp_sf = pathlib.Path(td) / f'pit_sf_{sf_val}.bsp'
                 _write_boxes_room_bsp(
                     bsp_sf, bounds=bounds, solid_boxes=pit_walls,
@@ -3060,10 +3062,18 @@ class TestVprofilePushPads(unittest.TestCase):
                     ],
                     submodel_boxes=[(224, 160, 0, 288, 224, 128)],
                 )
+                meta_sf = pathlib.Path(td) / f'pit_sf_{sf_val}.json'
+                meta_sf.write_text(json.dumps(pit_json), encoding='utf-8')
                 G_arena = vprofile.build_floor_graph(str(bsp_sf))
                 self.assertEqual(G_arena['pads'], 0, f'arena sf={sf_val}')
-                res_arena, _ = self._run_check(bsp_sf, map_json=False)
+                res_arena, out_arena = self._run_check(bsp_sf, map_json=str(meta_sf))
                 self.assertTrue(res_arena['_check']['trapped'], f'arena sf={sf_val}')
+                misses_sf = res_arena['_check']['pad_misses']
+                self.assertEqual(len(misses_sf), 1, f'arena sf={sf_val}')
+                self.assertTrue(misses_sf[0].get('skipped'), f'arena sf={sf_val}')
+                self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
+                self.assertNotIn('no matching trigger_push entity in BSP', out_arena)
+                self.assertIn(f'skipped in non-SP mode ({exp_tag})', out_arena)
 
                 G_race = vprofile.build_floor_graph(str(bsp_sf), exclusive_tele=True)
                 self.assertEqual(G_race['pads'], 0, f'race sf={sf_val}')

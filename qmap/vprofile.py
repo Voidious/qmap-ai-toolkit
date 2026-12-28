@@ -5359,14 +5359,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     is_sp_mode = bool(gated_tele or allow_spawn_drop)
     pads = 0
     PUSH = []
+    skipped_pad_specs = []
     for e in B.ents:
         if e.get('classname') != game.push_trigger or model_index(e) is None:
             continue
-        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes (matching check.py,
-        # Q1 triggers.qc, and Q2 g_trigger.c: PUSH_ONCE removes itself on first touch).
-        if not is_sp_mode and (trace._parse_spawnflags(e) & (SPAWNFLAG_PUSH_ONCE | SPAWNFLAG_NOT_DEATHMATCH)):
-            continue
-        pads += 1
         M = B.models[model_index(e)]
         try:
             sp_key = float(e.get('speed') or 0)
@@ -5374,6 +5370,26 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             sp_key = 0.0
         if sp_key <= 0:
             sp_key = push_default_speed
+        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes (matching check.py,
+        # Q1 triggers.qc, and Q2 g_trigger.c: PUSH_ONCE removes itself on first touch).
+        sf = trace._parse_spawnflags(e)
+        if not is_sp_mode and (sf & (SPAWNFLAG_PUSH_ONCE | SPAWNFLAG_NOT_DEATHMATCH)):
+            cx_s = (M['mn'][0] + M['mx'][0]) / 2
+            cy_s = (M['mn'][1] + M['mx'][1]) / 2
+            skipped_pad_specs.append(dict(
+                mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
+                mx=(float(M['mx'][0]), float(M['mx'][1]), float(M['mx'][2])),
+                center=(float(cx_s), float(cy_s)),
+                speed_key=sp_key,
+                angles=None,
+                src=0,
+                land=None,
+                land_pos=None,
+                status='skipped_spawnflags',
+                spawnflags=sf,
+            ))
+            continue
+        pads += 1
         sp = sp_key * 10
         if 'angles' in e:
             parts = [float(v) for v in e['angles'].split()]
@@ -5644,6 +5660,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             pad_spec['step_off_nodes'] = step_off_nodes
             pad_spec['step_off_positions'] = step_off_positions
         pad_specs.append(pad_spec)
+    pad_specs.extend(skipped_pad_specs)
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
         i0 = max(0, int(math.floor((bx0_ - pad_xy - x0) / C)))
@@ -7900,7 +7917,7 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
             dxy = math.hypot(spec['center'][0] - jcx, spec['center'][1] - jcy)
             dz0 = abs(spec['mn'][2] - z)
             if dxy <= 32.0 and dz0 <= 32.0:
-                key = (dxy, dz0)
+                key = (spec.get('status') == 'skipped_spawnflags', dxy, dz0)
                 if best_key is None or key < best_key:
                     best_key = key
                     best_idx = idx
@@ -7960,13 +7977,24 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         if spec['land_pos'] is None:
             status = spec.get('status')
-            if status == 'no_source_floor':
+            skipped = False
+            if status == 'skipped_spawnflags':
+                sf = int(spec.get('spawnflags') or 0)
+                flag_names = []
+                if sf & SPAWNFLAG_PUSH_ONCE:
+                    flag_names.append('PUSH_ONCE')
+                if sf & SPAWNFLAG_NOT_DEATHMATCH:
+                    flag_names.append('NOT_DEATHMATCH')
+                flag_str = '/'.join(flag_names) or f'spawnflags={sf}'
+                reason = f'skipped in non-SP mode ({flag_str})'
+                skipped = True
+            elif status == 'no_source_floor':
                 reason = 'no walkable floor on pad'
             elif status == 'no_landing_floor':
                 reason = 'simulated launch did not land on walkable floor'
             else:
                 reason = 'simulated launch did not land within 6s'
-            misses.append(dict(
+            miss = dict(
                 pad_center=pad_center,
                 intended=intended,
                 landed=None,
@@ -7974,7 +8002,11 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 dz=None,
                 speed_key=spec['speed_key'],
                 reason=reason,
-            ))
+            )
+            if skipped:
+                miss['skipped'] = True
+                miss['spawnflags'] = int(spec.get('spawnflags') or 0)
+            misses.append(miss)
             continue
 
         lx, ly, lf = spec['land_pos']
@@ -14258,6 +14290,10 @@ def check_report(res):
             lx_, ly_, lf_ = pm['landed']
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): landed at ({lx_:g}, {ly_:g}, {lf_:g}), "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
+        elif pm.get('skipped'):
+            sk_s = f" (trigger_push speed={pm['speed_key']:g})" if pm.get('speed_key') is not None else ''
+            print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): {pm['reason']}, "
+                  f"intended ({dx_:g}, {dy_:g}, {dz_:g}){sk_s}")
         else:
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): no landing, "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")

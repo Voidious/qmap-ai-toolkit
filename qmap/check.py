@@ -5261,7 +5261,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if dst not in lst:
             lst.append(dst)
 
-    for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
+    push_meta = d.get('push_meta') if isinstance(d.get('push_meta'), dict) else {}
+    for pidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('pushes', [])):
+        pm_ = push_meta.get(str(pidx)) or push_meta.get(pidx) or {}
+        try:
+            psf_ = int(float(pm_.get('spawnflags', 0) or 0))
+        except (TypeError, ValueError):
+            psf_ = 0
+        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes (matching trigger_push
+        # in d['triggers'] and vprofile.py: PUSH_ONCE removes itself on first touch).
+        if mode != 'sp' and (psf_ & (1 | 2048)):
+            continue
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
         for i in range(int((r[0] - XMIN) // C), int((r[2] - XMIN) // C)):
             for j in range(int((r[1] - YMIN) // C), int((r[3] - YMIN) // C)):

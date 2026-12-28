@@ -758,18 +758,24 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertTrue(res_wall['_check']['trapped'])
             self.assertEqual(len(res_wall['_check']['pad_misses']), 1)
 
-            # 5. NOT_DEATHMATCH (2048) and PUSH_ONCE (1) ignored in Q2 arena mode
-            for sf_val in (1, 2048):
+            # 5. NOT_DEATHMATCH (2048) and PUSH_ONCE (1) ignored in Q2 arena mode, with clear skip reason
+            for sf_val, exp_tag in ((1, 'PUSH_ONCE'), (2048, 'NOT_DEATHMATCH'), (2049, 'PUSH_ONCE/NOT_DEATHMATCH')):
                 p_sf = _write_q2_bsp(
                     td, f'q2_vert_sf_{sf_val}.bsp', base_brushes,
                     base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angle': '-1',
                                   'speed': '55', 'spawnflags': str(sf_val)}],
                     submodels=[pad_sub],
                 )
+                meta_sf = Path(td) / f'q2_vert_sf_{sf_val}.json'
+                meta_sf.write_text(json.dumps(good_json), encoding='utf-8')
                 G_sf = vprofile.build_floor_graph(str(p_sf))
                 self.assertEqual(G_sf['pads'], 0, f'q2 sf={sf_val}')
-                res_sf = vprofile.profile(str(p_sf), map_json=False)
+                res_sf = vprofile.profile(str(p_sf), map_json=str(meta_sf))
                 self.assertTrue(res_sf['_check']['spawn_pairs_cut'], f'q2 sf={sf_val}')
+                misses_sf = res_sf['_check']['pad_misses']
+                self.assertEqual(len(misses_sf), 1, f'q2 sf={sf_val}')
+                self.assertTrue(misses_sf[0].get('skipped'), f'q2 sf={sf_val}')
+                self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
 
             # 6. Q2 pit rescue via standalone vertical trigger_push
             pit_brushes = _room_shell(0, 0, 0, 512, 384, 384) + [

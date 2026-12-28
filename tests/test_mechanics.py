@@ -545,6 +545,39 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
                     self.assertEqual((p, yw, roll), (-70.0, exp_yaw, 0.0))
                 # JSON pushes keep [r, z, dx, dy, dz, ang] schema
                 self.assertEqual(data['pushes'][0][:5], [[64, -32, 128, 32], 0, 320, 0, 128])
+                self.assertNotIn('push_meta', data)
+
+    def test_jumppad_push_once_and_not_deathmatch_export_push_meta_and_check_parity(self):
+        # Upper gallery at z=160 reachable only via jumppad; push_once=True (1) and
+        # NOT_DEATHMATCH (2048) must be exported in JSON `push_meta` and skipped by check.py
+        # in non-SP modes (matching vprofile.py), while remaining active in --mode sp.
+        for label, extra_kw, exp_sf in (
+            ('active', '', None),
+            ('push_once', ', push_once=True', 1),
+            ('not_dm', ', spawnflags=2048', 2048),
+            ('both', ', push_once=True, spawnflags=2048', 2049),
+        ):
+            layout = f"""
+carve((-256, -128, 128, 128), 0, 384, 'low', sym=False)
+carve((128, -128, 384, 128), 160, 384, 'high', sym=False)
+jumppad((-64, -32, 0, 32), 0, 224, 0, 160, sym=False{extra_kw})
+spawn(-160, 0, 0, 0, sym=False)
+spawn(288, 0, 160, 180, sym=False)
+player_start(-160, 0, 0, 0)
+trigger_changelevel((256, -64, 352, 64), 160, 288, next_map='e1m2')
+"""
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template('none', layout_src=layout, items_src='')
+                _, jpath, data = _build_and_dump(template, temporary)
+                res_arena = check.check_map(data, quiet=True)
+                if exp_sf is None:
+                    self.assertNotIn('push_meta', data)
+                    self.assertEqual(res_arena['problems'], [])
+                else:
+                    self.assertEqual(data.get('push_meta'), {'0': {'spawnflags': exp_sf}})
+                    self.assertTrue(res_arena['problems'], f'arena {label} should flag unreachable gallery')
+                res_sp = check.check_map(data, quiet=True, mode='sp')
+                self.assertEqual(res_sp['sp_problems'], [], f'sp {label} should allow push pad')
 
     def test_jumppad_auto_computes_speed_pitch_yaw_and_rejects_invalid_inputs(self):
         template = _load_template('none', layout_src='', items_src='')
