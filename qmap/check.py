@@ -1119,12 +1119,14 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     component (kind == 'stair', grouped either explicitly via prism_groups or transitively through
     abutting step geometry with <= STEP top-height delta) are exempt from warning against each
     other, against structural wall prisms (kind None) when the step itself touches a segment in
-    that wall's prism_group (<= 2u, Z-overlapping) and that wall segment is either touched by some
-    step of the staircase or a smooth connected continuation (<= 35 deg room-side deflection) along
-    the same prism_group past the end of the stair, and against their mounted backing walls
-    (including grid walls sealed behind a touched structural wall prism) / upper landing faces,
-    while freestanding obstacles (e.g. pillars, crates), unattached walls, and separate staircases
-    within min_sep are still flagged. Wall-attached structural prisms
+    that wall's prism_group (<= 2u, Z-overlapping, or <= 16u when bracketed by both a lower and a
+    higher touching step of the same staircase so spiral stairs clear low-sided columns) and that
+    wall segment is either touched by some step of the staircase or a smooth connected continuation
+    (<= 35 deg room-side deflection) along the same prism_group past the end of the stair, and
+    against their mounted backing walls (including grid wall cells sealed behind a touched
+    structural wall prism or its prism_group) / upper landing faces, while freestanding obstacles
+    (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
+    flagged. Wall-attached structural prisms
     (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
     half-planes and edge/vertex contact with another structural prism without interior overlap;
     freestanding prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0.
@@ -1225,6 +1227,29 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         if wx1 + 2.0 < mx0 or wx0 - 2.0 > mx1 or wy1 + 2.0 < my0 or wy0 - 2.0 > my1:
             return False
         return poly_poly_dist(prisms[m][0], prisms[w][0]) <= 2.0 + 1e-6
+
+    def _step_wall_hits(sidx, peers):
+        hits = [w for w in peers if _stair_touches_wall(sidx, w)]
+        if hits:
+            return hits
+        sx0, sy0, sx1, sy1, _, _ = meta[sidx]
+        near = []
+        for w in peers:
+            if prisms[sidx][1] >= prisms[w][2] or prisms[sidx][2] <= prisms[w][1]:
+                continue
+            wx0, wy0, wx1, wy1, _, _ = meta[w]
+            if wx1 + 16.0 < sx0 or wx0 - 16.0 > sx1 or wy1 + 16.0 < sy0 or wy0 - 16.0 > sy1:
+                continue
+            if poly_poly_dist(prisms[sidx][0], prisms[w][0]) <= 16.0 + 1e-6:
+                near.append(w)
+        if not near:
+            return []
+        top = prisms[sidx][2]
+        tops = [
+            prisms[m][2] for m in stair_comp_members[stair_comp[sidx]]
+            if m != sidx and any(_stair_touches_wall(m, w) for w in peers)
+        ]
+        return near if (any(t < top for t in tops) and any(t > top for t in tops)) else []
 
     def _closest_pt_on_poly(poly, x, y):
         if poly_pt_dist(poly, x, y) == 0.0:
@@ -1551,7 +1576,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
                     sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
                     peers = group_members.get(groups[widx], [widx]) if groups[widx] is not None else [widx]
-                    step_hits = [w for w in peers if _stair_touches_wall(sidx, w)]
+                    step_hits = _step_wall_hits(sidx, peers)
                     if step_hits and (
                         any(_stair_touches_wall(m, widx) for m in stair_comp_members[stair_comp[sidx]])
                         or _is_smooth_wall_continuation(sidx, widx, step_hits, peers)

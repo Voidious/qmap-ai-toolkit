@@ -900,6 +900,58 @@ class TestPrismSeparation(unittest.TestCase):
                 res_rot = check.check_map(d_rot, quiet=True)['prism_separation']
                 self.assertEqual(res_rot, [], f'rotunda 12 r={r} a0={a_start}: {res_rot}')
 
+    def test_spiral_stair_around_low_sided_structural_column(self):
+        # Spiral prism stair wrapped flush around a 6-, 8-, or 12-sided cylinder(..., kind=None):
+        # interior steps spanning flat faces (up to 16u sagitta) are exempt when bracketed by
+        # lower and higher touching steps, while gapped columns and kind='pillar' stay flagged.
+        def _spiral_col(sides, r_col, steps=12, gap=0, kind=None, a_start=None):
+            g = self._arena()
+            a0 = (180.0 / sides) if a_start is None else a_start
+            col_pts = [
+                (round(r_col * math.cos(math.radians(a0 + 360.0 * k / sides)), 2),
+                 round(r_col * math.sin(math.radians(a0 + 360.0 * k / sides)), 2))
+                for k in range(sides)
+            ]
+            g.prism(col_pts, 0, 256, kind=kind)
+            rin = r_col + gap
+            for k in range(steps):
+                t0 = math.radians(a0 + 180.0 * k / steps)
+                t1 = math.radians(a0 + 180.0 * (k + 1) / steps)
+                g.prism([
+                    (round(rin * math.cos(t0), 2), round(rin * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t0), 2), round((rin + 80) * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t1), 2), round((rin + 80) * math.sin(t1), 2)),
+                    (round(rin * math.cos(t1), 2), round(rin * math.sin(t1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            return check.check_map(g.to_dict(), quiet=True)['prism_separation']
+
+        for sides, r_col in ((6, 64), (6, 96), (8, 64), (8, 96), (12, 96)):
+            warns = _spiral_col(sides, r_col, steps=12, gap=0, kind=None)
+            self.assertEqual(warns, [], f'sides={sides} r={r_col}: {warns}')
+
+        # 16u gap around 8-sided kind=None column (no step touches) -> still flagged
+        warns_gap = _spiral_col(8, 64, steps=12, gap=16, kind=None)
+        self.assertGreaterEqual(len(warns_gap), 10, warns_gap)
+
+        # Flush around freestanding kind='pillar' column -> still flagged
+        warns_pil = _spiral_col(8, 64, steps=12, gap=0, kind='pillar')
+        self.assertGreaterEqual(len(warns_pil), 10, warns_pil)
+
+        # Disjoint wall B in the same prism_group 12u from an interior step -> still flagged
+        g_disj = self._arena()
+        g_disj.prism([(-128, -64), (0, -64), (0, -32), (-128, -32)], 0, 256, kind=None)
+        g_disj.prism([(-96, 44), (-32, 44), (-32, 76), (-96, 76)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_disj.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_disj = g_disj.to_dict()
+        d_disj['prism_groups'] = [1, 1] + [None] * 4
+        res_disj = check.check_map(d_disj, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '12.0' in p for p in res_disj),
+            res_disj,
+        )
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
