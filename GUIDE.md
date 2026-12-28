@@ -2422,9 +2422,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   of ceiling clearance above the pad top (where launch speed `v` is 10 × the written `speed` key,
   and 104 u covers the 48 u trigger exit plus 56 u player hull); if `vprofile.py --check` reports
   a short landing under a low ceiling, move the pad back from the ledge or reduce `setback`.
-  Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
-  redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
-  in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
+  Standalone straight-up lifts (`angle=-1` / `angles="-90 0 0"`, without an overhead redirect
+  trigger) are modeled by `check.py` and `vprofile.py` via apex height and clear bordering-ledge
+  step-offs; weak, ceiling-blocked, or distant lifts still fail `--check`.
 * Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
   `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`

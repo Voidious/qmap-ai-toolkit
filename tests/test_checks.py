@@ -2910,6 +2910,168 @@ class TestVprofilePushPads(unittest.TestCase):
                 'angles 0 0 0 must not push east onto ledge',
             )
 
+    def test_vertical_trigger_push_shaft_step_off_q1(self):
+        # Standalone vertical trigger_push (angle=-1 / angles='-90 0 0', no redirect) bordering
+        # a z=128 east gallery: strong lift passes with 0 cut spawns/traps/items/pad_misses,
+        # while weak, ceiling-blocked, sealed-wall, or mismatched-destination lifts still fail.
+        bounds = (0, 0, 0, 512, 384, 384)
+        ledge = (256, 0, 0, 512, 384, 128)
+        pad_box = (192, 160, 0, 256, 224, 48)
+        pad_r = [192, 160, 256, 224]
+        spawns = [(96, 192, 24), (384, 192, 152)]
+        item_ent = {'classname': 'weapon_rocketlauncher', 'origin': '416 192 144'}
+        good_json = {'pushes': [[pad_r, 0, 288, 192, 128, 0]]}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Strong standalone vertical lift with angle=-1 and angles="-90 0 0"
+            for label, dir_kv in (('angle_m1', {'angle': '-1'}), ('angles_m90', {'angles': '-90 0 0'})):
+                bsp_ok = pathlib.Path(td) / f'vert_{label}.bsp'
+                meta_ok = pathlib.Path(td) / f'vert_{label}.json'
+                meta_ok.write_text(json.dumps(good_json), encoding='utf-8')
+                push_ent = {'classname': 'trigger_push', 'model': '*1', 'speed': '55', **dir_kv}
+                _write_boxes_room_bsp(
+                    bsp_ok, bounds=bounds, solid_boxes=[ledge], spawns=spawns,
+                    extra_ents=[item_ent, push_ent], submodel_boxes=[pad_box],
+                )
+                G = vprofile.build_floor_graph(str(bsp_ok))
+                self.assertEqual(G['pads'], 1, label)
+                self.assertEqual(G['pad_specs'][0]['status'], 'vertical_lift', label)
+                res, _ = self._run_check(bsp_ok, map_json=str(meta_ok))
+                self.assertEqual(res['_check']['spawn_pairs_cut'], [], label)
+                self.assertEqual(res['_check']['trapped'], [], label)
+                self.assertEqual(res['_check']['items_unreached'], [], label)
+                self.assertEqual(res['_check']['pad_misses'], [], label)
+
+                # Distant or wrong-floor intended destination still flags a pad miss
+                misses_far, _ = vprofile._check_push_pads(
+                    G['pad_specs'], [[pad_r, 0, 480, 192, 128, 0]], max_z=18.0,
+                )
+                self.assertEqual(len(misses_far), 1, label)
+                self.assertIn('away', misses_far[0]['reason'])
+                misses_z, _ = vprofile._check_push_pads(
+                    G['pad_specs'], [[pad_r, 0, 288, 192, 256, 0]], max_z=18.0,
+                )
+                self.assertEqual(len(misses_z), 1, label)
+                self.assertIn('on another floor', misses_z[0]['reason'])
+
+            # 2. Weak vertical lift cannot reach z=128
+            bsp_weak = pathlib.Path(td) / 'vert_weak.bsp'
+            meta_weak = pathlib.Path(td) / 'vert_weak.json'
+            meta_weak.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_weak, bounds=bounds, solid_boxes=[ledge], spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '20'}],
+                submodel_boxes=[pad_box],
+            )
+            res_weak, _ = self._run_check(bsp_weak, map_json=str(meta_weak))
+            self.assertTrue(res_weak['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_weak['_check']['trapped'])
+            self.assertEqual(len(res_weak['_check']['pad_misses']), 1)
+
+            # 3. Ceiling-blocked shaft (soffit at z=160 leaves only 32u above z=128 ledge)
+            bsp_ceil = pathlib.Path(td) / 'vert_ceil.bsp'
+            meta_ceil = pathlib.Path(td) / 'vert_ceil.json'
+            meta_ceil.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ceil, bounds=bounds,
+                solid_boxes=[ledge, (160, 128, 160, 256, 256, 384)],
+                spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[pad_box],
+            )
+            res_ceil, _ = self._run_check(bsp_ceil, map_json=str(meta_ceil))
+            self.assertTrue(res_ceil['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_ceil['_check']['trapped'])
+            self.assertEqual(len(res_ceil['_check']['pad_misses']), 1)
+
+            # 4. Sealed wall between shaft and ledge blocks step-off even with high apex
+            bsp_wall = pathlib.Path(td) / 'vert_wall.bsp'
+            meta_wall = pathlib.Path(td) / 'vert_wall.json'
+            meta_wall.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_wall, bounds=bounds,
+                solid_boxes=[ledge, (256, 0, 128, 272, 384, 384)],
+                spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[pad_box],
+            )
+            res_wall, _ = self._run_check(bsp_wall, map_json=str(meta_wall))
+            self.assertTrue(res_wall['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_wall['_check']['trapped'])
+            self.assertEqual(len(res_wall['_check']['pad_misses']), 1)
+
+            # 5. Multi-ledge shaft reaches two disconnected ledges (west z=96 and east z=128)
+            bsp_multi = pathlib.Path(td) / 'vert_multi.bsp'
+            _write_boxes_room_bsp(
+                bsp_multi, bounds=bounds,
+                solid_boxes=[(0, 0, 0, 192, 384, 96), (256, 0, 0, 512, 384, 128)],
+                spawns=[(96, 192, 120), (384, 192, 152)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[(192, 160, 0, 256, 224, 48)],
+            )
+            G_multi = vprofile.build_floor_graph(str(bsp_multi))
+            self.assertEqual(len(G_multi['pad_specs'][0]['step_off_nodes']), 2)
+            res_multi, _ = self._run_check(bsp_multi, map_json=False)
+            self.assertEqual(res_multi['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_multi['_check']['trapped'], [])
+
+    def test_vertical_trigger_push_pit_rescue_and_spawnflags_q1(self):
+        # 128u deep central pit surrounded by z=128 deck (no stairs)
+        bounds = (0, 0, 0, 512, 384, 384)
+        pit_walls = [
+            (0, 0, 0, 192, 384, 128),
+            (320, 0, 0, 512, 384, 128),
+            (192, 0, 0, 320, 128, 128),
+            (192, 256, 0, 320, 384, 128),
+        ]
+        spawns = [(96, 192, 152), (416, 192, 152)]
+        with tempfile.TemporaryDirectory() as td:
+            # Without push: pit is a trap
+            bsp_trap = pathlib.Path(td) / 'pit_trap.bsp'
+            _write_boxes_room_bsp(bsp_trap, bounds=bounds, solid_boxes=pit_walls, spawns=spawns)
+            res_trap, _ = self._run_check(bsp_trap, map_json=False)
+            self.assertTrue(res_trap['_check']['trapped'])
+
+            # Rescued by both centered and wall-to-wall full-pit vertical trigger_push
+            for label, pbox in (
+                ('centered', (224, 160, 0, 288, 224, 128)),
+                ('full_pit', (192, 128, 0, 320, 256, 128)),
+            ):
+                bsp_ok = pathlib.Path(td) / f'pit_{label}.bsp'
+                _write_boxes_room_bsp(
+                    bsp_ok, bounds=bounds, solid_boxes=pit_walls, spawns=spawns,
+                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50'}],
+                    submodel_boxes=[pbox],
+                )
+                res_ok, _ = self._run_check(bsp_ok, map_json=False)
+                self.assertEqual(res_ok['_check']['trapped'], [], label)
+                self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [], label)
+
+            # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) are ignored in non-SP modes, active in SP mode
+            for sf_val in (1, 2048):
+                bsp_sf = pathlib.Path(td) / f'pit_sf_{sf_val}.bsp'
+                _write_boxes_room_bsp(
+                    bsp_sf, bounds=bounds, solid_boxes=pit_walls,
+                    spawns=spawns,
+                    extra_ents=[
+                        {'classname': 'info_player_start', 'origin': '256 192 24'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50',
+                         'spawnflags': str(sf_val)},
+                    ],
+                    submodel_boxes=[(224, 160, 0, 288, 224, 128)],
+                )
+                G_arena = vprofile.build_floor_graph(str(bsp_sf))
+                self.assertEqual(G_arena['pads'], 0, f'arena sf={sf_val}')
+                res_arena, _ = self._run_check(bsp_sf, map_json=False)
+                self.assertTrue(res_arena['_check']['trapped'], f'arena sf={sf_val}')
+
+                G_race = vprofile.build_floor_graph(str(bsp_sf), exclusive_tele=True)
+                self.assertEqual(G_race['pads'], 0, f'race sf={sf_val}')
+
+                G_sp = vprofile.build_floor_graph(str(bsp_sf), gated_tele=True, allow_spawn_drop=True)
+                self.assertEqual(G_sp['pads'], 1, f'sp sf={sf_val}')
+                self.assertEqual(G_sp['pad_specs'][0]['status'], 'vertical_lift', f'sp sf={sf_val}')
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):

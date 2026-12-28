@@ -189,6 +189,7 @@ Q2_TRIGGER_HURT_START_OFF = 1       # Q2 g_trigger.c:SP_trigger_hurt inactive at
 Q2_TRIGGER_HURT_SLOW = 16           # Q2 g_trigger.c:hurt_touch 1.0s repeat interval instead of FRAMETIME (0.1s)
 Q2_TRIGGER_HURT_FRAMETIME = 0.1     # Q2 g_trigger.c:hurt_touch default repeat interval (10 Hz)
 Q2_TRIGGER_HURT_SLOW_PERIOD = 1.0   # Q2 g_trigger.c:hurt_touch SLOW repeat interval (1 Hz)
+SPAWNFLAG_PUSH_ONCE = 1             # Q1 triggers.qc & Q2 g_trigger.c: removed after first touch (not permanent MP route)
 SPAWNFLAG_NOT_DEATHMATCH = 2048     # Q1 & Q2 entity filter bit: stripped in deathmatch/arena mode
 
 
@@ -5330,13 +5331,40 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     new_edges.append((m, cost, kind))
             if new_edges is not None:
                 adj[n] = new_edges
+    # Unified player-box clear-segment trace helper for trigger_push, func_plat, and func_train
+    # (Q1 clipnodes or Q2 trace.py)
+    if B.is_q2:
+        def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
+            return bool(_trace_clear_q2(
+                roots, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
+                bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
+            ))
+    else:
+        def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
+            return bool(_trace_clear1(
+                roots, B.cplane, B.cchild, B.pn, B.pd,
+                float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
+            ))
+
     # push pads: simulate the launch. v3.1: trigger_push sets the velocity on EVERY frame the player
     # touches it, so a tall push volume keeps pushing to its top, and a second push volume on the way
     # (aerowalk's redirect at the top of its lift) takes over; start from standing on the pad.
+    # For purely vertical lifts (vx == vy == 0 throughout, e.g. angle=-1 / angles="-90 0 0") with no
+    # overhead redirect, also model step-off onto unobstructed bordering ledges at floor <= apex_feet.
+    is_sp_mode = bool(gated_tele or allow_spawn_drop)
     pads = 0
     PUSH = []
     for e in B.ents:
         if e.get('classname') != game.push_trigger or model_index(e) is None:
+            continue
+        # Skip NOT_DEATHMATCH (2048) and PUSH_ONCE (1) in non-SP modes (matching check.py,
+        # Q1 triggers.qc, and Q2 g_trigger.c: PUSH_ONCE removes itself on first touch).
+        if not is_sp_mode and (trace._parse_spawnflags(e) & (SPAWNFLAG_PUSH_ONCE | SPAWNFLAG_NOT_DEATHMATCH)):
             continue
         pads += 1
         M = B.models[model_index(e)]
@@ -5394,7 +5422,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 status='no_source_floor',
             ))
             continue
-        pos = np.array([cx, cy, min(F[s] for s in src) + hull_z + 1], float)
+        f_start = float(min(F[s] for s in src))
+        pos = np.array([cx, cy, f_start + hull_z + 1], float)
         if B.is_q2 and S1(*pos):
             # Q2 counts a box flush with a wall as solid; the player rests 1/32 off it
             for ox_, oy_ in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
@@ -5402,14 +5431,34 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     pos[0] += ox_ * xy_ofs
                     pos[1] += oy_ * xy_ofs
                     break
+        if S1(*pos):
+            # Fallback if geometric trigger center is inside a wall's hull expansion: pick
+            # nearest unobstructed source floor cell at f_start (matching check.py).
+            start_cands = []
+            for s in src:
+                if abs(F[s] - f_start) > 0.5:
+                    continue
+                si_, sj_, _ = nodes[s]
+                tx_, ty_ = cxy_col(si_, sj_)
+                if not S1(tx_, ty_, pos[2]):
+                    start_cands.append((math.hypot(tx_ - cx, ty_ - cy), tx_, ty_))
+            if start_cands:
+                start_cands.sort()
+                pos[0], pos[1] = start_cands[0][1], start_cands[0][2]
+        start_x, start_y, start_z = float(pos[0]), float(pos[1]), float(pos[2])
+        start_clear = not S1(start_x, start_y, start_z)
         v = v0.copy()
         land = None
         hit_solid = False
+        max_pz = start_z
+        moved_xy = False
         for _ in range(600):
             pv = in_push(pos)
             if pv is not None:
                 v = pv.copy()
             v[2] -= g_eff * 0.01
+            if abs(v[0]) > 1e-3 or abs(v[1]) > 1e-3:
+                moved_xy = True
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
@@ -5422,10 +5471,152 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     v[0] = v[1] = 0
                 continue
             pos = nxt
-        if land is not None and land not in src:
+            if pos[2] > max_pz:
+                max_pz = float(pos[2])
+
+        src_set = set(src)
+        step_off_nodes = []
+        step_off_positions = []
+        apex_feet = None
+        if land is not None and land not in src_set:
             for s in src:
                 adj[s].append((land, 64, 'pad'))
-        if land is not None:
+        elif (land is None or land in src_set) and not moved_xy and start_clear and max_pz - hull_z > f_start + step:
+            # Purely vertical lift (e.g. angle=-1 / angles="-90 0 0") with no horizontal redirect:
+            # player rides to apex_feet and can step/air-move onto unobstructed bordering ledges
+            # at floor height <= apex_feet (mirroring check.py with exact BSP hull clearance).
+            apex_feet = max_pz - hull_z
+            bx0, by0 = float(M['mn'][0]), float(M['mn'][1])
+            bx1, by1 = float(M['mx'][0]), float(M['mx'][1])
+            max_pad_l = 96.0
+            li0 = max(0, int(math.floor((bx0 - max_pad_l - x0) / C)))
+            li1 = min(nx - 1, int(math.ceil((bx1 + max_pad_l - x0) / C)))
+            lj0 = max(0, int(math.floor((by0 - max_pad_l - y0) / C)))
+            lj1 = min(ny - 1, int(math.ceil((by1 + max_pad_l - y0) / C)))
+            in_margin = hull_half + xy_ofs
+            ledge_cands = {}
+            for gi in range(li0, li1 + 1):
+                lx_c = x0 + gi * C + 8.0
+                dx_out = max(0.0, bx0 - lx_c, lx_c - bx1)
+                if dx_out > max_pad_l + 1e-6:
+                    continue
+                for gj in range(lj0, lj1 + 1):
+                    fl = colof.get((gi, gj))
+                    if not fl:
+                        continue
+                    ly_c = y0 + gj * C + 8.0
+                    dy_out = max(0.0, by0 - ly_c, ly_c - by1)
+                    if dy_out > max_pad_l + 1e-6:
+                        continue
+                    d_out = math.hypot(dx_out, dy_out)
+                    lx_, ly_ = cxy_col(gi, gj)
+                    for k, lf in enumerate(fl):
+                        if lf <= f_start + step or lf > apex_feet + 1e-3:
+                            continue
+                        excess_z = max(0.0, apex_feet - lf)
+                        t_dn = math.sqrt(2.0 * excess_z / max(1.0, g_eff))
+                        reach_xy = min(max_pad_l, 32.0 + 150.0 * t_dn)
+                        if d_out > reach_xy + 1e-6:
+                            continue
+                        cand = nid[(gi, gj, k)]
+                        pz_land = float(lf) + hull_z + 0.5
+                        if S1(start_x, start_y, pz_land):
+                            continue
+                        target_pts = []
+                        if not S1(lx_, ly_, pz_land):
+                            target_pts.append((lx_, ly_))
+                        else:
+                            for ox_ in (0.0, -8.0, 8.0):
+                                for oy_ in (0.0, -8.0, 8.0):
+                                    if ox_ == 0.0 and oy_ == 0.0:
+                                        continue
+                                    tx_, ty_ = lx_ + ox_, ly_ + oy_
+                                    if not S1(tx_, ty_, pz_land):
+                                        target_pts.append((tx_, ty_))
+                        if not target_pts:
+                            continue
+                        ok_step = False
+                        for tx_, ty_ in target_pts:
+                            px_in = (max(bx0 + in_margin, min(bx1 - in_margin, tx_))
+                                     if (bx1 - bx0 >= 2.0 * in_margin) else start_x)
+                            py_in = (max(by0 + in_margin, min(by1 - in_margin, ty_))
+                                     if (by1 - by0 >= 2.0 * in_margin) else start_y)
+                            if (not S1(px_in, py_in, pz_land)
+                                    and _trace_clear_box(start_x, start_y, pz_land, px_in, py_in, pz_land)
+                                    and _trace_clear_box(px_in, py_in, pz_land, tx_, ty_, pz_land)):
+                                ok_step = True
+                                break
+                            if ((px_in != start_x or py_in != start_y)
+                                    and _trace_clear_box(start_x, start_y, pz_land, tx_, ty_, pz_land)):
+                                ok_step = True
+                                break
+                            if apex_feet > lf + 1.0:
+                                pz_hi = min(max_pz - 0.1, float(lf) + hull_z + 32.0)
+                                if pz_hi > pz_land and not S1(start_x, start_y, pz_hi) and not S1(tx_, ty_, pz_hi):
+                                    if (not S1(px_in, py_in, pz_hi)
+                                            and _trace_clear_box(start_x, start_y, pz_hi, px_in, py_in, pz_hi)
+                                            and _trace_clear_box(px_in, py_in, pz_hi, tx_, ty_, pz_hi)
+                                            and _trace_clear_box(tx_, ty_, pz_hi, tx_, ty_, pz_land)):
+                                        ok_step = True
+                                        break
+                                    if ((px_in != start_x or py_in != start_y)
+                                            and _trace_clear_box(start_x, start_y, pz_hi, tx_, ty_, pz_hi)
+                                            and _trace_clear_box(tx_, ty_, pz_hi, tx_, ty_, pz_land)):
+                                        ok_step = True
+                                        break
+                        if ok_step:
+                            ledge_cands[(gi, gj, k)] = cand
+            if ledge_cands:
+                # Pick one closest representative landing node per 4-connected same-height ledge component.
+                by_ij = defaultdict(list)
+                for key_l, cn_ in ledge_cands.items():
+                    by_ij[(key_l[0], key_l[1])].append((key_l, cn_, F[cn_]))
+                seen_l = set()
+                for key0 in sorted(ledge_cands):
+                    if key0 in seen_l:
+                        continue
+                    comp_l = []
+                    lq = deque([key0])
+                    seen_l.add(key0)
+                    while lq:
+                        uk = lq.popleft()
+                        un = ledge_cands[uk]
+                        comp_l.append(un)
+                        ui_, uj_, _ = uk
+                        uf_ = F[un]
+                        for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                            for vk, vn, vf_ in by_ij.get((ui_ + di_, uj_ + dj_), ()):
+                                if vk not in seen_l and abs(vf_ - uf_) <= 0.5:
+                                    seen_l.add(vk)
+                                    lq.append(vk)
+                    rep = min(
+                        comp_l,
+                        key=lambda n_: math.hypot(cxy(nodes[n_][0], nodes[n_][1])[0] - start_x,
+                                                  cxy(nodes[n_][0], nodes[n_][1])[1] - start_y),
+                    )
+                    step_off_nodes.append(rep)
+                    for s in src:
+                        if s != rep:
+                            adj[s].append((rep, 64, 'pad'))
+                step_off_nodes.sort(
+                    key=lambda n_: math.hypot(cxy(nodes[n_][0], nodes[n_][1])[0] - start_x,
+                                              cxy(nodes[n_][0], nodes[n_][1])[1] - start_y),
+                )
+                step_off_positions = [
+                    (float(cxy(nodes[cn_][0], nodes[cn_][1])[0]),
+                     float(cxy(nodes[cn_][0], nodes[cn_][1])[1]),
+                     float(nodes[cn_][2]))
+                    for cn_ in ledge_cands.values()
+                ]
+
+        if step_off_nodes:
+            rep0 = step_off_nodes[0]
+            li, lj, lf = nodes[rep0]
+            lx, ly = cxy(li, lj)
+            land = rep0
+            land_pos = (float(lx), float(ly), float(lf))
+            status = 'vertical_lift'
+        elif land is not None:
             li, lj, lf = nodes[land]
             lx, ly = cxy(li, lj)
             land_pos = (float(lx), float(ly), float(lf))
@@ -5436,7 +5627,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         else:
             land_pos = None
             status = 'no_landing'
-        pad_specs.append(dict(
+        pad_spec = dict(
             mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
             mx=(float(M['mx'][0]), float(M['mx'][1]), float(M['mx'][2])),
             center=(float(cx), float(cy)),
@@ -5446,25 +5637,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             land=land,
             land_pos=land_pos,
             status=status,
-        ))
-    # Unified player-box clear-segment trace helper for func_plat and func_train (Q1 clipnodes or Q2 trace.py)
-    if B.is_q2:
-        def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
-            return bool(_trace_clear_q2(
-                roots, tr.model_origins, col.node_planes, col.node_children,
-                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
-                col.brush_firstside, col.brush_numsides, col.brush_contents,
-                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
-                col.plane_normals, col.plane_dists, col.plane_types,
-                float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
-                bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
-            ))
-    else:
-        def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
-            return bool(_trace_clear1(
-                roots, B.cplane, B.cchild, B.pn, B.pd,
-                float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
-            ))
+        )
+        if apex_feet is not None:
+            pad_spec['apex_feet'] = round(apex_feet, 1) + 0.0
+        if step_off_positions:
+            pad_spec['step_off_nodes'] = step_off_nodes
+            pad_spec['step_off_positions'] = step_off_positions
+        pad_specs.append(pad_spec)
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
         i0 = max(0, int(math.floor((bx0_ - pad_xy - x0) / C)))
@@ -7740,6 +7919,45 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
+        step_off = spec.get('step_off_positions')
+        if step_off:
+            # Purely vertical lift: passes when any reachable bordering ledge cell covers the
+            # intended destination within (max_xy, max_z); otherwise report against the closest
+            # reachable ledge cell (preferring cells on the intended floor).
+            matched = False
+            best_cand = None
+            best_c_key = None
+            for lx, ly, lf in step_off:
+                d_xy = math.hypot(lx - dx, ly - dy)
+                dz_e = lf - dz
+                if d_xy <= max_xy and abs(dz_e) <= max_z:
+                    matched = True
+                    break
+                ck = (abs(dz_e) > max_z, d_xy, abs(dz_e))
+                if best_c_key is None or ck < best_c_key:
+                    best_c_key = ck
+                    best_cand = (lx, ly, lf, d_xy, dz_e)
+            if matched:
+                continue
+            lx, ly, lf, dist_xy, dz_err = best_cand
+            far_xy = dist_xy > max_xy
+            other_floor = abs(dz_err) > max_z
+            reasons = []
+            if far_xy:
+                reasons.append(f'{dist_xy:.0f}u away (> {max_xy:g}u)')
+            if other_floor:
+                reasons.append(f'on another floor (z={lf:g} vs intended {dz:g})')
+            misses.append(dict(
+                pad_center=pad_center,
+                intended=intended,
+                landed=(round(lx, 1) + 0.0, round(ly, 1) + 0.0, round(lf, 1) + 0.0),
+                dist_xy=round(dist_xy, 1),
+                dz=round(dz_err, 1) + 0.0,
+                speed_key=spec['speed_key'],
+                reason='; '.join(reasons),
+            ))
+            continue
+
         if spec['land_pos'] is None:
             status = spec.get('status')
             if status == 'no_source_floor':
