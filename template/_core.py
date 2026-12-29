@@ -4318,7 +4318,13 @@ def curved_stairs(cx, cy, r_in, r_out, a0, a1, z_from, z_to, steps=None, step_h=
             f'curved_stairs per-step sweep {abs(a1 - a0) / n_steps:g} deg must be < 150 deg'
         )
     step_rise = (z_to - z_from) / n_steps
-    if thick is not None:
+    if thick is None:
+        if abs(a1 - a0) > 360.0 + 1e-6:
+            raise ValueError(
+                f'curved_stairs with thick=None cannot sweep {abs(a1 - a0):g} deg (> 360 deg): '
+                f'solid upper steps would bury the lower turn; pass a positive thick='
+            )
+    else:
         if isinstance(thick, bool) or not math.isfinite(float(thick)):
             raise ValueError(f'curved_stairs thick must be None or a positive number, got {thick!r}')
         thick = float(thick)

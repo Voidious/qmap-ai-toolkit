@@ -897,6 +897,11 @@ curved_stairs(256, 64, 64, 160, 0, 90, 0, 128)
             cs(0, 0, 64, 128, 0, 90, 0, 128, steps=4, sym=False)  # 32u step rise > 18u
         with self.assertRaises(ValueError):
             cs(0, 0, 64, 128, 0, 90, 0, 128, thick=8, sym=False)  # thick < step_h
+        with self.assertRaisesRegex(ValueError, '360 deg'):
+            cs(0, 0, 64, 128, 0, 405, 0, 288, thick=None, sym=False)  # all-solid > 1 full turn
+        # Exact 360-degree solid turn and > 360-degree open-riser spiral remain allowed
+        cs(0, 0, 64, 128, 0, 360, 0, 256, thick=None, sym=False)
+        cs(0, 0, 64, 128, 0, 450, 0, 320, thick=16, sym=False)
 
     def test_teleporter_exit_runway_drop_repro_and_safe_angle(self):
         # Reproduce ca_splitlock_b1 tele_recess #2: exit 64u north of a 192u pit edge (48u from exit
