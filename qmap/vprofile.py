@@ -7889,6 +7889,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
       - the simulated launch had no walkable landing,
       - the landing is more than `max_xy` (64u) away horizontally, or
       - the landing floor differs from intended `dz` by more than `max_z` (18u = STEP).
+
+    Pads intentionally inactive in non-SP mode (`PUSH_ONCE` / `NOT_DEATHMATCH`) are recorded
+    with `skipped=True` as advisory notes and excluded from `checked_count`.
     """
     if not json_pushes:
         return [], 0
@@ -7988,6 +7991,7 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 flag_str = '/'.join(flag_names) or f'spawnflags={sf}'
                 reason = f'skipped in non-SP mode ({flag_str})'
                 skipped = True
+                checked -= 1
             elif status == 'no_source_floor':
                 reason = 'no walkable floor on pad'
             elif status == 'no_landing_floor':
@@ -14282,18 +14286,19 @@ def check_report(res):
         detail = '; '.join(it['reasons'])
         print(f"   note: ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
     for pm in c.get('pad_misses', []):
-        bad = True
         px_, py_, pz_ = pm['pad_center']
         dx_, dy_, dz_ = pm['intended']
+        if pm.get('skipped'):
+            sk_s = f" (trigger_push speed={pm['speed_key']:g})" if pm.get('speed_key') is not None else ''
+            print(f"   note: PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): {pm['reason']}, "
+                  f"intended ({dx_:g}, {dy_:g}, {dz_:g}){sk_s}")
+            continue
+        bad = True
         sk = f"; trigger_push speed={pm['speed_key']:g}" if pm.get('speed_key') is not None else ''
         if pm['landed'] is not None:
             lx_, ly_, lf_ = pm['landed']
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): landed at ({lx_:g}, {ly_:g}, {lf_:g}), "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
-        elif pm.get('skipped'):
-            sk_s = f" (trigger_push speed={pm['speed_key']:g})" if pm.get('speed_key') is not None else ''
-            print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): {pm['reason']}, "
-                  f"intended ({dx_:g}, {dy_:g}, {dz_:g}){sk_s}")
         else:
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): no landing, "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")

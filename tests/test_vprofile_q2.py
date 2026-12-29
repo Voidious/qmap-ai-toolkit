@@ -772,10 +772,40 @@ class TestVprofileQ2(unittest.TestCase):
                 self.assertEqual(G_sf['pads'], 0, f'q2 sf={sf_val}')
                 res_sf = vprofile.profile(str(p_sf), map_json=str(meta_sf))
                 self.assertTrue(res_sf['_check']['spawn_pairs_cut'], f'q2 sf={sf_val}')
+                self.assertEqual(res_sf['_check']['pads_checked'], 0, f'q2 sf={sf_val}')
                 misses_sf = res_sf['_check']['pad_misses']
                 self.assertEqual(len(misses_sf), 1, f'q2 sf={sf_val}')
                 self.assertTrue(misses_sf[0].get('skipped'), f'q2 sf={sf_val}')
                 self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
+                buf_sf = io.StringIO()
+                with contextlib.redirect_stdout(buf_sf):
+                    vprofile.check_report(res_sf)
+                out_sf = buf_sf.getvalue()
+                self.assertIn(f'note: PUSH PAD at (224, 192, 0): skipped in non-SP mode ({exp_tag})', out_sf)
+                self.assertNotIn('every spawn reaches every other', out_sf)
+
+            # 5b. Bonus skipped pad in a connected Q2 room: advisory note only, keeps all-clear line
+            bonus_brushes = _room_shell(0, 0, 0, 512, 384, 384)
+            bonus_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '96 192 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '416 192 24'},
+                {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55', 'spawnflags': '1'},
+            ]
+            p_bonus = _write_q2_bsp(td, 'q2_vert_bonus_sf.bsp', bonus_brushes, bonus_ents, submodels=[pad_sub])
+            meta_bonus = Path(td) / 'q2_vert_bonus_sf.json'
+            meta_bonus.write_text(json.dumps(good_json), encoding='utf-8')
+            res_bonus = vprofile.profile(str(p_bonus), map_json=str(meta_bonus))
+            self.assertEqual(res_bonus['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_bonus['_check']['trapped'], [])
+            self.assertEqual(res_bonus['_check']['pads_checked'], 0)
+            buf_bonus = io.StringIO()
+            with contextlib.redirect_stdout(buf_bonus):
+                vprofile.check_report(res_bonus)
+            out_bonus = buf_bonus.getvalue()
+            self.assertIn('note: PUSH PAD at (224, 192, 0): skipped in non-SP mode (PUSH_ONCE)', out_bonus)
+            self.assertIn('every spawn reaches every other', out_bonus)
+            self.assertNotIn('push pads on target', out_bonus)
 
             # 6. Q2 pit rescue via standalone vertical trigger_push
             pit_brushes = _room_shell(0, 0, 0, 512, 384, 384) + [

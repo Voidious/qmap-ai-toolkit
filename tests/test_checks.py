@@ -3068,12 +3068,14 @@ class TestVprofilePushPads(unittest.TestCase):
                 self.assertEqual(G_arena['pads'], 0, f'arena sf={sf_val}')
                 res_arena, out_arena = self._run_check(bsp_sf, map_json=str(meta_sf))
                 self.assertTrue(res_arena['_check']['trapped'], f'arena sf={sf_val}')
+                self.assertEqual(res_arena['_check']['pads_checked'], 0, f'arena sf={sf_val}')
                 misses_sf = res_arena['_check']['pad_misses']
                 self.assertEqual(len(misses_sf), 1, f'arena sf={sf_val}')
                 self.assertTrue(misses_sf[0].get('skipped'), f'arena sf={sf_val}')
                 self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
                 self.assertNotIn('no matching trigger_push entity in BSP', out_arena)
-                self.assertIn(f'skipped in non-SP mode ({exp_tag})', out_arena)
+                self.assertIn(f'note: PUSH PAD at (256, 192, 0): skipped in non-SP mode ({exp_tag})', out_arena)
+                self.assertNotIn('every spawn reaches every other', out_arena)
 
                 G_race = vprofile.build_floor_graph(str(bsp_sf), exclusive_tele=True)
                 self.assertEqual(G_race['pads'], 0, f'race sf={sf_val}')
@@ -3081,6 +3083,50 @@ class TestVprofilePushPads(unittest.TestCase):
                 G_sp = vprofile.build_floor_graph(str(bsp_sf), gated_tele=True, allow_spawn_drop=True)
                 self.assertEqual(G_sp['pads'], 1, f'sp sf={sf_val}')
                 self.assertEqual(G_sp['pad_specs'][0]['status'], 'vertical_lift', f'sp sf={sf_val}')
+
+            # Bonus skipped pad in a fully connected room: prints advisory `note: PUSH PAD ...`,
+            # preserves the all-clear line, and omits `push pads on target` when no active pad ran.
+            bsp_bonus = pathlib.Path(td) / 'bonus_sf.bsp'
+            _write_boxes_room_bsp(
+                bsp_bonus, bounds=(0, 0, 0, 512, 384, 384), solid_boxes=[],
+                spawns=[(96, 192, 24), (416, 192, 24)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50', 'spawnflags': '1'},
+                ],
+                submodel_boxes=[(224, 160, 0, 288, 224, 128)],
+            )
+            meta_bonus = pathlib.Path(td) / 'bonus_sf.json'
+            meta_bonus.write_text(json.dumps(pit_json), encoding='utf-8')
+            res_bonus, out_bonus = self._run_check(bsp_bonus, map_json=str(meta_bonus))
+            self.assertEqual(res_bonus['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_bonus['_check']['trapped'], [])
+            self.assertEqual(res_bonus['_check']['pads_checked'], 0)
+            self.assertIn('note: PUSH PAD at (256, 192, 0): skipped in non-SP mode (PUSH_ONCE)', out_bonus)
+            self.assertIn('every spawn reaches every other', out_bonus)
+            self.assertNotIn('push pads on target', out_bonus)
+
+            # One active vertical lift (on target) + one bonus skipped pad: prints note AND `push pads on target`.
+            bsp_mix = pathlib.Path(td) / 'mix_sf.bsp'
+            _write_boxes_room_bsp(
+                bsp_mix, bounds=bounds, solid_boxes=pit_walls, spawns=spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angle': '-1', 'speed': '50', 'spawnflags': '2048'},
+                ],
+                submodel_boxes=[(224, 160, 0, 288, 224, 128), (64, 64, 128, 128, 128, 256)],
+            )
+            mix_json = {'pushes': [
+                [[224, 160, 288, 224], 0, 160, 192, 128, 90],
+                [[64, 64, 128, 128], 128, 96, 192, 128, 90],
+            ]}
+            meta_mix = pathlib.Path(td) / 'mix_sf.json'
+            meta_mix.write_text(json.dumps(mix_json), encoding='utf-8')
+            res_mix, out_mix = self._run_check(bsp_mix, map_json=str(meta_mix))
+            self.assertEqual(res_mix['_check']['trapped'], [])
+            self.assertEqual(res_mix['_check']['pads_checked'], 1)
+            self.assertIn('note: PUSH PAD at (96, 96, 128): skipped in non-SP mode (NOT_DEATHMATCH)', out_mix)
+            self.assertIn('every spawn reaches every other', out_mix)
+            self.assertIn('push pads on target', out_mix)
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
