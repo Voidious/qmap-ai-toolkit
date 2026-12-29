@@ -3884,6 +3884,31 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual((chk_face['pads_checked'], chk_face['pad_misses']), (1, []))
             self.assertEqual(chk_face['spawn_pairs_cut'], [])
 
+            # A vent (or jump pad) on the storey below is separated by the floor slab and is not
+            # part of the upper vent's chain.
+            storey_solids = wall_west + [(-256, -192, 208, 384, 192, 224)]
+            storey_spawns = [(60, -150, 24), (340, 150, 24), (60, -150, 248), (340, 150, 248)]
+            chk_storey = _pads('storeys', storey_solids, [
+                ((0, -32, z_s, 32, 32, z_s + 64), '-30 360 0', 40, [216, 0, z_s]) for z_s in (0, 224)
+            ], storey_spawns)
+            self.assertEqual((chk_storey['pads_checked'], chk_storey['pad_misses']), (2, []))
+
+            chk_pad_below = _pads('storey_pad_below', storey_solids, [
+                ((0, -32, 0, 64, 32, 48), '-45 360 0', 40, [312, 0, 0]),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_pad_below['pads_checked'], chk_pad_below['pad_misses']), (2, []))
+
+            # A narrow 24u wall-hugging lift chain has its geometric center inside the west wall's
+            # hull expansion; shaft_below still detects the lower brush via overlap edge probes.
+            north_ledge = (0, 32, 0, 384, 192, 192)
+            chk_wall_dead = _pads('wall_lift_dead', wall_west + [north_ledge], [
+                ((0, -32, 0, 24, 32, 48), '-90 0 0', 15, None),
+                ((0, -32, 192, 24, 32, 240), '-60 90 0', 40, [16, 148, 192]),
+            ], [(128, -128, 24), (128, 128, 216)])
+            self.assertEqual(len(chk_wall_dead['pad_misses']), 1, chk_wall_dead['pad_misses'])
+            self.assertIn('own destination floor', chk_wall_dead['pad_misses'][0]['reason'])
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):

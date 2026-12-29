@@ -5722,6 +5722,45 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         if 'step_off_nodes' in feeder:
             spec_j['step_off_nodes'] = feeder['step_off_nodes']
             spec_j['step_off_positions'] = feeder['step_off_positions']
+    # Lower brushes of the same shaft: ones whose rising column can reach this brush with no solid
+    # floor or ceiling in between (a push on another storey does not count).
+    def _shaft_column_clear(spec_i, spec_j):
+        (ix0, iy0, iz0), (ix1, iy1, _) = spec_i['mn'], spec_i['mx']
+        (jx0, jy0, jz0), (jx1, jy1, _) = spec_j['mn'], spec_j['mx']
+        if spec_i is spec_j or iz0 >= jz0 - 1.0:
+            return False
+        ovx0, ovx1 = max(ix0, jx0), min(ix1, jx1)
+        ovy0, ovy1 = max(iy0, jy0), min(iy1, jy1)
+        if ovx0 > ovx1 + hull_half or ovy0 > ovy1 + hull_half:
+            return False
+        starts_i = spec_i.get('start_positions') or ()
+        f_i = min(p_[2] for p_ in starts_i) if starts_i else iz0
+        z_lo = f_i + hull_z + 1.0
+        z_enter_j = jz0 - hull_top + 1.0
+        z_segs = [(z_lo, max(z_lo, z_enter_j))]
+        if z_enter_j < z_lo - 1e-6:
+            z_segs.append((z_enter_j, z_enter_j))
+        cx_o, cy_o = (ovx0 + ovx1) * 0.5, (ovy0 + ovy1) * 0.5
+        xs = [cx_o]
+        ys = [cy_o]
+        if xy_ofs > 0.0:
+            xs.extend((cx_o + xy_ofs, cx_o - xy_ofs))
+            ys.extend((cy_o + xy_ofs, cy_o - xy_ofs))
+        if ovx0 <= ovx1 and ovy0 <= ovy1:
+            xs.extend((ovx0 - xy_ofs, ovx1 + xy_ofs))
+            ys.extend((ovy0 - xy_ofs, ovy1 + xy_ofs))
+        for px_ in xs:
+            for py_ in ys:
+                for za_, zb_ in z_segs:
+                    if _trace_clear_box(px_, py_, za_, px_, py_, zb_):
+                        return True
+        return False
+
+    for spec_j in pad_specs:
+        spec_j['shaft_below'] = [
+            i_idx for i_idx, spec_i in enumerate(pad_specs)
+            if _shaft_column_clear(spec_i, spec_j)
+        ]
     pad_specs.extend(skipped_pad_specs)
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
@@ -7965,15 +8004,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
             return False
         cx_s, cy_s = spec['center']
         mn_s, mx_s = spec['mn'], spec['mx']
-        # Standalone fans, wall vents, and wind tunnels have no active push brush below them:
-        # their direct launch counts.
-        if not any(
-            o_ is not spec
-            and o_.get('status') != 'skipped_spawnflags'
-            and o_['mn'][2] < mn_s[2] - 1.0
-            and all(o_['mn'][k_] < mx_s[k_] + 16.0 and o_['mx'][k_] > mn_s[k_] - 16.0 for k_ in (0, 1))
-            for o_ in pad_specs
-        ):
+        # Standalone fans, wall vents, and wind tunnels have no push brush below them in the same
+        # shaft: their direct launch counts.
+        if not spec.get('shaft_below'):
             return False
         dx_c, dy_c = dx - cx_s, dy - cy_s
         if math.hypot(dx_c, dy_c) <= 1.0:
