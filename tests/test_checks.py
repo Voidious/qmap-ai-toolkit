@@ -3858,6 +3858,24 @@ class TestVprofilePushPads(unittest.TestCase):
                               vent_spawns)
                 self.assertEqual((chk_v['pads_checked'], chk_v['pad_misses']), (1, []), tag_v)
 
+            # Three-brush chain: a dead lower lift is a miss even though the middle brush, itself
+            # only entered from the destination ledge, feeds the top one (both when the top brush
+            # touches the flush ledge at z=224..272 and when the top brush sits higher with
+            # no_source_floor at z=256..304 and relies on chained_from); a strong lift passes.
+            for tag_hi, mid_z1, top_z0, top_z1, top_ang, dst_hi in (
+                ('flush_top', 224, 224, 272, '-60 360 0', [248, 0, 192]),
+                ('elev_top', 256, 256, 304, '-45 360 0', [264, 0, 192]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (50, 160, 0)):
+                    chk3 = _pads(f'chain3_{tag_hi}_{spd_lo}', [flush_ledge], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 160, 32, 32, mid_z1), '-90 0 0', 50, None),
+                        ((-32, -32, top_z0, 32, 32, top_z1), top_ang, 40, dst_hi),
+                    ], [(-128, 0, 24), (272, 0, 216)])
+                    self.assertEqual(len(chk3['pad_misses']), n_miss, (tag_hi, spd_lo, chk3['pad_misses']))
+                    if n_miss:
+                        self.assertIn('own destination floor', chk3['pad_misses'][0]['reason'])
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):

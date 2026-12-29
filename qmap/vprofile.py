@@ -8027,13 +8027,14 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
-        if z1_opt is not None and _dest_only(spec, dx, dy, dz):
-            # The only floor this brush can be entered from is on its own destination side, so
-            # its direct launch proves nothing: judge the ride delivered by a lower chain brush.
+        if z1_opt is not None and (_dest_only(spec, dx, dy, dz) or spec.get('chained_from') is not None):
+            # Either this brush's own source floor is only on its destination side, or it has no
+            # direct source floor and relied on chained_from: judge it by lower chain feeders while
+            # ignoring any feeder that is itself only entered from the destination side.
             def _fed_err(f_):
                 pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
                 return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
-            fed = [pad_specs[f_] for f_ in spec.get('fed_by', ())]
+            fed = [pad_specs[f_] for f_ in spec.get('fed_by', ()) if not _dest_only(pad_specs[f_], dx, dy, dz)]
             spec = dict(min(fed, key=_fed_err)) if fed else dict(
                 spec, land_pos=None, step_off_positions=None, status='dest_only_source')
         step_off = spec.get('step_off_positions')
