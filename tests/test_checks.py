@@ -1417,6 +1417,70 @@ class TestPrismSeparation(unittest.TestCase):
         res_bad = check.check_map(d_bad, quiet=True)['prism_separation']
         self.assertTrue(any('bridge' in p for p in res_bad), res_bad)
 
+        # 3. Negative control: a bridge prism landing must NOT exempt a returning ledge that
+        #    runs back beside the stair across an open 16u, 32u, or 48u air gap.
+        for gap in (16, 32, 48):
+            with self.subTest(returning_ledge_gap=gap):
+                env_ret = {'__name__': f'ret_ledge_{gap}'}
+                for fname in ('_core.py', '_out.py'):
+                    src_path = REPO_ROOT / 'template' / fname
+                    exec(compile(src_path.read_text(), str(src_path), 'exec'), env_ret)
+                env_ret['SYM'] = 'none'
+                env_ret['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+                for k in range(8):
+                    x0 = -128 + 16 * k
+                    env_ret['prism'](
+                        [(x0, 0), (x0 + 16, 0), (x0 + 16, 64), (x0, 64)],
+                        0, 16 * (k + 1), 'stair', sym=False,
+                    )
+                env_ret['prism'](
+                    [(0, -gap), (64, -gap), (64, 64), (0, 64)],
+                    112, 128, 'bridge', sym=False,
+                )
+                env_ret['fill']((-128, -gap - 64, 64, -gap), 0, 128, 'wall', sym=False)
+                env_ret['spawn'](-256, 0, 0, 0, 's1', sym=False)
+                env_ret['spawn'](256, 0, 0, 180, 's2', sym=False)
+                with tempfile.TemporaryDirectory() as td:
+                    jpath = pathlib.Path(td) / f'ret_{gap}.json'
+                    env_ret['dump'](str(jpath))
+                    res_ret = check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+                self.assertTrue(
+                    any('stair' in p and f'dist {gap:.1f}' in p for p in res_ret),
+                    f'returning ledge at gap={gap}u should still warn: {res_ret}',
+                )
+
+        # 4. Negative control: an overhead thin bridge prism landing (z=112..128) must NOT mask
+        #    a 32u narrow gap on the lower floor (z=0) between a low step and a full-height wall
+        #    connected to the landing at z=128.
+        env_under = {'__name__': 'under_bridge_gap'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env_under)
+        env_under['SYM'] = 'none'
+        env_under['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+        # 8-step stair wrapping around so step 0 (z=0..16) sits under a bridge prism at z=112..128
+        # Step 0..3 heading +X (x=-128..-64, y=0..64), Step 4..7 heading -X (x=-64..-128, y=64..128)
+        for k in range(4):
+            x0 = -128 + 16 * k
+            env_under['prism']([(x0, 0), (x0 + 16, 0), (x0 + 16, 64), (x0, 64)], 0, 16 * (k + 1), 'stair', sym=False)
+        for k in range(4):
+            x0 = -64 - 16 * (k + 1)
+            env_under['prism']([(x0, 64), (x0 + 16, 64), (x0 + 16, 128), (x0, 128)], 16 * (k + 4) - 16, 16 * (k + 5), 'stair', sym=False)
+        # Overhead thin bridge prism landing (z=112..128) covering x=-192..-128, y=-32..128
+        env_under['prism']([(-192, -32), (-128, -32), (-128, 128), (-192, 128)], 112, 128, 'bridge', sym=False)
+        # Full-height ledge/wall at y=-96..-32, x=-192..-64 (32u gap to step 0 on lower floor z=0)
+        env_under['fill']((-192, -96, -64, -32), 0, 128, 'wall', sym=False)
+        env_under['spawn'](256, 0, 0, 180, 's1', sym=False)
+        env_under['spawn'](-288, 0, 0, 0, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'under_bridge.json'
+            env_under['dump'](str(jpath))
+            res_under = check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and 'z=0' in p and '32.0' in p for p in res_under),
+            f'lower-level 32u gap under thin bridge prism should still warn: {res_under}',
+        )
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

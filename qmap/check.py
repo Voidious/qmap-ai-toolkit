@@ -1508,11 +1508,14 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     stair_mount_mats = (None, 'wall', 'ramp', 'stair', 'stair_step', 'flank', 'bridge')
     bridge_idxs = [idx for idx, (_, _, _, kind) in enumerate(prisms) if kind == 'bridge']
     stair_landing_cells = {}
-    for comp_id, members in stair_comp_members.items():
+    stair_bridge_landings = {}   # comp_id -> (cells reached only through a 'bridge' prism, landing prisms)
+    for comp_id, members, use_bridges in [
+        (c_, m_, ub) for c_, m_ in stair_comp_members.items() for ub in (False, True)
+    ]:
         # Include any kind='bridge' prism abutting a step of this staircase at landing height
         # (e.g. a curved landing slab bridging a spiral stair's top step to an axial bridge deck).
         landing_prisms = list(members)
-        for b_idx in bridge_idxs:
+        for b_idx in bridge_idxs if use_bridges else ():
             Pb, bz0, bz1, _ = prisms[b_idx]
             bx0_, by0_, bx1_, by1_, _, _ = meta[b_idx]
             for m_idx in members:
@@ -1525,6 +1528,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 if poly_poly_dist(Pb, Pm) <= 2.0 + 1e-6:
                     landing_prisms.append(b_idx)
                     break
+        if use_bridges and len(landing_prisms) == len(members):
+            continue
         cx0 = min(meta[m][0] for m in landing_prisms)
         cy0 = min(meta[m][1] for m in landing_prisms)
         cx1 = max(meta[m][2] for m in landing_prisms)
@@ -1589,7 +1594,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if max(di * x + dj * y for x, y in Pm) > lim + 1.0 and _poly_seg_dist(Pm, s0, s1) <= 2.0 + 1e-6:
                         planes_by_lb.setdefault(lb, set()).add((di, dj, lim))
                         break
-        stair_landing_cells[comp_id] = {
+        found = {
             ((li, lj), lb)
             for (li, lj), lb in exempt
             if any(
@@ -1598,6 +1603,10 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 for di, dj, lim in planes_by_lb.get(lb, ())
             )
         }
+        if use_bridges:
+            stair_bridge_landings[comp_id] = (found - stair_landing_cells[comp_id], landing_prisms)
+        else:
+            stair_landing_cells[comp_id] = found
 
     def _floor_near_gap(Pa, pa_bbox, Pb, pb_bbox, dist, f_cells):
         """Return True if at least one walkable cell in f_cells lies in or immediately beside
@@ -1769,10 +1778,18 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
 
         backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank', 'bridge')
         stair_exempt_cells = stair_landing_cells.get(stair_comp[idx], ()) if is_stair else ()
+        bridged_cells, bridged_prisms = (
+            stair_bridge_landings.get(stair_comp[idx], ((), ())) if is_stair else ((), ())
+        )
+        bridged_others = [m for m in bridged_prisms if m != idx]
         touched_wall_prisms = [w for w in wall_idxs if _stair_touches_wall(idx, w)] if is_stair else ()
         best_grid = None
         for f, zlo, zhi in floor_bands:
             f_cells = floor_cells[f]
+            band_bridged_others = (
+                [m for m in bridged_others if prisms[m][1] < f + HEAD and prisms[m][2] > f + STEP]
+                if bridged_cells else ()
+            )
             mounted_planes = []
             active_walls = []
             for m_idx in mount_sources:
@@ -1905,6 +1922,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     continue
                 if (attached_kind or is_stair) and mat in backing_mats:
                     if is_stair and (cell, sb) in stair_exempt_cells:
+                        continue
+                    if (cell, sb) in bridged_cells and _steps_fill_gap_to_poly(P, box, band_bridged_others):
                         continue
                     if mounted_planes and any(
                         all((u - ax) * enx + (v - ay) * eny >= -1e-6 for u, v in box)
