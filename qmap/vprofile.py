@@ -5509,6 +5509,22 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     break
                 if S1(pos[0], pos[1], nxt[2]):
                     v[2] = 0
+                    if pv is not None:
+                        if not S1(nxt[0], nxt[1], pos[2]):
+                            # A brush pressing the player onto the floor or a ceiling still carries
+                            # them along it (matching check.py); the push renews v each frame.
+                            pos[0], pos[1] = nxt[0], nxt[1]
+                        elif abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], pos[2]):
+                            v[1] = 0
+                            pos[0] = nxt[0]
+                        elif not S1(pos[0], nxt[1], pos[2]):
+                            v[0] = 0
+                            pos[1] = nxt[1]
+                        elif not S1(nxt[0], pos[1], pos[2]):
+                            v[1] = 0
+                            pos[0] = nxt[0]
+                        else:
+                            v[0] = v[1] = 0
                 else:
                     v[0] = v[1] = 0
                     if pv is not None and nxt[2] > pos[2]:

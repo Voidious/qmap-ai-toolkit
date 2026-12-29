@@ -3924,6 +3924,19 @@ class TestVprofilePushPads(unittest.TestCase):
             ], storey_spawns)
             self.assertEqual((chk_storey_once['pads_checked'], chk_storey_once['pad_misses']), (1, []))
 
+            # A push that presses the player onto the floor (level or downward wind tunnel) or a low
+            # ceiling still carries them along it.
+            for ang_t in ('0 360 0', '10 360 0'):
+                chk_t = _pads('floor_tunnel', [], [((-64, -32, 0, 64, 32, 64), ang_t, 40, [112, 0, 0])],
+                              [(-200, -100, 24), (300, -100, 24)])
+                self.assertEqual((chk_t['pads_checked'], chk_t['pad_misses']), (1, []), ang_t)
+            chk_ceil = _pads('low_ceiling', [flush_ledge, (-256, -192, 272, 384, 192, 448)], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-60 360 0', 40, [144, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_ceil['pads_checked'], chk_ceil['pad_misses']), (1, []))
+            self.assertEqual(chk_ceil['spawn_pairs_cut'], [])
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):
