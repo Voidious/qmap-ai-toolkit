@@ -32,8 +32,8 @@
   "key_items": 8,
   "skill_floor_share": 0.01,
   "unreached_share": 0.0,
-  "travel_median": 933,
-  "travel_p90": 1875
+  "travel_median": 927,
+  "travel_p90": 1869
  },
  {
   "map": "bravado",
@@ -314,14 +314,14 @@
   "teleporters": 2,
   "pads": 1,
   "plats": 0,
-  "route_vert_per_1000": 187,
+  "route_vert_per_1000": 193,
   "route_level_pairs": 0.97,
   "item_height_spread": 0.28,
   "key_items": 9,
   "skill_floor_share": 0.068,
   "unreached_share": 0.017,
-  "travel_median": 2165,
-  "travel_p90": 4566
+  "travel_median": 2154,
+  "travel_p90": 3951
  },
  {
   "map": "e1m2",

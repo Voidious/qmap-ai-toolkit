@@ -2929,6 +2929,9 @@ def dump_data(path=None):
     lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
     if lmeta:
         payload['liquid_meta'] = lmeta
+    pmeta = {str(k): v for k, v in (PUSH_META.items() if 'PUSH_META' in globals() else ())}
+    if pmeta:
+        payload['push_meta'] = pmeta
     if q2:
         if pstart is not None:
             sx, sy, sz, sang = pstart[:4]

@@ -684,6 +684,150 @@ class TestVprofileQ2(unittest.TestCase):
             res = vprofile.profile(str(p), map_json=False)
             self.assertEqual(res['_check']['trapped'], [], 'trigger_push must rescue lower floor from trap')
 
+    def test_q2_vertical_trigger_push_shaft_step_off_and_flags(self):
+        # Standalone vertical trigger_push (angle=-1 / angles='-90 0 0') bordering a z=128 Q2
+        # east gallery: strong lift passes cleanly; weak, ceiling-blocked, sealed-wall, and
+        # NOT_DEATHMATCH/PUSH_ONCE lifts fail; pit rescue works without traps.
+        base_brushes = _room_shell(0, 0, 0, 512, 384, 384) + [
+            _solid(256, 0, 0, 512, 384, 128),  # east gallery at z=128
+        ]
+        pad_sub = [_solid(192, 160, 0, 256, 224, 48)]
+        pad_r = [192, 160, 256, 224]
+        base_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '96 192 24'},
+            {'classname': 'info_player_deathmatch', 'origin': '384 192 152'},
+            {'classname': 'weapon_railgun', 'origin': '416 192 144'},
+        ]
+        good_json = {'pushes': [[pad_r, 0, 288, 192, 128, 0]]}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Strong standalone vertical lift (both angle=-1 and angles='-90 0 0')
+            for label, dir_kv in (('angle_m1', {'angle': '-1'}), ('angles_m90', {'angles': '-90 0 0'})):
+                ents = base_ents + [{'classname': 'trigger_push', 'model': '*1', 'speed': '55', **dir_kv}]
+                p = _write_q2_bsp(td, f'q2_vert_{label}.bsp', base_brushes, ents, submodels=[pad_sub])
+                meta = Path(td) / f'q2_vert_{label}.json'
+                meta.write_text(json.dumps(good_json), encoding='utf-8')
+                G = vprofile.build_floor_graph(str(p))
+                self.assertEqual(G['pads'], 1, label)
+                self.assertEqual(G['pad_specs'][0]['status'], 'vertical_lift', label)
+                res = vprofile.profile(str(p), map_json=str(meta))
+                self.assertEqual(res['_check']['spawn_pairs_cut'], [], label)
+                self.assertEqual(res['_check']['trapped'], [], label)
+                self.assertEqual(res['_check']['items_unreached'], [], label)
+                self.assertEqual(res['_check']['pad_misses'], [], label)
+
+            # 2. Weak vertical lift fails
+            p_weak = _write_q2_bsp(
+                td, 'q2_vert_weak.bsp', base_brushes,
+                base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '20'}],
+                submodels=[pad_sub],
+            )
+            meta_weak = Path(td) / 'q2_vert_weak.json'
+            meta_weak.write_text(json.dumps(good_json), encoding='utf-8')
+            res_weak = vprofile.profile(str(p_weak), map_json=str(meta_weak))
+            self.assertTrue(res_weak['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_weak['_check']['trapped'])
+            self.assertEqual(len(res_weak['_check']['pad_misses']), 1)
+
+            # 3. Ceiling-blocked vertical lift fails
+            p_ceil = _write_q2_bsp(
+                td, 'q2_vert_ceil.bsp',
+                base_brushes + [_solid(160, 128, 160, 256, 256, 384)],
+                base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodels=[pad_sub],
+            )
+            meta_ceil = Path(td) / 'q2_vert_ceil.json'
+            meta_ceil.write_text(json.dumps(good_json), encoding='utf-8')
+            res_ceil = vprofile.profile(str(p_ceil), map_json=str(meta_ceil))
+            self.assertTrue(res_ceil['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_ceil['_check']['trapped'])
+            self.assertEqual(len(res_ceil['_check']['pad_misses']), 1)
+
+            # 4. Sealed wall between shaft and ledge fails
+            p_wall = _write_q2_bsp(
+                td, 'q2_vert_wall.bsp',
+                base_brushes + [_solid(256, 0, 128, 272, 384, 384)],
+                base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodels=[pad_sub],
+            )
+            meta_wall = Path(td) / 'q2_vert_wall.json'
+            meta_wall.write_text(json.dumps(good_json), encoding='utf-8')
+            res_wall = vprofile.profile(str(p_wall), map_json=str(meta_wall))
+            self.assertTrue(res_wall['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_wall['_check']['trapped'])
+            self.assertEqual(len(res_wall['_check']['pad_misses']), 1)
+
+            # 5. NOT_DEATHMATCH (2048) and PUSH_ONCE (1) ignored in Q2 arena mode, with clear skip reason
+            for sf_val, exp_tag in ((1, 'PUSH_ONCE'), (2048, 'NOT_DEATHMATCH'), (2049, 'PUSH_ONCE/NOT_DEATHMATCH')):
+                p_sf = _write_q2_bsp(
+                    td, f'q2_vert_sf_{sf_val}.bsp', base_brushes,
+                    base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angle': '-1',
+                                  'speed': '55', 'spawnflags': str(sf_val)}],
+                    submodels=[pad_sub],
+                )
+                meta_sf = Path(td) / f'q2_vert_sf_{sf_val}.json'
+                meta_sf.write_text(json.dumps(good_json), encoding='utf-8')
+                G_sf = vprofile.build_floor_graph(str(p_sf))
+                self.assertEqual(G_sf['pads'], 0, f'q2 sf={sf_val}')
+                res_sf = vprofile.profile(str(p_sf), map_json=str(meta_sf))
+                self.assertTrue(res_sf['_check']['spawn_pairs_cut'], f'q2 sf={sf_val}')
+                self.assertEqual(res_sf['_check']['pads_checked'], 0, f'q2 sf={sf_val}')
+                misses_sf = res_sf['_check']['pad_misses']
+                self.assertEqual(len(misses_sf), 1, f'q2 sf={sf_val}')
+                self.assertTrue(misses_sf[0].get('skipped'), f'q2 sf={sf_val}')
+                self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
+                buf_sf = io.StringIO()
+                with contextlib.redirect_stdout(buf_sf):
+                    vprofile.check_report(res_sf)
+                out_sf = buf_sf.getvalue()
+                self.assertIn(f'note: PUSH PAD at (224, 192, 0): skipped in non-SP mode ({exp_tag})', out_sf)
+                self.assertNotIn('every spawn reaches every other', out_sf)
+
+            # 5b. Bonus skipped pad in a connected Q2 room: advisory note only, keeps all-clear line
+            bonus_brushes = _room_shell(0, 0, 0, 512, 384, 384)
+            bonus_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '96 192 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '416 192 24'},
+                {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55', 'spawnflags': '1'},
+            ]
+            p_bonus = _write_q2_bsp(td, 'q2_vert_bonus_sf.bsp', bonus_brushes, bonus_ents, submodels=[pad_sub])
+            meta_bonus = Path(td) / 'q2_vert_bonus_sf.json'
+            meta_bonus.write_text(json.dumps(good_json), encoding='utf-8')
+            res_bonus = vprofile.profile(str(p_bonus), map_json=str(meta_bonus))
+            self.assertEqual(res_bonus['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_bonus['_check']['trapped'], [])
+            self.assertEqual(res_bonus['_check']['pads_checked'], 0)
+            buf_bonus = io.StringIO()
+            with contextlib.redirect_stdout(buf_bonus):
+                vprofile.check_report(res_bonus)
+            out_bonus = buf_bonus.getvalue()
+            self.assertIn('note: PUSH PAD at (224, 192, 0): skipped in non-SP mode (PUSH_ONCE)', out_bonus)
+            self.assertIn('every spawn reaches every other', out_bonus)
+            self.assertNotIn('push pads on target', out_bonus)
+
+            # 6. Q2 pit rescue via standalone vertical trigger_push
+            pit_brushes = _room_shell(0, 0, 0, 512, 384, 384) + [
+                _solid(0, 0, 0, 192, 384, 128),
+                _solid(320, 0, 0, 512, 384, 128),
+                _solid(192, 0, 0, 320, 128, 128),
+                _solid(192, 256, 0, 320, 384, 128),
+            ]
+            pit_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '96 192 152'},
+                {'classname': 'info_player_deathmatch', 'origin': '416 192 152'},
+                {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50'},
+            ]
+            p_pit = _write_q2_bsp(
+                td, 'q2_vert_pit.bsp', pit_brushes, pit_ents,
+                submodels=[[_solid(224, 160, 0, 288, 224, 128)]],
+            )
+            res_pit = vprofile.profile(str(p_pit), map_json=False)
+            self.assertEqual(res_pit['_check']['trapped'], [])
+            self.assertEqual(res_pit['_check']['spawn_pairs_cut'], [])
+
     def test_q2_rj_uses_games_physics_and_trace_ceiling_checks(self):
         # Hall with a 192u high perch (unreachable on foot, reachable via Q2 --rj when open ceiling)
         open_brushes = _room_shell(0, 0, 0, 384, 256, 384) + [
