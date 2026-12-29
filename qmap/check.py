@@ -1695,6 +1695,12 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         cur_z = sb
                 if cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
                     floor_cells.setdefault(cur_z, []).append((i, j))
+                # Tops of 'diag' stand-ins are real floors too (e.g. a polygon dais or curved balcony).
+                for a, b in AIR[i][j]:
+                    if a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP:
+                        cells = floor_cells.setdefault(a, [])
+                        if not cells or cells[-1] != (i, j):
+                            cells.append((i, j))
         if not floor_cells:
             continue
         attached_kind = kind is None

@@ -1295,6 +1295,69 @@ class TestPrismSeparation(unittest.TestCase):
         res_deck = check.check_map(g_deck.to_dict(), quiet=True)['prism_separation']
         self.assertTrue(any('pillar' in p and 'bridge' in p and '40.0' in p for p in res_deck), res_deck)
 
+    def test_gaps_on_raised_polygon_platforms_still_flagged(self):
+        """Walkable tops of kind=None polygon platforms (cylinder dais, octagonal platform,
+        curved_wall balcony) are backed by 'diag' stand-ins and must still be counted as
+        walkable floors for prism separation checks (both prism-vs-prism and prism-vs-rail)."""
+        def _run(build_fn):
+            env = {'__name__': 'dais_test'}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            env['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+            build_fn(env)
+            env['spawn'](-288, 0, 0, 0, 's1', sym=False)
+            env['spawn'](288, 0, 0, 180, 's2', sym=False)
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'dais.json'
+                env['dump'](str(jpath))
+                return check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+
+        # 1. Two pillars 40u apart standing on a 128u-tall cylinder dais
+        def _two_pillars_on_dais(env):
+            env['cylinder'](0, 0, 192, 0, 128, kind=None, sym=False)
+            env['cylinder'](-44, 0, 24, 128, 384, kind='pillar', sym=False)
+            env['cylinder'](44, 0, 24, 128, 384, kind='pillar', sym=False)
+
+        res_dais = _run(_two_pillars_on_dais)
+        self.assertTrue(
+            any('pillar' in p and 'z=128' in p and 'dist 4' in p for p in res_dais),
+            res_dais,
+        )
+
+        # 2. Pillar 40u from a rail on an octagonal raised platform (z=0..128)
+        def _pillar_rail_on_octagon(env):
+            env['cylinder'](0, 0, 192, 0, 128, sides=8, kind=None, sym=False)
+            env['fill']((0, -96, 16, 96), 128, 160, 'rail', sym=False)
+            env['prism']([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 128, 384, kind='pillar', sym=False)
+
+        res_oct = _run(_pillar_rail_on_octagon)
+        self.assertTrue(
+            any('pillar' in p and 'rail' in p and 'z=128' in p and '40.0' in p for p in res_oct),
+            res_oct,
+        )
+
+        # 3. Two pillars 40u apart standing on a raised curved_wall() balcony (z=0..96)
+        def _pillars_on_curved_balcony(env):
+            env['curved_wall'](0, -128, 160, 288, 30, 150, 0, 96, segs=6, sym=False)
+            env['prism']([(-44, 80), (-20, 80), (-20, 104), (-44, 104)], 96, 384, kind='pillar', sym=False)
+            env['prism']([(20, 80), (44, 80), (44, 104), (20, 104)], 96, 384, kind='pillar', sym=False)
+
+        res_curv = _run(_pillars_on_curved_balcony)
+        self.assertTrue(
+            any('pillar' in p and 'z=96' in p and '40.0' in p for p in res_curv),
+            res_curv,
+        )
+
+        # 4. Control: pillars 72u apart on the same 128u dais pass cleanly
+        def _wide_pillars_on_dais(env):
+            env['cylinder'](0, 0, 192, 0, 128, kind=None, sym=False)
+            env['cylinder'](-60, 0, 24, 128, 384, kind='pillar', sym=False)
+            env['cylinder'](60, 0, 24, 128, 384, kind='pillar', sym=False)
+
+        self.assertEqual(_run(_wide_pillars_on_dais), [])
+
     def test_bridge_meeting_rotunda_wall_and_spiral_stair_top(self):
         """A bridge deck meeting a rotunda() wall or the top of a spiral stair (Spillway probe
         repro) must produce 0 prism separation warnings, while a detached low bridge 32u from a
