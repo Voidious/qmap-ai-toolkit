@@ -7952,6 +7952,35 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
     """
     if not json_pushes:
         return [], 0
+
+    def _dest_only(spec, dx, dy, dz):
+        """True when an upper brush of a push chain can only be entered from its destination's side."""
+        starts = spec.get('start_positions') or ()
+        if not starts or abs(starts[0][2] - dz) > max_z:
+            return False
+        cx_s, cy_s = spec['center']
+        mn_s, mx_s = spec['mn'], spec['mx']
+        # Standalone fans, wall vents, and wind tunnels have no active push brush below them:
+        # their direct launch counts.
+        if not any(
+            o_ is not spec
+            and o_.get('status') != 'skipped_spawnflags'
+            and o_['mn'][2] < mn_s[2] - 1.0
+            and all(o_['mn'][k_] < mx_s[k_] + 16.0 and o_['mx'][k_] > mn_s[k_] - 16.0 for k_ in (0, 1))
+            for o_ in pad_specs
+        ):
+            return False
+        dx_c, dy_c = dx - cx_s, dy - cy_s
+        if math.hypot(dx_c, dy_c) <= 1.0:
+            return all(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+        return (
+            all((sx_ - cx_s) * dx_c + (sy_ - cy_s) * dy_c > 1e-3 for sx_, sy_, _ in starts)
+            or (
+                all(not (mn_s[0] <= sx_ <= mx_s[0] and mn_s[1] <= sy_ <= mx_s[1]) for sx_, sy_, _ in starts)
+                and any(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+            )
+        )
+
     misses = []
     used = set()
     checked = 0
@@ -7998,31 +8027,15 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
-        starts = spec.get('start_positions') or ()
-        if z1_opt is not None and starts and abs(starts[0][2] - dz) <= max_z:
-            cx_s, cy_s = spec['center']
-            mn_s, mx_s = spec['mn'], spec['mx']
-            dx_c, dy_c = dx - cx_s, dy - cy_s
-            d_len = math.hypot(dx_c, dy_c)
-            if d_len <= 1.0:
-                dest_only = all(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
-            else:
-                dest_only = (
-                    all((sx_ - cx_s) * dx_c + (sy_ - cy_s) * dy_c > 1e-3 for sx_, sy_, _ in starts)
-                    or (
-                        all(not (mn_s[0] <= sx_ <= mx_s[0] and mn_s[1] <= sy_ <= mx_s[1]) for sx_, sy_, _ in starts)
-                        and any(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
-                    )
-                )
-            if dest_only:
-                # The only floor this brush can be entered from is on its own destination side, so
-                # its direct launch proves nothing: judge the ride delivered by a lower chain brush.
-                def _fed_err(f_):
-                    pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
-                    return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
-                fed = [pad_specs[f_] for f_ in spec.get('fed_by', ())]
-                spec = dict(min(fed, key=_fed_err)) if fed else dict(
-                    spec, land_pos=None, step_off_positions=None, status='dest_only_source')
+        if z1_opt is not None and _dest_only(spec, dx, dy, dz):
+            # The only floor this brush can be entered from is on its own destination side, so
+            # its direct launch proves nothing: judge the ride delivered by a lower chain brush.
+            def _fed_err(f_):
+                pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
+                return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
+            fed = [pad_specs[f_] for f_ in spec.get('fed_by', ())]
+            spec = dict(min(fed, key=_fed_err)) if fed else dict(
+                spec, land_pos=None, step_off_positions=None, status='dest_only_source')
         step_off = spec.get('step_off_positions')
         if step_off:
             # Purely vertical lift: passes when any reachable bordering ledge cell covers the

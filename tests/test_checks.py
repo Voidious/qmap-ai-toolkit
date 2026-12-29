@@ -3828,6 +3828,36 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual(res_flat['_check']['pad_misses'], [])
             self.assertEqual(res_flat['_check']['pads_checked'], 1)
 
+            def _pads(tag, solids, brushes, spawns):
+                meta = {'triggers': []}
+                for (x0, y0, z0, x1, y1, z1), ang, spd, dst in brushes:
+                    tr = {'classname': 'trigger_push', 'rect': [x0, y0, x1, y1], 'z0': z0, 'z1': z1,
+                          'keys': {'angles': ang, 'speed': spd}}
+                    if dst is not None:
+                        tr.update(dest=dst, simulate=True)
+                    meta['triggers'].append(tr)
+                bsp = pathlib.Path(td) / f'pv_{tag}.bsp'
+                mj = pathlib.Path(td) / f'pv_{tag}.json'
+                mj.write_text(json.dumps(meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp, bounds=c_bounds, solid_boxes=solids, spawns=spawns,
+                    extra_ents=[{'classname': 'trigger_push', 'model': f'*{k + 1}', 'angles': b[1], 'speed': str(b[2])}
+                                for k, b in enumerate(brushes)],
+                    submodel_boxes=[b[0] for b in brushes],
+                )
+                return self._run_check(bsp, map_json=str(mj))[0]['_check']
+
+            # Standalone wall vents (flush 16/24/32u deep) and fans sunk 16u into a wall can only
+            # be entered from their front, which is also their destination side. With no active
+            # push brush below them, their direct launch counts.
+            wall_west = [(-256, -192, 0, 0, 192, 448)]
+            vent_spawns = [(60, -150, 24), (340, 150, 24)]
+            for tag_v, x0_v, x1_v in (('vent16', 0, 16), ('vent24', 0, 24), ('vent32', 0, 32), ('sunk16', -16, 16)):
+                chk_v = _pads(tag_v, wall_west,
+                              [((x0_v, -32, 0, x1_v, 32, 64), '-30 360 0', 40, [216, 0, 0])],
+                              vent_spawns)
+                self.assertEqual((chk_v['pads_checked'], chk_v['pad_misses']), (1, []), tag_v)
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):
