@@ -798,6 +798,25 @@ push_volume((64, 32, 128, 96), 240, 288, '0 180 0', 450)
         with self.assertRaises(ValueError):
             pv((0, 0, 64, 64), 0, 64, -1, 500, dest=(10, 20), sym=False)
 
+    def test_pick_spawns_avoids_push_volume(self):
+        import pick_spawns
+        ns = _load_template('none', layout_src="""
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+push_volume((-64, -64, 64, 64), 0, 200, -1, 500, dest=(224, 0, 192), sym=False)
+push_volume((-224, 160, -160, 224), 0, 128, -1, 500, spawnflags=2048, sym=False)
+""", items_src='')
+        data = _dump_template_data(ns)
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 0, 0, 0))
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 80, 80, 0))
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 80, 0, 192))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 160, 0, 0))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 0, 0, 256))
+        # Destination landing spot is avoided at its floor, not unrelated floors
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 200, 0, 192))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 200, 0, 0))
+        # NOT_DEATHMATCH (2048) push triggers do not exclude MP spawns
+        self.assertFalse(pick_spawns._tele_push_too_close(data, -192, 192, 0))
+
     def test_curved_stairs_solid_lower_open_upper_groups_and_symmetry(self):
         # 1. 14-step spiral (like Spillway): solid lower steps up to clearance=64, open upper steps
         #    thick=16, all sharing one prism_groups ID; works on Q1 and Q2.

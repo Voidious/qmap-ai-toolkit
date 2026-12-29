@@ -239,6 +239,25 @@ def _tele_push_too_close(d, x, y, z, *, is_q2=False, pad_centers=()):
         for t in d.get('teleports', ()) + d.get('pushes', ())
     ):
         return True
+    spawn_head = float(games.Q2.standing_height + Q2_SPAWN_Z_OFFSET) if is_q2 else float(games.QW.standing_height)
+    for tr in d.get('triggers', ()):
+        if tr.get('classname') != 'trigger_push' or 'rect' not in tr:
+            continue
+        tkeys = tr.get('keys') or {}
+        if int(tkeys.get('spawnflags', 0) or 0) & 2048:  # NOT_DEATHMATCH
+            continue
+        r = tr['rect']
+        # push_volume() shafts have no pad: keep spawns 96u off the centre (as for jumppads) and
+        # always outside the brush, at any floor the volume passes (plus 96u off dest at its floor).
+        if tr['z0'] < z + spawn_head and tr['z1'] > z and (
+                math.dist((x, y), ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)) < 96
+                or (r[0] - 32 < x < r[2] + 32 and r[1] - 32 < y < r[3] + 32)):
+            return True
+        dest = tr.get('dest')
+        if (isinstance(dest, (list, tuple)) and len(dest) >= 3
+                and float(dest[2]) < z + spawn_head and z < float(dest[2]) + 56.0
+                and math.dist((x, y), (float(dest[0]), float(dest[1]))) < 96):
+            return True
     if not is_q2:
         for t in d.get('teleports', ()):
             if len(t) < 6:
