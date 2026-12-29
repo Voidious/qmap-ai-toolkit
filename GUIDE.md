@@ -29,7 +29,7 @@ template/               START HERE for a new map
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, off-grid stairs(), clip() / PLAYERCLIP & stairs(..., clip=True),
                         aligned one-way & two-way slipgates, tele_pit() [recessed depth & inset=]/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+                        keys/sigils/gates/secret_door/button/triggers, point_light(color=...) overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
@@ -332,23 +332,23 @@ when a layout has collapsed into packed medium-height boxes:
   * `primary=True` on a theme's main tall `carve()` pins `ZONE_FLOOR` (and auto-defaulted wall
     bands/grammar) regardless of carve order so one theme can span multiple tiers cleanly without
     tripping `zone_floor_warnings()`.
-  * `diag_ramp(..., thick=16)` builds suspended axial or diagonal ramps you can walk underneath
-    (keep `>= 64u` clearance under the slab, e.g. climbing from `z=128` to `z=256` over a `z=0`
-    floor).
+  * `diag_ramp(..., thick=16, apron='both')` builds suspended angled ramps you can walk under
+    (keep `>= 64u` clearance below; at 45° and `128u` wide, place each end centre `~45u` from the
+    deck edge).
 
-**Worked example** (drop into `template/_layout.py` and clear the demo `template/_items.py` —
-offset wings, 3 levels `0/128/256`, open-fronted `128u` galleries, a suspended
-`diag_ramp(..., thick=16)`, and a `128u` link opening into `448u`/`512u` halls; compiles leak-free,
-passes `check.py` and `vprofile.py --check`, `footprint_fill = 0.48`, `headroom = 128/240/512`,
+**Worked example** (drop into `template/_layout.py` and clear `template/_items.py` — offset
+wings, `0/128/256` tiers, `128u` open galleries, angled
+`diag_ramp(..., thick=16, apron='both')`, and a `128u` link into `448u`/`512u` halls; leak-free,
+passes `check.py` and `vprofile.py --check`, `footprint_fill = 0.47`, `headroom = 128/240/512`,
 `ratio = 4.0`):
 
 ```python
-carve((-512, -128, -192, 512), 0, 448, 'hall', primary=True, strip=10**6) # 448u west hall
-carve((-640, -64, -512, 384), 128, 256, 'hall')                           # 128u open-fronted gallery
+carve((-512, -128, -192, 576), 0, 448, 'hall', primary=True, strip=10**6) # 448u west hall
+carve((-640, -64, -512, 448), 128, 256, 'hall')                           # 128u open-fronted gallery
 stairs(-512, -64, -384, 192, 'y', 0, 128, clip=True)                      # 0 -> 128
 fill((-512, 192, -384, 256), 112, 128, None)                              # 128 landing (open below)
-fill((-512, 384, -192, 512), 240, 256, None)                              # 256 upper deck
-diag_ramp(-448, 256, -448, 384, 128, 128, 256, thick=16)                  # suspended ramp: walk under
+fill((-512, 448, -192, 576), 240, 256, None)                              # 256 upper deck
+diag_ramp(-467, 301, -365, 403, 128, 128, 256, thick=16, apron='both')    # 45° suspended (~45u inset)
 carve((-192, -128, 192, 0), 0, 128, 'hall')                               # tight 128u link -> tall halls
 carve((192, -512, 512, 128), 0, 512, 'east', primary=True, strip=10**6)   # 512u east hall
 carve((512, -384, 640, 128), 128, 256, 'east')                            # 128u open-fronted gallery
@@ -358,14 +358,14 @@ carve((512, -128, 640, 128), 128, 384, 'east')                            # stai
 stairs(512, -128, 640, 128, 'y', 128, 256, base=128, clip=True)
 carve((192, 128, 640, 256), 256, 384, 'east')                             # 128u upper gallery (256)
 carve((-192, 128, 192, 256), 256, 384, 'hall')                            # 128u upper bridge (256)
-fill((-320, 128, -192, 384), 240, 256, None)                              # open-fronted 256 catwalk
-room_lamps((-512, -128, -192, 512), 448, step=256, value=480)
+fill((-320, 128, -192, 448), 240, 256, None)                              # open-fronted 256 catwalk
+room_lamps((-512, -128, -192, 576), 448, step=256, value=480)
 room_lamps((192, -512, 512, 128), 512, step=256, value=500)
-for _r, _c in (((-640, -64, -512, 384), 256), ((-192, -128, 192, 0), 128),
+for _r, _c in (((-640, -64, -512, 448), 256), ((-192, -128, 192, 0), 128),
                ((512, -384, 640, 128), 256), ((-192, 128, 640, 256), 384)):
     room_lamps(_r, _c, step=256, value=300)
-spawn(-256, 448, 256, 270, 'w_hi')
-spawn(-448, 448, 0, 270, 'w_lo')
+spawn(-256, 512, 256, 270, 'w_hi')
+spawn(-448, 512, 0, 270, 'w_lo')
 spawn(256, -448, 0, 90, 'e_lo')
 spawn(64, 192, 256, 180, 'e_hi')
 ```
@@ -1664,7 +1664,7 @@ balance**.
   prism, or axial clip ramp — Q1 `clip` in `worldspawn`, Q2 `PLAYERCLIP|DETAIL` + `NODRAW`,
   symmetry-aware), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
-  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `ambient` (positional
+  point lights with `LIGHT_SCALE` and `color=` — not `_color=`), `ambient` (positional
   ambient soundscapes: Q1 `ambient_*` / Q2 `target_speaker` with symmetry & validation), `spawn`,
   `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
@@ -1728,8 +1728,8 @@ balance**.
     walls, room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
     fixtures, non-overlap with active `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers
     and 64×64 pads, catching instant re-trigger loops), and exit runway / drop margins on every
-    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
-    `height + 16` arch crown clears the ceiling/cornice),
+    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Default `height=128` needs `144u` headroom (`height + 16` crown), so in a
+    `128u` gallery pass `height=96` (`80` in `96–112u` rooms) or raise the end bay;
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.

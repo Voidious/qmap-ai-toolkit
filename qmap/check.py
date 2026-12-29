@@ -1127,12 +1127,16 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     their midpoint) from the step to the wall stay within 4u of the staircase's other steps (a
     stair running past the wall's end),
     and against their mounted backing walls (including grid wall cells sealed behind a touched
-    structural wall prism or its prism_group) / upper landing faces, while freestanding obstacles
+    structural wall prism or its prism_group) / upper landing faces (including 'bridge' decks
+    met directly or through an abutting kind='bridge' landing prism), while freestanding obstacles
     (e.g. pillars, crates), unattached walls, and separate staircases within min_sep are still
     flagged. Wall-attached structural prisms
-    (kind None, e.g. chamfer() / diag_wall()) are allowed flush contact with their mounting wall
-    half-planes and edge/vertex contact with another structural prism without interior overlap;
-    freestanding prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0.
+    (kind None, e.g. chamfer() / diag_wall() / rotunda()) are allowed flush contact with their
+    mounting wall half-planes, flush 'rail'/'bridge' runs meeting them with no air gap, and
+    edge/vertex contact with another structural prism without interior overlap; freestanding
+    prisms (e.g. 'pillar', 'crate') fail at dist < min_sep including 0. Each flagged gap must
+    have a walkable floor at that height locally in or beside the gap (not borrowed from an
+    unrelated ramp or stair elsewhere in the prism's padded bounding box).
     """
     prisms = d.get('prisms', [])
     if not prisms:
@@ -1497,23 +1501,41 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         )
 
     # For each staircase component, collect upper-landing grid cells behind an exposed landing
-    # face touched by a landing-height step of the stair (handles angled/curved stairs meeting
-    # an axial landing cleanly without exempting freestanding walls or room side walls under a
-    # gallery that share the landing's top height).
-    stair_mount_mats = (None, 'wall', 'ramp', 'stair', 'stair_step', 'flank')
+    # face touched by a landing-height step of the stair (or by a landing-height kind='bridge'
+    # prism meeting the stair's top) so angled/curved stairs meeting an axial or bridge landing
+    # pass cleanly without exempting freestanding walls or room side walls under a gallery that
+    # share the landing's top height.
+    stair_mount_mats = (None, 'wall', 'ramp', 'stair', 'stair_step', 'flank', 'bridge')
+    bridge_idxs = [idx for idx, (_, _, _, kind) in enumerate(prisms) if kind == 'bridge']
     stair_landing_cells = {}
     for comp_id, members in stair_comp_members.items():
-        cx0 = min(meta[m][0] for m in members)
-        cy0 = min(meta[m][1] for m in members)
-        cx1 = max(meta[m][2] for m in members)
-        cy1 = max(meta[m][3] for m in members)
+        # Include any kind='bridge' prism abutting a step of this staircase at landing height
+        # (e.g. a curved landing slab bridging a spiral stair's top step to an axial bridge deck).
+        landing_prisms = list(members)
+        for b_idx in bridge_idxs:
+            Pb, bz0, bz1, _ = prisms[b_idx]
+            bx0_, by0_, bx1_, by1_, _, _ = meta[b_idx]
+            for m_idx in members:
+                Pm, mz0, mz1, _ = prisms[m_idx]
+                if abs(bz1 - mz1) > STEP or bz0 >= mz1 or bz1 <= mz0:
+                    continue
+                mx0, my0, mx1, my1, _, _ = meta[m_idx]
+                if bx1_ + 2.0 < mx0 or bx0_ - 2.0 > mx1 or by1_ + 2.0 < my0 or by0_ - 2.0 > my1:
+                    continue
+                if poly_poly_dist(Pb, Pm) <= 2.0 + 1e-6:
+                    landing_prisms.append(b_idx)
+                    break
+        cx0 = min(meta[m][0] for m in landing_prisms)
+        cy0 = min(meta[m][1] for m in landing_prisms)
+        cx1 = max(meta[m][2] for m in landing_prisms)
+        cy1 = max(meta[m][3] for m in landing_prisms)
         pad_ = min_sep + C
         ci0 = max(0, int((cx0 - pad_ - XMIN) // C))
         ci1 = min(NX, int((cx1 + pad_ - XMIN) // C) + 1)
         cj0 = max(0, int((cy0 - pad_ - YMIN) // C))
         cj1 = min(NY, int((cy1 + pad_ - YMIN) // C) + 1)
         landing_seeds = set()
-        for m_idx in members:
+        for m_idx in landing_prisms:
             Pm, mz0, mz1, _ = prisms[m_idx]
             mx0, my0, mx1, my1, _, _ = meta[m_idx]
             si0 = max(ci0, int((mx0 - C - XMIN) // C))
@@ -1560,7 +1582,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 else:
                     fy = by + (C if dj > 0 else 0)
                     s0, s1, lim = (bx, fy), (bx + C, fy), dj * fy
-                for m_idx in members:
+                for m_idx in landing_prisms:
                     Pm, mz0, mz1, _ = prisms[m_idx]
                     if abs(lb - mz1) > STEP or mz0 >= lb:
                         continue
@@ -1577,22 +1599,103 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
             )
         }
 
+    def _floor_near_gap(Pa, pa_bbox, Pb, pb_bbox, dist, f_cells):
+        """Return True if at least one walkable cell in f_cells lies in or immediately beside
+        the narrow gap between Pa and Pb (within max(dist, 24) of both and sum <= max(dist + C, 46))."""
+        lim_each = max(dist, 24.0) + 1e-6
+        lim_sum = max(dist + C, 46.0) + 1e-6
+        ax0, ay0, ax1, ay1 = pa_bbox
+        bx0, by0, bx1, by1 = pb_bbox
+        rx0 = max(ax0, bx0) - lim_each - C
+        rx1 = min(ax1, bx1) + lim_each + C
+        ry0 = max(ay0, by0) - lim_each - C
+        ry1 = min(ay1, by1) + lim_each + C
+        for fi, fj in f_cells:
+            fx = XMIN + fi * C
+            fy = YMIN + fj * C
+            if fx + C < rx0 or fx > rx1 or fy + C < ry0 or fy > ry1:
+                continue
+            fbox = [(fx, fy), (fx + C, fy), (fx + C, fy + C), (fx, fy + C)]
+            da = poly_poly_dist(fbox, Pa)
+            if da > lim_each:
+                continue
+            db = poly_poly_dist(fbox, Pb)
+            if db <= lim_each and da + db <= lim_sum:
+                return True
+        return False
+
+    def _seg_filled_by_cells(Pa, Pb, comp_cells, wall_ids):
+        """Return True if a shortest segment between Pa and Pb has no open air along its
+        interior (every interior sample lies inside comp_cells or one of wall_ids)."""
+        best_d = 1e18
+        best_seg = None
+        for x, y in Pa:
+            qx, qy = _closest_pt_on_poly(Pb, x, y)
+            dd = math.hypot(x - qx, y - qy)
+            if dd < best_d:
+                best_d = dd
+                best_seg = (x, y, qx, qy)
+        for x, y in Pb:
+            qx, qy = _closest_pt_on_poly(Pa, x, y)
+            dd = math.hypot(x - qx, y - qy)
+            if dd < best_d:
+                best_d = dd
+                best_seg = (qx, qy, x, y)
+        if best_seg is None or best_d <= 1e-6:
+            return True
+        ax, ay, bx, by = best_seg
+        n = max(2, int(best_d // 2.0) + 1)
+        for k in range(1, n):
+            sx = ax + (bx - ax) * k / n
+            sy = ay + (by - ay) * k / n
+            ci = int((sx - XMIN) // C)
+            cj = int((sy - YMIN) // C)
+            covered = (ci, cj) in comp_cells
+            if not covered:
+                # Sample on a grid line can belong to either adjacent cell in comp_cells.
+                on_x = abs((sx - XMIN) - round((sx - XMIN) / C) * C) <= 1e-5
+                on_y = abs((sy - YMIN) - round((sy - YMIN) / C) * C) <= 1e-5
+                if on_x and (ci - 1, cj) in comp_cells:
+                    covered = True
+                elif on_y and (ci, cj - 1) in comp_cells:
+                    covered = True
+                elif on_x and on_y and (ci - 1, cj - 1) in comp_cells:
+                    covered = True
+            if not covered and any(poly_pt_dist(prisms[w][0], sx, sy) <= 1e-6 for w in wall_ids):
+                covered = True
+            if not covered:
+                return False
+        return True
+
     for idx, (P, z0, z1, kind) in enumerate(prisms):
         if kind == 'bridge':
             continue
         x0, y0, x1, y1, cx, cy = meta[idx]
+        p_bbox = (x0, y0, x1, y1)
         pad = min_sep + C
         i0 = max(0, int((x0 - pad - XMIN) // C))
         i1 = min(NX, int((x1 + pad - XMIN) // C) + 1)
         j0 = max(0, int((y0 - pad - YMIN) // C))
         j1 = min(NY, int((y1 + pad - YMIN) // C) + 1)
-        floors = set()
+        floor_cells = {}
+        TOP = d['TOP']
         for i in range(i0, i1):
             for j in range(j0, j1):
-                for a, b in AIR[i][j]:
-                    if a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP:
-                        floors.add(a)
-        if not floors:
+                # Use air spans with 'diag' prism stand-ins ignored so a 16u 'diag' voxel
+                # over-approximation never hides the real room floor inside a narrow (< 16u) gap
+                # between an angled prism and an obstacle, while keeping non-prism floors local.
+                cur_z = BOT
+                for sa, sb, sm in sorted(cols[i][j]):
+                    if sm == 'diag':
+                        continue
+                    if sa > cur_z:
+                        if cur_z > BOT and sa - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                            floor_cells.setdefault(cur_z, []).append((i, j))
+                    if sb > cur_z:
+                        cur_z = sb
+                if cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                    floor_cells.setdefault(cur_z, []).append((i, j))
+        if not floor_cells:
             continue
         attached_kind = kind is None
         is_stair = kind == 'stair'
@@ -1612,11 +1715,15 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
             qx0, qy0, qx1, qy1, qcx, qcy = meta[jdx]
             if qx1 + min_sep < x0 or qx0 - min_sep > x1 or qy1 + min_sep < y0 or qy0 - min_sep > y1:
                 continue
-            shared_f = [f for f in floors if qz0 < f + HEAD and qz1 > f + STEP]
+            shared_f = [f for f in floor_cells if qz0 < f + HEAD and qz1 > f + STEP]
             if not shared_f:
                 continue
             dist = poly_poly_dist(P, Q)
             if dist < min_sep - 1e-6:
+                q_bbox = (qx0, qy0, qx1, qy1)
+                local_f = [f for f in shared_f if _floor_near_gap(P, p_bbox, Q, q_bbox, dist, floor_cells[f])]
+                if not local_f:
+                    continue
                 if (is_stair and qkind is None) or (attached_kind and qkind == 'stair'):
                     sidx, widx = (idx, jdx) if is_stair else (jdx, idx)
                     peers = group_members.get(groups[widx], [widx]) if groups[widx] is not None else [widx]
@@ -1634,7 +1741,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 qklabel = qkind or 'wall'
                 probs.append(
                     f'prism #{idx} ({klabel} @ {cx:.0f},{cy:.0f}) <-> prism #{jdx} '
-                    f'({qklabel} @ {qcx:.0f},{qcy:.0f}) z={min(shared_f)}: dist {dist:.1f} < {min_sep}'
+                    f'({qklabel} @ {qcx:.0f},{qcy:.0f}) z={min(local_f)}: dist {dist:.1f} < {min_sep}'
                 )
 
         # 2. Prism vs non-prism grid solids (walls, fill() rects, stairs) at each nearby floor.
@@ -1643,7 +1750,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         # when a backing grid wall cell overlapping that band lies completely on its outward side
         # with positive-length collinear face contact. Grouped structural walls (curved_wall /
         # rotunda) and staircase components share their active backing-wall planes per floor band.
-        floor_bands = [(f, max(f + STEP, z0), min(f + HEAD, z1)) for f in sorted(floors)]
+        floor_bands = [(f, max(f + STEP, z0), min(f + HEAD, z1)) for f in sorted(floor_cells)]
         if attached_kind:
             if groups[idx] is not None:
                 mount_sources = group_members.get(groups[idx], [idx])
@@ -1654,16 +1761,20 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         else:
             mount_sources = []
 
-        backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank')
+        backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank', 'bridge')
         stair_exempt_cells = stair_landing_cells.get(stair_comp[idx], ()) if is_stair else ()
         touched_wall_prisms = [w for w in wall_idxs if _stair_touches_wall(idx, w)] if is_stair else ()
         best_grid = None
         for f, zlo, zhi in floor_bands:
+            f_cells = floor_cells[f]
             mounted_planes = []
+            active_walls = []
             for m_idx in mount_sources:
                 _, mz0, mz1, _ = prisms[m_idx]
                 if not is_stair and (mz1 <= zlo or mz0 >= zhi):
                     continue
+                if attached_kind:
+                    active_walls.append(m_idx)
                 for ax, ay, _tx, _ty, _L, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
                     if is_stair:
                         mounted = any(
@@ -1733,7 +1844,59 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         solid_cells[(i, j)] = (m or 'wall', box, b)
                         break
 
+            # For structural wall prisms (kind=None), allow 'rail' and 'bridge' runs that meet the
+            # wall flush (touching directly, running flush along a wall edge mounted by the same
+            # connected run, or backed directly into the wall through that run with no air gap).
+            flush_attach_exempt = set()
+            if attached_kind and active_walls:
+                for attach_mat in ('rail', 'bridge'):
+                    mat_set = {c for c, (m_, _, _) in solid_cells.items() if m_ == attach_mat}
+                    if not mat_set:
+                        continue
+                    visited = set()
+                    for seed in mat_set:
+                        if seed in visited:
+                            continue
+                        comp = set()
+                        cq = deque([seed])
+                        visited.add(seed)
+                        while cq:
+                            ci_, cj_ = cq.popleft()
+                            comp.add((ci_, cj_))
+                            for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                                nb = (ci_ + di_, cj_ + dj_)
+                                if nb in mat_set and nb not in visited:
+                                    visited.add(nb)
+                                    cq.append(nb)
+                        comp_planes = []
+                        for m_idx in active_walls:
+                            for ax, ay, _tx, _ty, _L, enx, eny, mcells in all_edge_mounts.get(m_idx, ()):
+                                if any(mc in comp for mc in mcells):
+                                    comp_planes.append((ax, ay, enx, eny))
+                        touches_wall = bool(comp_planes) or any(
+                            poly_poly_dist(prisms[m_idx][0], solid_cells[c][1]) <= 1e-6
+                            for c in comp for m_idx in active_walls
+                        )
+                        if not touches_wall:
+                            continue
+                        for c in comp:
+                            cbox = solid_cells[c][1]
+                            if poly_poly_dist(P, cbox) <= 1e-6:
+                                flush_attach_exempt.add(c)
+                                continue
+                            if comp_planes and any(
+                                all((u - ax) * enx + (v - ay) * eny >= -1e-6 for u, v in cbox)
+                                and min((u - ax) * enx + (v - ay) * eny for u, v in cbox) <= 1e-6
+                                for ax, ay, enx, eny in comp_planes
+                            ):
+                                flush_attach_exempt.add(c)
+                                continue
+                            if _seg_filled_by_cells(P, cbox, comp, active_walls):
+                                flush_attach_exempt.add(c)
+
             for cell, (mat, box, sb) in solid_cells.items():
+                if cell in flush_attach_exempt:
+                    continue
                 if (attached_kind or is_stair) and mat in backing_mats:
                     if is_stair and (cell, sb) in stair_exempt_cells:
                         continue
@@ -1746,8 +1909,11 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         continue
                 dist = poly_poly_dist(P, box)
                 if dist < min_sep - 1e-6:
+                    bx0_, by0_ = XMIN + cell[0] * C, YMIN + cell[1] * C
+                    if not _floor_near_gap(P, p_bbox, box, (bx0_, by0_, bx0_ + C, by0_ + C), dist, f_cells):
+                        continue
                     if best_grid is None or dist < best_grid[0]:
-                        best_grid = (dist, f, mat, XMIN + cell[0] * C, YMIN + cell[1] * C)
+                        best_grid = (dist, f, mat, bx0_, by0_)
 
         if best_grid is not None:
             dist, f, mat, gx, gy = best_grid

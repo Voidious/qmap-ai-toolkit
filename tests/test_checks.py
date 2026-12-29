@@ -1189,6 +1189,171 @@ class TestPrismSeparation(unittest.TestCase):
             res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
             self.assertEqual(res, [], f'sink={sink}: {res}')
 
+    def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
+        """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
+        meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a
+        detached rail or a U-shaped rail returning 32u away must still be flagged."""
+        # 1. Exact tdm_bellows_b1 East Arcade repro: SE chamfer in Quench Court (z=64..512)
+        #    with East Arcade (z=192..320) rail starting at y=-448 flush into the chamfer.
+        g = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g.carve((352, -448, 896, 0), 64, 512)
+        g.carve((896, -448, 1088, 0), 192, 320)
+        g.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g.fill((896, -448, 912, -128), 192, 224, 'rail')
+        g.spawn(512, -128, 64, 's1')
+        g.spawn(992, -128, 192, 's2')
+        res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+        self.assertEqual(res, [], f'flush chamfer rail should not warn: {res}')
+
+        # Also 24u flush rail on the same chamfer
+        g24 = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g24.carve((352, -448, 896, 0), 64, 512)
+        g24.carve((896, -448, 1088, 0), 192, 320)
+        g24.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g24.fill((896, -448, 912, -128), 192, 216, 'rail')
+        g24.spawn(512, -128, 64, 's1')
+        g24.spawn(992, -128, 192, 's2')
+        res24 = check.check_map(g24.to_dict(), quiet=True)['prism_separation']
+        self.assertEqual(res24, [], f'24u flush chamfer rail should not warn: {res24}')
+
+        # 2. Perpendicular T-junction rail running straight out of the chamfer's east face
+        g_t = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_t.carve((352, -448, 896, 0), 64, 512)
+        g_t.carve((896, -448, 1088, 0), 192, 320)
+        g_t.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_t.fill((896, -384, 1024, -368), 192, 224, 'rail')
+        g_t.spawn(512, -128, 64, 's1')
+        g_t.spawn(992, -128, 192, 's2')
+        self.assertEqual(check.check_map(g_t.to_dict(), quiet=True)['prism_separation'], [])
+
+        # 3. Detached rail 32u away from the chamfer's east face is still flagged
+        g_det = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_det.carve((352, -448, 896, 0), 64, 512)
+        g_det.carve((896, -448, 1088, 0), 192, 320)
+        g_det.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_det.fill((928, -432, 944, -256), 192, 224, 'rail')
+        g_det.spawn(512, -128, 64, 's1')
+        g_det.spawn(992, -128, 192, 's2')
+        res_det = check.check_map(g_det.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('rail' in p and '32.0' in p for p in res_det), res_det)
+
+        # 4. U-shaped rail touching at y=-448 and looping back 32u away at x=928 is still flagged
+        g_u = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_u.carve((352, -448, 896, 0), 64, 512)
+        g_u.carve((896, -448, 1088, 0), 192, 320)
+        g_u.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_u.fill((896, -448, 944, -432), 192, 224, 'rail')
+        g_u.fill((928, -432, 944, -320), 192, 224, 'rail')
+        g_u.spawn(512, -128, 64, 's1')
+        g_u.spawn(992, -128, 192, 's2')
+        res_u = check.check_map(g_u.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('rail' in p and '32.0' in p for p in res_u), res_u)
+
+    def test_pillar_below_high_bridge_with_nearby_ramp_and_same_level_pillar_checks(self):
+        """A pillar far below a bridge deck must not borrow a floor height from an unrelated
+        nearby ramp (tdm_cleft_b1 repro), while a pillar 40u from a rail or deck on the same
+        walkable level must still be flagged."""
+        # 1. tdm_cleft_b1 repro via template primitives: cylinder(-336, 320, 36, -32, 384)
+        #    standing on z=-32 beside a z=176..192 bridge deck with an unrelated diag_ramp nearby.
+        env = {'__name__': 'cleft_repro'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+        env['SYM'] = 'none'
+        env['carve']((-960, 128, -224, 640), -32, 512, 'keep', primary=True, sym=False)
+        env['fill']((-832, 480, -448, 592), 112, 128, 'bridge', sym=False)
+        env['diag_ramp'](-512, 480, -512, 224, 128, 128, 192, thick=16, sym=False)
+        env['fill']((-576, 128, -224, 224), 176, 192, 'bridge', sym=False)
+        env['fill']((-432, 208, -224, 224), 192, 512, None, sym=False)
+        env['cylinder'](-336, 320, 36, -32, 384, sides=12, kind='pillar', sym=False)
+        env['spawn'](-640, 320, -32, 0, 's1', sym=False)
+        env['spawn'](-320, 512, -32, 180, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'cleft_repro.json'
+            env['dump'](str(jpath))
+            d_cleft = json.loads(jpath.read_text())
+        res_cleft = check.check_map(d_cleft, quiet=True)['prism_separation']
+        self.assertEqual(res_cleft, [], f'pillar below high bridge should not warn: {res_cleft}')
+
+        # 2. Positive control: a pillar 40u from a rail on the same walkable level is still flagged
+        g_rail = MiniGrid(-256, 256, -256, 256)
+        g_rail.carve((-192, -192, 192, 192), 0, 256)
+        g_rail.fill((0, -96, 16, 96), 0, 32, 'rail')
+        g_rail.prism([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 0, 256, kind='pillar')
+        g_rail.spawn(-128, 0, 0, 's1')
+        g_rail.spawn(128, 0, 0, 's2')
+        res_rail = check.check_map(g_rail.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('pillar' in p and 'rail' in p and '40.0' in p for p in res_rail), res_rail)
+
+        # 3. Positive control: a pillar 40u from a bridge deck on the same walkable level is flagged
+        g_deck = MiniGrid(-256, 256, -256, 256)
+        g_deck.carve((-192, -192, 192, 192), 0, 256)
+        g_deck.fill((0, -96, 192, 96), 16, 32, 'bridge')
+        g_deck.prism([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 0, 256, kind='pillar')
+        g_deck.spawn(-128, 0, 0, 's1')
+        g_deck.spawn(128, 0, 32, 's2')
+        res_deck = check.check_map(g_deck.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('pillar' in p and 'bridge' in p and '40.0' in p for p in res_deck), res_deck)
+
+    def test_bridge_meeting_rotunda_wall_and_spiral_stair_top(self):
+        """A bridge deck meeting a rotunda() wall or the top of a spiral stair (Spillway probe
+        repro) must produce 0 prism separation warnings, while a detached low bridge 32u from a
+        rotunda wall on a walkable floor is still flagged."""
+        # 1. Exact Spillway probe repro: 12-sided rotunda + 24-sided drum + 14-step spiral stair
+        #    + bridge landing prism + axial rim bridge deck.
+        env = {'__name__': 'spill_repro'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+        env['SYM'] = 'none'
+        env['XMIN'], env['XMAX'] = -256, 1280
+        env['YMIN'], env['YMAX'] = -1280, 256
+        env['NX'] = (env['XMAX'] - env['XMIN']) // env['C']
+        env['NY'] = (env['YMAX'] - env['YMIN']) // env['C']
+        env['cols'] = [[[[env['BOT'], env['TOP'], None]] for _ in range(env['NY'])] for _ in range(env['NX'])]
+        env['theme'] = [[None] * env['NY'] for _ in range(env['NX'])]
+        cx, cy, r = 672, -672, 416
+        env['carve']((960, -992, 1184, -352), 128, 256, 'rim', sym=False, strip=10**6)
+        env['rotunda'](cx, cy, r, -96, 384, 'rot', sides=12, sym=False, openings=(
+            (0.0, 640, 128, 256),
+        ))
+        env['cylinder'](cx, cy, 128, -96, 384, sides=24, kind=None, angle0=0.0, sym=False)
+        def _pt(rad, ang):
+            return (round(cx + rad * math.cos(math.radians(ang)), 2),
+                    round(cy + rad * math.sin(math.radians(ang)), 2))
+        for k in range(14):
+            a, b, z = 135 + 15 * k, 150 + 15 * k, -96 + 16 * (k + 1)
+            env['prism']([_pt(128, a), _pt(288, a), _pt(288, b), _pt(128, b)],
+                         -96 if z <= -16 else z - 16, z, 'stair', sym=False)
+        env['prism']([_pt(128, 345), _pt(288, 345), (960, -746.5), (960, -597.5),
+                      _pt(288, 15), _pt(128, 15)], 112, 128, 'bridge', sym=False)
+        env['fill']((960, -992, 1088, -352), 112, 128, 'bridge', sym=False)
+        env['spawn'](928, -400, -96, 225, 'pit', sym=False)
+        env['spawn'](1136, -900, 128, 180, 'rim', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'spill_repro.json'
+            env['dump'](str(jpath))
+            d_spill = json.loads(jpath.read_text())
+        res_spill = check.check_map(d_spill, quiet=True)['prism_separation']
+        self.assertEqual(res_spill, [], f'Spillway bridge/rotunda/spiral should not warn: {res_spill}')
+
+        # 2. Negative control: detached low bridge deck 32u from a rotunda wall on walkable floor
+        env_bad = {'__name__': 'rot_bad'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env_bad)
+        env_bad['SYM'] = 'none'
+        env_bad['rotunda'](0, 0, 256, 0, 256, 'rot', sides=12, sym=False)
+        env_bad['fill']((160, -64, 224, 64), 16, 32, 'bridge', sym=False)
+        env_bad['spawn'](-128, 0, 0, 0, 's1', sym=False)
+        env_bad['spawn'](0, 128, 0, 270, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'rot_bad.json'
+            env_bad['dump'](str(jpath))
+            d_bad = json.loads(jpath.read_text())
+        res_bad = check.check_map(d_bad, quiet=True)['prism_separation']
+        self.assertTrue(any('bridge' in p for p in res_bad), res_bad)
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

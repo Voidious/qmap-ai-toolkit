@@ -560,6 +560,47 @@ class TestTemplateAnchors(unittest.TestCase):
         phases = {face.shifts[1] for face in faces if face.texture == texture}
         self.assertEqual(phases, {48})
 
+    def test_low_16u_and_24u_rails_zero_texcheck_findings_across_floor_heights(self):
+        """16u and 24u rails (wall-abutting, freestanding, mixed-height, atop bridges, and
+        prism rails) must produce 0 texcheck.py findings at floor heights -32, 0 and 192."""
+        wad_sizes = {
+            'bk_z0_wall': (128, 128), 'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+            'bk_z0_flr': (128, 128), 'bk_z1_flr': (128, 128), 'bk_z2_flr': (128, 128),
+            'bk_z0_ceil': (128, 128), 'bk_z1_ceil': (128, 128), 'bk_z2_ceil': (128, 128),
+            'bk_z0_strp': (16, 16), 'bk_z1_strp': (16, 16), 'bk_z2_strp': (16, 16),
+            'bk_base': (64, 32), 'bk_trim': (64, 16), 'bk_tread': (32, 32),
+            'bk_riser': (32, 16), 'bk_lampbox': (32, 16), 'bk_light': (32, 32), 'bk_wlamp': (32, 32),
+        }
+        core_src = (ROOT / 'template' / '_core.py').read_text()
+        out_src = (ROOT / 'template' / '_out.py').read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'blockout.wad'
+            write_wad(wad, wad_sizes)
+            for flr in (-32, 0, 192):
+                for rail_h in (16, 24, 32):
+                    env = {'__name__': 'rail_test'}
+                    exec(compile(core_src, '_core.py', 'exec'), env)
+                    exec(compile(out_src, '_out.py', 'exec'), env)
+                    env['SYM'] = 'none'
+                    env['carve']((-256, -256, 256, 256), flr, flr + 256, 'hall', primary=True, sym=False)
+                    # Wall-abutting rail + freestanding rail + prism rail
+                    env['fill']((-256, -64, 0, -48), flr, flr + rail_h, 'rail', sym=False)
+                    env['fill']((64, -64, 192, -48), flr, flr + rail_h, 'rail', sym=False)
+                    env['prism']([(-256, 48), (-192, 48), (-192, 64), (-256, 64)],
+                                 flr, flr + rail_h, 'rail', sym=False)
+                    env['spawn'](-128, 128, flr, 0, 's1', sym=False)
+                    env['spawn'](128, 128, flr, 180, 's2', sym=False)
+                    mpath = td / f'rail_{flr}_{rail_h}.map'
+                    jpath = td / f'rail_{flr}_{rail_h}.json'
+                    env['write_map'](str(mpath))
+                    env['dump'](str(jpath))
+                    res = texcheck.audit(mpath, wad_paths=[wad], json_path=jpath)
+                    self.assertEqual(
+                        res['findings'], [],
+                        f'floor={flr} rail_h={rail_h} unexpected findings: {res["findings"]}',
+                    )
+
     def test_panel_tile_fraction_flags_sliced_func_plat_and_optin_inlays(self):
         # Reproduce tdm_canal_b2: 128x96 func_plat with 64x64 cw_lift (2.0 x 1.5 fractional tiling)
         # is flagged by default, clean once fitted (fit=True) or resized to 128x128, ignorable via
