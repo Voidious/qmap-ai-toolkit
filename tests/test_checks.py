@@ -3761,6 +3761,73 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertTrue(res_ch_wl['_check']['spawn_pairs_cut'])
             self.assertEqual(len(res_ch_wl['_check']['pad_misses']), 1)
 
+            # Same weak lower lift with the target ledge flush beside the upper brush: standing on
+            # the destination touches the brush, which must not count as the chain delivering the
+            # player (both near dest x=80 and deeper on the flush ledge x=128).
+            flush_ledge = (32, -192, 0, 384, 192, 192)
+            for tag_fl, dest_fl in (('near', [80, 0, 192]), ('far', [128, 0, 192])):
+                f_meta = json.loads(json.dumps(c_meta))
+                f_meta['triggers'][1]['dest'] = dest_fl
+                bsp_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.bsp'
+                meta_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.json'
+                meta_fl.write_text(json.dumps(f_meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp_fl, bounds=c_bounds, solid_boxes=[flush_ledge],
+                    spawns=[(-128, 0, 24), (272, 0, 216)],
+                    extra_ents=[
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'},
+                        {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                    ],
+                    submodel_boxes=[(-32, -32, 0, 32, 32, 48), c_upper],
+                )
+                res_fl, _ = self._run_check(bsp_fl, map_json=str(meta_fl))
+                self.assertEqual(len(res_fl['_check']['pad_misses']), 1, (tag_fl, res_fl['_check']['pad_misses']))
+                self.assertIn('own destination floor', res_fl['_check']['pad_misses'][0]['reason'])
+
+            # Working chain onto the same flush ledge passes via fed_by (lower brush delivers
+            # player into an upward-east redirect brush that clears the flush z=192 lip)
+            f_ok_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 224,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 224, 'z1': 272,
+                 'keys': {'angles': '-60 360 0', 'speed': 40}, 'dest': [248, 0, 192], 'simulate': True},
+            ]}
+            bsp_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.bsp'
+            meta_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.json'
+            meta_fl_ok.write_text(json.dumps(f_ok_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_fl_ok, bounds=c_bounds, solid_boxes=[flush_ledge],
+                spawns=[(-128, 0, 24), (272, 0, 216)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-60 360 0', 'speed': '40'},
+                ],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 224), (-32, -32, 224, 32, 32, 272)],
+            )
+            res_fl_ok, _ = self._run_check(bsp_fl_ok, map_json=str(meta_fl_ok))
+            self.assertEqual(res_fl_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_fl_ok['_check']['pads_checked'], 1)
+
+            # Standalone flat-floor push_volume with a short dest (96u from center, within 64u of
+            # the pad's +x edge at x=40) has source floor inside/upstream of the brush and must NOT
+            # be falsely rejected as dest_only_source.
+            flat_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 48,
+                 'keys': {'angles': '-20 360 0', 'speed': 20}, 'dest': [96, 0, 0], 'simulate': True},
+            ]}
+            bsp_flat = pathlib.Path(td) / 'pv_flat_boost.bsp'
+            meta_flat = pathlib.Path(td) / 'pv_flat_boost.json'
+            meta_flat.write_text(json.dumps(flat_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_flat, bounds=c_bounds, solid_boxes=[],
+                spawns=[(-128, 0, 24), (256, 0, 24)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-20 360 0', 'speed': '20'}],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 48)],
+            )
+            res_flat, _ = self._run_check(bsp_flat, map_json=str(meta_flat))
+            self.assertEqual(res_flat['_check']['pad_misses'], [])
+            self.assertEqual(res_flat['_check']['pads_checked'], 1)
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):

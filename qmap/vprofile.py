@@ -5680,6 +5680,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             land_pos=land_pos,
             status=status,
         )
+        pad_spec['start_positions'] = [
+            (*map(float, cxy(nodes[s_][0], nodes[s_][1])), float(F[s_])) for s_ in src if F[s_] <= f_start + 0.5
+        ]
         if apex_feet is not None:
             pad_spec['apex_feet'] = round(apex_feet, 1) + 0.0
         if step_off_positions:
@@ -5690,13 +5693,12 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     # Propagate chained launch trajectories to downstream brushes that have no direct source floor
     # (e.g. an elevated horizontal redirect brush entered from a lower vertical lift shaft).
     for j_idx, spec_j in enumerate(pad_specs):
-        if spec_j.get('status') != 'no_source_floor':
-            continue
         feeders = [
             i_idx for i_idx, tset in enumerate(pad_touched)
             if i_idx != j_idx and j_idx in tset and pad_specs[i_idx].get('status') != 'no_source_floor'
         ]
-        if not feeders:
+        spec_j['fed_by'] = feeders
+        if not feeders or spec_j.get('status') != 'no_source_floor':
             continue
         best_i = max(
             feeders,
@@ -7996,6 +7998,31 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
+        starts = spec.get('start_positions') or ()
+        if z1_opt is not None and starts and abs(starts[0][2] - dz) <= max_z:
+            cx_s, cy_s = spec['center']
+            mn_s, mx_s = spec['mn'], spec['mx']
+            dx_c, dy_c = dx - cx_s, dy - cy_s
+            d_len = math.hypot(dx_c, dy_c)
+            if d_len <= 1.0:
+                dest_only = all(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+            else:
+                dest_only = (
+                    all((sx_ - cx_s) * dx_c + (sy_ - cy_s) * dy_c > 1e-3 for sx_, sy_, _ in starts)
+                    or (
+                        all(not (mn_s[0] <= sx_ <= mx_s[0] and mn_s[1] <= sy_ <= mx_s[1]) for sx_, sy_, _ in starts)
+                        and any(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+                    )
+                )
+            if dest_only:
+                # The only floor this brush can be entered from is on its own destination side, so
+                # its direct launch proves nothing: judge the ride delivered by a lower chain brush.
+                def _fed_err(f_):
+                    pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
+                    return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
+                fed = [pad_specs[f_] for f_ in spec.get('fed_by', ())]
+                spec = dict(min(fed, key=_fed_err)) if fed else dict(
+                    spec, land_pos=None, step_off_positions=None, status='dest_only_source')
         step_off = spec.get('step_off_positions')
         if step_off:
             # Purely vertical lift: passes when any reachable bordering ledge cell covers the
@@ -8049,6 +8076,8 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 reason = f'skipped in non-SP mode ({flag_str})'
                 skipped = True
                 checked -= 1
+            elif status == 'dest_only_source':
+                reason = 'only entered from its own destination floor (no lower push delivers a player to it)'
             elif status == 'no_source_floor':
                 reason = 'no walkable floor on pad'
             elif status == 'no_landing_floor':
