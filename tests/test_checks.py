@@ -1481,6 +1481,67 @@ class TestPrismSeparation(unittest.TestCase):
             f'lower-level 32u gap under thin bridge prism should still warn: {res_under}',
         )
 
+    def test_stair_landing_exemption_keeps_lower_floor_gaps(self):
+        """The stair landing exemption must not hide a floor-level gap that runs underneath the
+        landing (even when the opposing ledge is level with the landing)."""
+        def _run(build_fn):
+            env = {'__name__': 'landing_test'}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            env['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+            build_fn(env)
+            env['spawn'](-320, -320, 0, 0, 's1', sym=False)
+            env['spawn'](352, 352, 0, 180, 's2', sym=False)
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'landing.json'
+                env['dump'](str(jpath))
+                return check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+
+        # An L-shaped stair climbs to a thin landing (z=64..80) that crosses the 48u gap between
+        # its low steps and a ledge. The gap is open at z=0 when the ledge is level with the landing.
+        def _under_landing(landing, ledge_top, mirror_x=False):
+            def _poly(pts):
+                if not mirror_x:
+                    return pts
+                return [(-x, y) for x, y in reversed(pts)]
+
+            def _rect(x0, y0, x1, y1):
+                return (-x1, y0, -x0, y1) if mirror_x else (x0, y0, x1, y1)
+
+            def build(env):
+                for k in range(5):
+                    x, y = -160 + 16 * k, -64 + 16 * k
+                    env['prism'](_poly([(x, -64), (x + 16, -64), (x + 16, 32), (x, 32)]),
+                                 8 * k, 8 * k + 8, 'stair', sym=False)
+                    env['prism'](_poly([(-80, y), (16, y), (16, y + 16), (-80, y + 16)]),
+                                 8 * k + 32, 8 * k + 48, 'stair', sym=False)
+                if landing == 'prism':
+                    env['prism'](_poly([(-160, 16), (16, 16), (16, 80), (-160, 80)]), 64, 80, 'bridge', sym=False)
+                else:
+                    env['fill'](_rect(-160, 16, 16, 80), 64, 80, landing, sym=False)
+                env['fill'](_rect(-224, 80, 32, 144), 0, ledge_top, 'wall', sym=False)
+            return build
+
+        for landing, mirror_x in (('prism', False), ('bridge', False), ('wall', False), ('prism', True)):
+            with self.subTest(landing=landing, mirror_x=mirror_x):
+                res = _run(_under_landing(landing, 80, mirror_x=mirror_x))
+                self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res), res)
+
+        # Also check a single-step outer +X landing edge (z=0..32) where naive vertex tie-breaking
+        # would sample the cell just outside the +X boundary of the landing.
+        def _outer_pos_x_edge(env):
+            env['prism']([(144, -64), (160, -64), (160, 32), (144, 32)], 0, 32, 'stair', sym=False)
+            env['prism']([(80, -64), (144, -64), (144, 16), (80, 16)], 32, 48, 'stair', sym=False)
+            env['prism']([(80, -48), (144, -48), (144, 16), (80, 16)], 48, 64, 'stair', sym=False)
+            env['prism']([(80, 0), (144, 0), (144, 16), (80, 16)], 64, 80, 'stair', sym=False)
+            env['prism']([(80, 16), (160, 16), (160, 80), (80, 80)], 64, 80, 'bridge', sym=False)
+            env['fill']((144, 80, 160, 144), 0, 80, 'wall', sym=False)
+
+        res_edge = _run(_outer_pos_x_edge)
+        self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res_edge), res_edge)
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):

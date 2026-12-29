@@ -1633,6 +1633,25 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 return True
         return False
 
+    def _gap_runs_under_landing(Pa, box, top, f):
+        """Return True if the midpoint of the shortest line between Pa and box lies on floor f with
+        walkable headroom below a slab whose top is at the landing height (an open lower floor)."""
+        lines = [(x, y, *_closest_pt_on_poly(box, x, y)) for x, y in Pa]
+        lines += [(*_closest_pt_on_poly(Pa, x, y), x, y) for x, y in box]
+        dists = [math.hypot(ax - bx, ay - by) for ax, ay, bx, by in lines]
+        best = min(dists)
+        if best <= 2.0:
+            return False   # touching: a joint, not a gap
+        tied = [q for q, dd in zip(lines, dists) if dd <= best + 1e-5]
+        mx = sum(0.5 * (ax + bx) for ax, _ay, bx, _by in tied) / len(tied)
+        my = sum(0.5 * (ay + by) for _ax, ay, _bx, by in tied) / len(tied)
+        ci = int((mx - XMIN) // C)
+        cj = int((my - YMIN) // C)
+        spans = cols[ci][cj] if 0 <= ci < NX and 0 <= cj < NY else ()
+        return any(b == top and a >= f + HEAD for a, b, _m in spans) and not any(
+            a < f + HEAD and b > f + STEP for a, b, _m in spans
+        )
+
     def _seg_filled_by_cells(Pa, Pb, comp_cells, wall_ids):
         """Return True if a shortest segment between Pa and Pb has no open air along its
         interior (every interior sample lies inside comp_cells or one of wall_ids)."""
@@ -1921,7 +1940,8 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 if cell in flush_attach_exempt:
                     continue
                 if (attached_kind or is_stair) and mat in backing_mats:
-                    if is_stair and (cell, sb) in stair_exempt_cells:
+                    if ((cell, sb) in stair_exempt_cells
+                            and not _gap_runs_under_landing(P, box, sb, f)):
                         continue
                     if (cell, sb) in bridged_cells and _steps_fill_gap_to_poly(P, box, band_bridged_others):
                         continue
