@@ -5525,13 +5525,24 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                             pos[0] = nxt[0]
                         else:
                             v[0] = v[1] = 0
+                elif pv is not None:
+                    # Slide along and up (or down) the face of a wall or ledge, as the engine's
+                    # move does; prefer the larger horizontal component on corner grazes.
+                    if abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], nxt[2]):
+                        v[1] = 0
+                        pos[0], pos[2] = nxt[0], nxt[2]
+                    elif not S1(pos[0], nxt[1], nxt[2]):
+                        v[0] = 0
+                        pos[1], pos[2] = nxt[1], nxt[2]
+                    elif not S1(nxt[0], pos[1], nxt[2]):
+                        v[1] = 0
+                        pos[0], pos[2] = nxt[0], nxt[2]
+                    else:
+                        v[0] = v[1] = 0
+                        pos[2] = nxt[2]
                 else:
                     v[0] = v[1] = 0
-                    if pv is not None and nxt[2] > pos[2]:
-                        # A brush that pushes up and sideways into a ledge slides the player up its
-                        # face; the push renews v each frame, so the climb has to happen here.
-                        pos[2] = nxt[2]
-                        max_pz = max(max_pz, float(pos[2]))
+                max_pz = max(max_pz, float(pos[2]))
                 continue
             pos = nxt
             if pos[2] > max_pz:

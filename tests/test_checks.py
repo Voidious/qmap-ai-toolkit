@@ -1943,6 +1943,21 @@ class TestTriggerPushReachability(unittest.TestCase):
             res_w = check.check_map(_dump(env_w), game=game, quiet=True)
             self.assertTrue(any('cannot walk to' in p for p in res_w['problems']), (game, res_w['problems']))
 
+            # Angled redirect into a ledge face slides laterally along the face as well as up:
+            # (-30, 30) @ 300 slips off the brush before clearing z=192, (-60, 30) @ 300 makes it.
+            for ang_r, should_reach in (((-30, 30), False), ((-60, 30), True)):
+                env_a = _new_env(f'pv_angled_{game}_{should_reach}', game=game)
+                env_a['carve']((-256, -192, 384, 192), 0, 448, 'shaft', sym=False, strip=10 ** 6)
+                env_a['fill']((32, -192, 384, 192), 0, 192, None, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 0, 160, -1, 600, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 160, 208, ang_r, 300,
+                                     dest=(136, 88, 192), sym=False)
+                env_a['spawn'](-128, 0, 0, 0, 'lo', sym=False)
+                env_a['spawn'](272, 0, 192, 180, 'hi', sym=False)
+                res_a = check.check_map(_dump(env_a), game=game, quiet=True)
+                has_unreach = any('cannot walk to' in p for p in res_a['problems'])
+                self.assertEqual(has_unreach, not should_reach, (game, ang_r, res_a['problems']))
+
 
 class TestBlindPockets(unittest.TestCase):
     def _arena_with_corridor(self, length=320, width=128):
@@ -3936,6 +3951,21 @@ class TestVprofilePushPads(unittest.TestCase):
             ], [(-128, 0, 24), (272, 0, 216)])
             self.assertEqual((chk_ceil['pads_checked'], chk_ceil['pad_misses']), (1, []))
             self.assertEqual(chk_ceil['spawn_pairs_cut'], [])
+
+            # An angled redirect also slides the player sideways along the ledge face: too shallow a
+            # push slips off the end of the brush and back to the floor, a steeper one makes the ledge;
+            # an angled floor wind tunnel brushing a side wall also slides out cleanly.
+            for ang_s, dst_s, cut_s in (('-30 30 0', [136, 88, 192], True), ('-60 30 0', [136, 88, 192], False)):
+                chk_s = _pads('angled_face', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 160), '-90 0 0', 60, None),
+                    ((-32, -32, 160, 32, 32, 208), ang_s, 30, dst_s),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(bool(chk_s['spawn_pairs_cut']), cut_s, (ang_s, chk_s['spawn_pairs_cut']))
+            north_sidewall = (-256, 32, 0, 384, 192, 448)
+            chk_t_wall = _pads('floor_tunnel_wall', [north_sidewall],
+                               [((-64, -32, 0, 64, 32, 64), '0 30 0', 40, [112, 16, 0])],
+                               [(-200, -100, 24), (300, -100, 24)])
+            self.assertEqual((chk_t_wall['pads_checked'], chk_t_wall['pad_misses']), (1, []))
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)

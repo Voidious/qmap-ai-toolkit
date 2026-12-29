@@ -5796,12 +5796,36 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         vz = 0.0
                         if not _push_hull_solid(nx_, ny_, pz):
                             px, py = nx_, ny_
+                        elif pv is not None:
+                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                vy = 0.0
+                                px = nx_
+                            elif not _push_hull_solid(px, ny_, pz):
+                                vx = 0.0
+                                py = ny_
+                            elif not _push_hull_solid(nx_, py, pz):
+                                vy = 0.0
+                                px = nx_
+                            else:
+                                vx = vy = 0.0
+                    elif pv is not None:
+                        if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
+                            vy = 0.0
+                            px, pz = nx_, nz_
+                        elif not _push_hull_solid(px, ny_, nz_):
+                            vx = 0.0
+                            py, pz = ny_, nz_
+                        elif not _push_hull_solid(nx_, py, nz_):
+                            vy = 0.0
+                            px, pz = nx_, nz_
+                        else:
+                            vx = vy = 0.0
+                            pz = nz_
                     else:
                         vx = vy = 0.0
-                        if not _push_hull_solid(px, py, nz_):
-                            pz = nz_
-                            if pz > max_pz:
-                                max_pz = pz
+                        pz = nz_
+                    if pz > max_pz:
+                        max_pz = pz
                     continue
                 px, py, pz = nx_, ny_, nz_
                 if pz > max_pz:
