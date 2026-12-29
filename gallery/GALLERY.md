@@ -123,7 +123,7 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 | **ctf5** (Da Ancient War Grounds) | 2553 (4571) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
 | **ctf2m3** (Spill the Blood) | 2056 (4548) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
 | **ctf8** (Strongbox) | 1771 (3372) | 3.15 / 0.52 / 0.17 | 135 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1598 (2481) | 6.03 / 0.42 / 0.35 | 346 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf3** (DySpHoRiA) | 1595 (2455) | 6.03 / 0.42 / 0.35 | 346 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
 | **ctf4** (Forgotten Mines) | 2443 (4714) | 6.03 / 0.37 / 0.16 | 231 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
 | **ctf6** (Vertigo) | 2811 (6007) | 8.77 / 0.27 / 0.30 | 222 | 7121 / 4950u | 1 | 18.4 / 12.7s (1.22×) | 1 | Yes / Yes | `1.44×` one-way asymmetry (`3.15×` winding maze around close `1572u` flags) |
 | **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
