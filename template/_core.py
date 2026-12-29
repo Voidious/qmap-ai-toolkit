@@ -3404,6 +3404,119 @@ def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setbac
             PUSH_META[idx1] = {'spawnflags': pflags}
 
 
+def _normalize_push_angles(angles):
+    """Parse `angles` for push_volume() into a (pitch, yaw, roll) float triple.
+
+    Accepts a Quake angle scalar (-1 up, -2 down, or horizontal yaw degrees), a 2-/3-sequence
+    (pitch, yaw[, roll]), or a whitespace-separated string ('-90 0 0', '-70 90 0', '-1')."""
+    if isinstance(angles, bool):
+        raise ValueError(f'push_volume angles must not be bool, got {angles!r}')
+    if isinstance(angles, (int, float)):
+        a = float(angles)
+        if not math.isfinite(a):
+            raise ValueError(f'push_volume angles must be finite, got {angles!r}')
+        if a == -1.0:
+            return (-90.0, 0.0, 0.0)
+        if a == -2.0:
+            return (90.0, 0.0, 0.0)
+        return (0.0, a % 360.0, 0.0)
+    if isinstance(angles, str):
+        toks = angles.split()
+        if not toks or len(toks) > 3:
+            raise ValueError(f'push_volume angles string must have 1 to 3 numbers, got {angles!r}')
+        try:
+            vals = [float(t) for t in toks]
+        except ValueError as exc:
+            raise ValueError(f'push_volume angles must be numeric, got {angles!r}') from exc
+        if len(vals) == 1:
+            return _normalize_push_angles(vals[0])
+    elif isinstance(angles, (list, tuple)):
+        if len(angles) not in (2, 3) or any(isinstance(v, bool) for v in angles):
+            raise ValueError(f'push_volume angles sequence must have 2 or 3 numbers, got {angles!r}')
+        try:
+            vals = [float(v) for v in angles]
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'push_volume angles must be numeric, got {angles!r}') from exc
+    else:
+        raise ValueError(f'push_volume angles must be a number, string, or (pitch, yaw[, roll]), got {angles!r}')
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError(f'push_volume angles must be finite, got {angles!r}')
+    p = vals[0]
+    yw = vals[1]
+    rl = vals[2] if len(vals) >= 3 else 0.0
+    if p == 0.0 and rl == 0.0 and yw in (-1.0, -2.0):
+        return (-90.0, 0.0, 0.0) if yw == -1.0 else (90.0, 0.0, 0.0)
+    return (p, yw, rl)
+
+
+def _format_push_angles(pitch, yaw, roll):
+    """Format (pitch, yaw, roll) for trigger_push, normalizing pure east (0, 0, 0) to '0 360 0'
+    so Q1/KTX/Q2 InitTrigger always invokes SetMovedir instead of leaving movedir=(0, 0, 0)."""
+    p = round(float(pitch), 2) + 0.0
+    rl = round(float(roll), 2) + 0.0
+    if abs(p) == 90.0 and rl == 0.0:
+        yw = 0.0
+    else:
+        yw = round(float(yaw) % 360.0, 2) % 360.0 + 0.0
+        if p == 0.0 and rl == 0.0 and yw == 0.0:
+            yw = 360.0
+    return f'{p:g} {yw:g} {rl:g}'
+
+
+def push_volume(rect, z0, z1, angles, speed, dest=None, sym=True, push_once=False, spawnflags=0):
+    """General trigger_push volume spanning rect x [z0, z1] with no floor pad.
+
+    Supports tall vertical air-lift shafts (e.g. z0=-64, z1=240, angles=-1 or '-90 0 0'),
+    horizontal wind tunnels, and multi-brush chains (vertical shaft + top redirect).
+    `speed` is launch speed in u/s (written to trigger_push as speed / 10, matching jumppad()
+    and Q1/Q2 `velocity = movedir * speed * 10`).
+    `angles` accepts a Quake angle scalar (-1 up, -2 down, or yaw degrees), a (pitch, yaw[, roll])
+    tuple, or an angles string ('-90 0 0', '-70 90 0'). Pure east (0, 0, 0) is written as '0 360 0'
+    so Q1/KTX/Q2 InitTrigger never skips SetMovedir.
+    `dest` is the optional intended landing point (dx, dy, dz) verified by vprofile.py --check;
+    leave dest=None on lower brushes of a chain and put dest on the final/top brush (or on a
+    standalone shaft). Works identically on Q1 and Q2 and in all three symmetry modes."""
+    bounds, iz0, iz1 = _trigger_bounds(rect, z0, z1)
+    if isinstance(speed, bool):
+        raise ValueError(f'push_volume speed must be a positive number (in u/s), got {speed!r}')
+    launch_speed = float(speed)
+    if not math.isfinite(launch_speed) or launch_speed <= 0.0:
+        raise ValueError(f'push_volume speed must be positive (in u/s), got {speed!r}')
+    if launch_speed < 150.0:
+        raise ValueError(
+            f'push_volume speed {launch_speed:g} is below 150 u/s and looks like a raw trigger_push key; '
+            f'pass launch speed in u/s (e.g. {launch_speed * 10:g})'
+        )
+    push_speed = round(launch_speed / 10.0, 2)
+    if push_speed == int(push_speed):
+        push_speed = int(push_speed)
+    pitch, yaw, roll = _normalize_push_angles(angles)
+    pflags = _int_spawnflags(spawnflags) | (Q2_PUSH_ONCE if push_once else 0)
+    dst0 = None
+    if dest is not None:
+        if not isinstance(dest, (list, tuple)) or len(dest) != 3:
+            raise ValueError(f'push_volume dest must be a (dx, dy, dz) 3-tuple, got {dest!r}')
+        dst0 = [_num_val(dest[0]), _num_val(dest[1]), _num_val(dest[2])]
+
+    copies = [(bounds, _format_push_angles(pitch, yaw, roll), dst0)]
+    if symmetric(sym):
+        syaw = 0.0 if (abs(pitch) == 90.0 and roll == 0.0) else sym_ang(yaw)
+        sdst = ([_num_val(sym_pt(dst0[0], dst0[1])[0]),
+                 _num_val(sym_pt(dst0[0], dst0[1])[1]),
+                 dst0[2]] if dst0 is not None else None)
+        copies.append((rot(bounds), _format_push_angles(pitch, syaw, roll), sdst))
+
+    for rr, ang_str, dst in copies:
+        keys = {'angles': ang_str, 'speed': push_speed}
+        if pflags:
+            keys['spawnflags'] = pflags
+        entry = dict(classname='trigger_push', rect=rr, z0=iz0, z1=iz1, keys=keys)
+        if dst is not None:
+            entry['dest'] = dst
+            entry['simulate'] = True
+        TRIGGERS.append(entry)
+
+
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor
 STAIRS = []         # (rect, axis, z_from, z_to, rev, run): flights recorded by stairs()
 
@@ -4126,6 +4239,106 @@ def curved_wall(cx, cy, r_in, r_out, a0, a1, z0, z1, segs=8, kind=None, fit_u=Fa
             _emit_curved_wall_one(scx, scy, r_in, r_out, a0 + 180.0, a1 + 180.0, z0, z1, segs, kind, fit_u, u_period)
         else:
             _emit_curved_wall_one(scx, scy, r_in, r_out, 180.0 - a1, 180.0 - a0, z0, z1, segs, kind, fit_u, u_period)
+
+
+def _emit_curved_stairs_one(cx, cy, r_in, r_out, a0, a1, z_from, z_to, n_steps, thick, z_base, clearance, kind):
+    gid = _next_group()
+    dz = z_to - z_from
+    da = (a1 - a0) / n_steps
+    for k in range(n_steps):
+        ak = a0 + da * k
+        ak1 = a0 + da * (k + 1)
+        lo_a, hi_a = (ak, ak1) if da > 0 else (ak1, ak)
+        r_lo, r_hi = math.radians(lo_a), math.radians(hi_a)
+        c0, s0 = math.cos(r_lo), math.sin(r_lo)
+        c1, s1 = math.cos(r_hi), math.sin(r_hi)
+        quad = [
+            (round(cx + r_in * c0, 2), round(cy + r_in * s0, 2)),
+            (round(cx + r_out * c0, 2), round(cy + r_out * s0, 2)),
+            (round(cx + r_out * c1, 2), round(cy + r_out * s1, 2)),
+            (round(cx + r_in * c1, 2), round(cy + r_in * s1, 2)),
+        ]
+        z_top = _num_val(round(z_from + dz * (k + 1) / n_steps, 2))
+        if thick is None:
+            z_bot = z_base
+        else:
+            z_under = _num_val(round(z_top - thick, 2))
+            z_bot = z_under if (z_under - z_base) >= clearance else z_base
+        _add_prism(quad, z_bot, z_top, kind=kind, sym=False, meta={'group': gid})
+
+
+def curved_stairs(cx, cy, r_in, r_out, a0, a1, z_from, z_to, steps=None, step_h=16,
+                  thick=16, base=None, clearance=64, kind='stair', sym=True):
+    """Spiral or curved flight of wedge steps around (cx, cy) between inner radius r_in and outer
+    radius r_out, ascending from z_from at angle a0 to z_to at angle a1 (degrees; a1 > a0 climbs
+    CCW, a1 < a0 climbs CW).
+
+    Lower steps extend solidly down to `base` (default z_from) until open underside clearance
+    reaches `clearance` (default 64u, clearing the 56u Q1/Q2 player hull with zero deceptive
+    38..56u vertical-opening warnings); higher steps are `thick` units thick (default 16u; pass
+    thick=None for all-solid steps). Every step shares a `prism_groups` ID and `kind='stair'` so
+    check.py groups the flight cleanly against flush drums (`cylinder(..., kind=None)`), rotunda
+    walls, and upper landings. Call after carve() / rotunda() of the space it sits in."""
+    if not all(not isinstance(v, bool) and math.isfinite(float(v))
+               for v in (cx, cy, r_in, r_out, a0, a1, z_from, z_to, clearance)):
+        raise ValueError('curved_stairs geometry arguments must be finite numbers')
+    cx, cy = float(cx), float(cy)
+    r_in, r_out = float(r_in), float(r_out)
+    a0, a1 = float(a0), float(a1)
+    z_from, z_to = float(z_from), float(z_to)
+    clearance = float(clearance)
+    if not (0.0 < r_in < r_out):
+        raise ValueError(f'curved_stairs requires 0 < r_in < r_out, got ({r_in}, {r_out})')
+    if a0 == a1:
+        raise ValueError(f'curved_stairs requires a0 != a1, got a0=a1={a0}')
+    if z_to <= z_from:
+        raise ValueError(f'curved_stairs requires z_to > z_from, got ({z_from}, {z_to})')
+    if clearance < 0.0:
+        raise ValueError(f'curved_stairs clearance must be >= 0, got {clearance}')
+    if steps is None:
+        if isinstance(step_h, bool) or not math.isfinite(float(step_h)) or not (0.0 < float(step_h) <= 18.0):
+            raise ValueError(f'curved_stairs step_h must be in (0, 18], got {step_h!r}')
+        n_f = (z_to - z_from) / float(step_h)
+        n_steps = int(round(n_f))
+        if n_steps < 1 or abs(n_f - n_steps) > 1e-6:
+            raise ValueError(
+                f'curved_stairs rise {z_to - z_from:g} is not an integer multiple of step_h={step_h:g}; '
+                f'pass steps=... explicitly'
+            )
+    else:
+        if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+            raise ValueError(f'curved_stairs steps must be a positive int, got {steps!r}')
+        n_steps = steps
+        if (z_to - z_from) / n_steps > 18.0 + 1e-6:
+            raise ValueError(
+                f'curved_stairs step rise {(z_to - z_from) / n_steps:g} exceeds Quake 18u STEPSIZE'
+            )
+    if abs(a1 - a0) / n_steps >= 150.0:
+        raise ValueError(
+            f'curved_stairs per-step sweep {abs(a1 - a0) / n_steps:g} deg must be < 150 deg'
+        )
+    step_rise = (z_to - z_from) / n_steps
+    if thick is not None:
+        if isinstance(thick, bool) or not math.isfinite(float(thick)):
+            raise ValueError(f'curved_stairs thick must be None or a positive number, got {thick!r}')
+        thick = float(thick)
+        if thick < step_rise - 1e-6:
+            raise ValueError(
+                f'curved_stairs thick {thick:g} must be >= step rise {step_rise:g} so open risers seal'
+            )
+    z_base = _num_val(z_from if base is None else base)
+    if z_base > z_from + 1e-6:
+        raise ValueError(f'curved_stairs base {z_base:g} must be <= z_from {z_from:g}')
+
+    _emit_curved_stairs_one(cx, cy, r_in, r_out, a0, a1, z_from, z_to, n_steps, thick, z_base, clearance, kind)
+    if symmetric(sym):
+        scx, scy = sym_pt(cx, cy)
+        if SYM == 'rotate':
+            _emit_curved_stairs_one(scx, scy, r_in, r_out, a0 + 180.0, a1 + 180.0,
+                                    z_from, z_to, n_steps, thick, z_base, clearance, kind)
+        else:
+            _emit_curved_stairs_one(scx, scy, r_in, r_out, 180.0 - a0, 180.0 - a1,
+                                    z_from, z_to, n_steps, thick, z_base, clearance, kind)
 
 
 def _poly_area(pts):

@@ -5412,19 +5412,42 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             v_push = np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -max_velocity, max_velocity)
         PUSH.append((M, v_push, sp_key, (p, yw)))
 
-    def in_push(pos):
-        hit = None
-        for M, v0, _sk, _ang in PUSH:
+    def in_push_idx(pos):
+        hit_i = None
+        hit_v = None
+        for p_i, (M, v0, _sk, _ang) in enumerate(PUSH):
             if (M['mn'][0] - hull_half <= pos[0] <= M['mx'][0] + hull_half and M['mn'][1] - hull_half <= pos[1] <= M['mx'][1] + hull_half
                     and M['mn'][2] - hull_top <= pos[2] <= M['mx'][2] + hull_z):
-                hit = v0
-        return hit
+                hit_i = p_i
+                hit_v = v0
+        return hit_i, hit_v
+
+    def in_push(pos):
+        return in_push_idx(pos)[1]
 
     pad_specs = []
-    for M, v0, sp_key, ang in PUSH:
+    pad_touched = []
+    for p_idx, (M, v0, sp_key, ang) in enumerate(PUSH):
         cx, cy = (M['mn'][0] + M['mx'][0]) / 2, (M['mn'][1] + M['mx'][1]) / 2
         src = [n for n, (i, j, f) in enumerate(nodes) if M['mn'][0] - 8 <= cxy(i, j)[0] <= M['mx'][0] + 8
                and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - head <= f <= M['mx'][2]]
+        if not src:
+            # Trace-verified drop-in fallback for tall shafts inset up to 16u from a bordering ledge
+            # (e.g. a push shaft over lava with no walkable bottom floor).
+            in_m = hull_half + xy_ofs
+            bx0_, by0_, bx1_, by1_ = float(M['mn'][0]), float(M['mn'][1]), float(M['mx'][0]), float(M['mx'][1])
+            for n, (i, j, f) in enumerate(nodes):
+                if not (M['mn'][2] - head <= f <= M['mx'][2]):
+                    continue
+                nx_, ny_ = cxy(i, j)
+                if not (bx0_ - hull_half - 8 <= nx_ <= bx1_ + hull_half + 8
+                        and by0_ - hull_half - 8 <= ny_ <= by1_ + hull_half + 8):
+                    continue
+                tx_ = max(bx0_ + in_m, min(bx1_ - in_m, nx_)) if (bx1_ - bx0_ >= 2.0 * in_m) else cx
+                ty_ = max(by0_ + in_m, min(by1_ - in_m, ny_)) if (by1_ - by0_ >= 2.0 * in_m) else cy
+                pz_ = float(f) + hull_z + 0.5
+                if not S1(tx_, ty_, pz_) and _trace_clear_box(nx_, ny_, pz_, tx_, ty_, pz_):
+                    src.append(n)
         if not src:
             pad_specs.append(dict(
                 mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
@@ -5437,6 +5460,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 land_pos=None,
                 status='no_source_floor',
             ))
+            pad_touched.append(set())
             continue
         f_start = float(min(F[s] for s in src))
         pos = np.array([cx, cy, f_start + hull_z + 1], float)
@@ -5468,9 +5492,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         hit_solid = False
         max_pz = start_z
         moved_xy = False
+        touched_pushes = {p_idx}
         for _ in range(600):
-            pv = in_push(pos)
+            pi_hit, pv = in_push_idx(pos)
             if pv is not None:
+                touched_pushes.add(pi_hit)
                 v = pv.copy()
             v[2] -= g_eff * 0.01
             if abs(v[0]) > 1e-3 or abs(v[1]) > 1e-3:
@@ -5660,6 +5686,35 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             pad_spec['step_off_nodes'] = step_off_nodes
             pad_spec['step_off_positions'] = step_off_positions
         pad_specs.append(pad_spec)
+        pad_touched.append(touched_pushes)
+    # Propagate chained launch trajectories to downstream brushes that have no direct source floor
+    # (e.g. an elevated horizontal redirect brush entered from a lower vertical lift shaft).
+    for j_idx, spec_j in enumerate(pad_specs):
+        if spec_j.get('status') != 'no_source_floor':
+            continue
+        feeders = [
+            i_idx for i_idx, tset in enumerate(pad_touched)
+            if i_idx != j_idx and j_idx in tset and pad_specs[i_idx].get('status') != 'no_source_floor'
+        ]
+        if not feeders:
+            continue
+        best_i = max(
+            feeders,
+            key=lambda i_: (
+                bool(pad_specs[i_].get('step_off_positions')) or pad_specs[i_].get('land_pos') is not None,
+                pad_specs[i_].get('src', 0),
+            ),
+        )
+        feeder = pad_specs[best_i]
+        spec_j['land'] = feeder['land']
+        spec_j['land_pos'] = feeder['land_pos']
+        spec_j['status'] = feeder['status']
+        spec_j['chained_from'] = best_i
+        if 'apex_feet' in feeder:
+            spec_j['apex_feet'] = feeder['apex_feet']
+        if 'step_off_nodes' in feeder:
+            spec_j['step_off_nodes'] = feeder['step_off_nodes']
+            spec_j['step_off_positions'] = feeder['step_off_positions']
     pad_specs.extend(skipped_pad_specs)
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
@@ -7906,6 +7961,7 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
             continue
         checked += 1
         z = float(entry[1])
+        z1_opt = float(entry[6]) if (len(entry) >= 7 and entry[6] is not None) else None
         dx, dy, dz = float(entry[2]), float(entry[3]), float(entry[4])
         jcx = (float(r[0]) + float(r[2])) / 2.0
         jcy = (float(r[1]) + float(r[3])) / 2.0
@@ -7919,8 +7975,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 continue
             dxy = math.hypot(spec['center'][0] - jcx, spec['center'][1] - jcy)
             dz0 = abs(spec['mn'][2] - z)
-            if dxy <= 32.0 and dz0 <= 32.0:
-                key = (spec.get('status') == 'skipped_spawnflags', dxy, dz0)
+            dz1 = abs(spec['mx'][2] - z1_opt) if z1_opt is not None else 0.0
+            if dxy <= 32.0 and dz0 <= 32.0 and dz1 <= 32.0:
+                key = (spec.get('status') == 'skipped_spawnflags', dxy, dz0, dz1)
                 if best_key is None or key < best_key:
                     best_key = key
                     best_idx = idx
@@ -8199,7 +8256,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         monsters_clipped, monsters_checked = [], 0
     else:
         monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
-    json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
+    json_pushes = list(map_data.get('pushes')) if (map_data and isinstance(map_data.get('pushes'), list)) else []
+    if map_data and isinstance(map_data.get('triggers'), list):
+        for tr_ in map_data['triggers']:
+            if not isinstance(tr_, dict) or tr_.get('classname') != 'trigger_push':
+                continue
+            dst_ = tr_.get('dest') if tr_.get('dest') is not None else tr_.get('landing')
+            r_ = tr_.get('rect')
+            if (isinstance(r_, (list, tuple)) and len(r_) == 4
+                    and 'z0' in tr_ and isinstance(dst_, (list, tuple)) and len(dst_) >= 3):
+                json_pushes.append([r_, tr_['z0'], dst_[0], dst_[1], dst_[2], 0, tr_.get('z1')])
+    json_pushes = json_pushes or None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_ramps = map_data.get('ramps') if (map_data and isinstance(map_data.get('ramps'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None

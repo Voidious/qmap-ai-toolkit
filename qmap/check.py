@@ -5580,7 +5580,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         trig_pushes.append((
             bx0, by0, bz0, bx1, by1, bz1,
             _parse_trigger_push_vel(pkeys),
-            _parse_trigger_push_landing(tr_p),
+            None if tr_p.get('simulate') else _parse_trigger_push_landing(tr_p),
         ))
 
     if trig_pushes:
@@ -5658,8 +5658,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 out_s.append((ci_, cj_, f_))
                 return out_s
 
+            def _scan_drop_in(pad_xy):
+                in_m = hull_half
+                cands = _scan(pad_xy)
+                out_d = []
+                for ci_, cj_, f_ in cands:
+                    cx_ = XMIN + ci_ * C + C / 2.0
+                    cy_ = YMIN + cj_ * C + C / 2.0
+                    if bx0_ - 1e-6 <= cx_ <= bx1_ + 1e-6 and by0_ - 1e-6 <= cy_ <= by1_ + 1e-6:
+                        out_d.append((ci_, cj_, f_))
+                        continue
+                    tx_ = (max(bx0_ + in_m, min(bx1_ - in_m, cx_))
+                           if (bx1_ - bx0_ >= 2.0 * in_m) else (bx0_ + bx1_) / 2.0)
+                    ty_ = (max(by0_ + in_m, min(by1_ - in_m, cy_))
+                           if (by1_ - by0_ >= 2.0 * in_m) else (by0_ + by1_) / 2.0)
+                    pz_ = float(f_) + hull_z + 0.5
+                    if not _push_hull_solid(tx_, ty_, pz_) and _push_horiz_clear(cx_, cy_, tx_, ty_, pz_):
+                        out_d.append((ci_, cj_, f_))
+                return out_d
+
             res_s = _scan(0.0)
-            return res_s if res_s else _scan(C / 2.0)
+            if res_s:
+                seen_s = set(res_s)
+                for node_ in _scan_drop_in(C / 2.0):
+                    if node_ not in seen_s:
+                        seen_s.add(node_)
+                        res_s.append(node_)
+                return res_s
+            res_b = _scan(C / 2.0)
+            if res_b:
+                return res_b
+            return _scan_drop_in(hull_half + C / 2.0)
 
         def _push_horiz_clear(x0_, y0_, x1_, y1_, pz_):
             dist_ = math.hypot(x1_ - x0_, y1_ - y0_)
@@ -5813,8 +5842,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if d_out > reach_xy + 1e-6:
                                 continue
                             cand = (ci_, cj_, lf_)
-                            if cand in src_set:
-                                continue
                             pz_land = float(lf_) + hull_z + 0.1
                             # For cells flush against a doorway/shaft side wall (e.g. a 32u-wide
                             # opening), allow shifting the target origin up to 8u toward the shaft
@@ -5868,7 +5895,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         key=lambda n_: math.hypot((XMIN + n_[0] * C + C / 2.0) - sx, (YMIN + n_[1] * C + C / 2.0) - sy),
                     )
                     for s in src:
-                        _add_push_edge(s, rep)
+                        if s != rep:
+                            _add_push_edge(s, rep)
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
@@ -12516,9 +12544,98 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return True
         return not any(a <= z + step_h and b > z + head_h for a, b in PLAYER_AIR[i][j])
 
+    prisms_slot = d.get('prisms') or ()
+    clips_slot = d.get('clips') or ()
+    buttresses_slot = [b for b in (d.get('buttresses') or ()) if len(b) >= 8 and b[7]]
+    _non_diag_air_cache = {}
+
+    def _non_diag_wall_at(ni, nj, z):
+        if not (0 <= ni < NX and 0 <= nj < NY):
+            return True
+        key = (ni, nj)
+        spans = _non_diag_air_cache.get(key)
+        if spans is None:
+            segs = sorted((a, b) for a, b, m in cols[ni][nj] if m != 'diag')
+            col_a, cur_z = [], BOT
+            for a, b in segs:
+                if a > cur_z:
+                    col_a.append((cur_z, a))
+                cur_z = max(cur_z, b)
+            if cur_z < TOP:
+                col_a.append((cur_z, TOP))
+            if clips_slot:
+                col_a = build_player_air([[col_a]], clips_slot, XMIN + ni * C, YMIN + nj * C, C, 1, 1)[0][0]
+            spans = col_a
+            _non_diag_air_cache[key] = spans
+        if not any(a <= z + step_h and b > z + head_h for a, b in spans):
+            return True
+        if buttresses_slot:
+            cx0_, cy0_ = XMIN + ni * C, YMIN + nj * C
+            cx1_, cy1_ = cx0_ + C, cy0_ + C
+            for b_ in buttresses_slot:
+                br_, _sd, bz0_, bz1_ = b_[0], b_[1], b_[2], b_[3]
+                if (bz0_ <= z + head_h and bz1_ > z + step_h
+                        and br_[0] < cx1_ - 1e-6 and br_[2] > cx0_ + 1e-6
+                        and br_[1] < cy1_ - 1e-6 and br_[3] > cy0_ + 1e-6):
+                    return True
+        return False
+
+    def _poly_slice_interval(pts, v_ax, v_val):
+        u_ax = 1 - v_ax
+        us = []
+        n_ = len(pts)
+        for k_ in range(n_):
+            p0, p1 = pts[k_], pts[(k_ + 1) % n_]
+            v0_, v1_ = p0[v_ax], p1[v_ax]
+            if abs(v0_ - v_val) <= 1e-9 and abs(v1_ - v_val) <= 1e-9:
+                us.append(p0[u_ax])
+                us.append(p1[u_ax])
+            elif (v0_ <= v_val <= v1_) or (v1_ <= v_val <= v0_):
+                if abs(v1_ - v0_) > 1e-12:
+                    t_ = (v_val - v0_) / (v1_ - v0_)
+                    us.append(p0[u_ax] + t_ * (p1[u_ax] - p0[u_ax]))
+        return (min(us), max(us)) if us else None
+
+    def _slot_clear_by_prisms(i, j, z, di, dj):
+        if not prisms_slot:
+            return False
+        w_lo = _non_diag_wall_at(i - di, j - dj, z)
+        w_hi = _non_diag_wall_at(i + di, j + dj, z)
+        if w_lo and w_hi:
+            return False
+        u_ax = 0 if di else 1
+        v_ax = 1 - u_ax
+        cell_min = (XMIN + i * C) if u_ax == 0 else (YMIN + j * C)
+        cell_max = cell_min + C
+        u_mid = cell_min + C / 2.0
+        v_mid = (YMIN + j * C + C / 2.0) if u_ax == 0 else (XMIN + i * C + C / 2.0)
+        u_lo = cell_min if w_lo else cell_min - C
+        u_hi = cell_max if w_hi else cell_max + C
+        if u_hi - u_lo < 2.0 * C - 1e-6:
+            return False
+        for pr_ in prisms_slot:
+            pts_, pz0_, pz1_ = pr_[0], pr_[1], pr_[2]
+            if not (pz0_ <= z + head_h and pz1_ > z + step_h):
+                continue
+            iv = _poly_slice_interval(pts_, v_ax, v_mid)
+            if iv is None:
+                continue
+            pu0, pu1 = iv
+            if pu1 <= u_mid:
+                u_lo = max(u_lo, pu1)
+            elif pu0 >= u_mid:
+                u_hi = min(u_hi, pu0)
+            else:
+                return False
+        return (u_hi - u_lo) >= 2.0 * C - 1e-6
+
     slots = set()
     for (i, j, z) in nodes:
-        if any(wall_at(i + di, j + dj, z) and wall_at(i - di, j - dj, z) for di, dj in ((1, 0), (0, 1))):
+        if any(
+            wall_at(i + di, j + dj, z) and wall_at(i - di, j - dj, z)
+            and not _slot_clear_by_prisms(i, j, z, di, dj)
+            for di, dj in ((1, 0), (0, 1))
+        ):
             slots.add((XMIN + i * C, YMIN + j * C, z))
     n_feet = len(d.get('feet', [])) + len(diag_ramps)
     out('stair feet: ' + (f'{len(foot_bad)} PROBLEMS' if foot_bad else f'all {n_feet} clear'))

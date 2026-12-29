@@ -164,6 +164,18 @@ for k, (ax, grid, name) in enumerate(panels):
         ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=pc, ec='white', lw=1, zorder=6))
         ax.annotate('', xy=(dx, dy), xytext=((r[0] + r[2]) / 2, (r[1] + r[3]) / 2), zorder=7,
                     arrowprops=dict(arrowstyle='-|>', color=pc, lw=1.4, ls='--', connectionstyle='arc3,rad=0.25'))
+    for tr in d.get('triggers', []):
+        if not isinstance(tr, dict) or tr.get('classname') != 'trigger_push' or 'rect' not in tr:
+            continue
+        r, z0, z1 = tr['rect'], tr.get('z0', 0), tr.get('z1', 0)
+        if (not two) or ((z0 < SPLIT) if not upper else (z1 >= SPLIT)):
+            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1],
+                                       fc='#f0f', ec='white', lw=1, alpha=0.65, zorder=6))
+            dst = tr.get('dest')
+            if isinstance(dst, (list, tuple)) and len(dst) >= 2:
+                ax.annotate('', xy=(dst[0], dst[1]), xytext=((r[0] + r[2]) / 2, (r[1] + r[3]) / 2), zorder=7,
+                            arrowprops=dict(arrowstyle='-|>', color='#f0f', lw=1.4, ls='--',
+                                            connectionstyle='arc3,rad=0.25'))
     for r, z in d.get('perches', []):
         if (z >= SPLIT) == upper:
             ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc='none', ec='#ff9ad5', lw=1.5, zorder=6))

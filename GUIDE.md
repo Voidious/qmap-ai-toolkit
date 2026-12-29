@@ -1668,6 +1668,8 @@ balance**.
   ambient soundscapes: Q1 `ambient_*` / Q2 `target_speaker` with symmetry & validation), `spawn`,
   `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
+  `push_volume` (arbitrary-height `trigger_push` volume with no floor pad, optional `dest=` for
+  `vprofile.py --check` validation, and full symmetry/Q1/Q2 support),
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
   takes it only when the rect covers it wholly; pass `seamless=True` for plain repeating
@@ -1919,6 +1921,13 @@ balance**.
     between concentric curved walls (or between a curved baffle and its enclosing `rotunda()` wall)
     so the 32×32 axial player box still has `≥ 64u` effective width against angled facets in
     `vprofile.py --check`.
+  - `curved_stairs(cx, cy, r_in, r_out, a0, a1, z_from, z_to, steps=None, step_h=16, thick=16, base=None, clearance=64)` —
+    spiral or curved wedge flight around `(cx, cy)` ascending from `z_from` at `a0` to `z_to` at
+    `a1` (CCW if `a1 > a0`, CW if `a1 < a0`); lower steps run solid to `base` (`z_from`) while
+    higher steps open underneath once clearance reaches `clearance` (default `64u`, above the
+    `56u` Q1/Q2 hull so zero deceptive-opening warnings fire). All steps share a `prism_groups` ID
+    and `kind='stair'` so flush central drums (`cylinder(..., kind=None)`), rotunda walls, and
+    upper landings pass `check.py` cleanly in all symmetry modes.
   - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
     room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
     perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
@@ -2424,7 +2433,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   a short landing under a low ceiling, move the pad back from the ledge or reduce `setback`.
   Standalone straight-up lifts (`angle=-1` / `angles="-90 0 0"`, without an overhead redirect
   trigger) are modeled by `check.py` and `vprofile.py` via apex height and clear bordering-ledge
-  step-offs; weak, ceiling-blocked, or distant lifts still fail `--check`.
+  step-offs; weak, ceiling-blocked, or distant lifts still fail `--check`. Use
+  `push_volume(rect, z0, z1, angles, speed, dest=None)` (launch speed in u/s, no floor pad) for
+  tall push shafts players can enter partway up or multi-brush vertical+redirect chains (omit
+  `dest` on lower brushes of a chain and put `dest=(dx, dy, dz)` on the final brush or standalone
+  shaft so `vprofile.py --check` validates the landing).
 * Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
   `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`
