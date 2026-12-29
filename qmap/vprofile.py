@@ -8041,6 +8041,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
             return all(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
         return (
             all((sx_ - cx_s) * dx_c + (sy_ - cy_s) * dy_c > 1e-3 for sx_, sy_, _ in starts)
+            # An angled push onto a straight ledge: the ledge is still all on one side of the brush.
+            or (abs(dx_c) >= 0.5 * abs(dy_c) and all((sx_ - cx_s) * dx_c > 1e-3 for sx_, _, _ in starts))
+            or (abs(dy_c) >= 0.5 * abs(dx_c) and all((sy_ - cy_s) * dy_c > 1e-3 for _, sy_, _ in starts))
             or (
                 all(not (mn_s[0] <= sx_ <= mx_s[0] and mn_s[1] <= sy_ <= mx_s[1]) for sx_, sy_, _ in starts)
                 and any(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)

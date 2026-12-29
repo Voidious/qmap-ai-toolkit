@@ -3955,17 +3955,32 @@ class TestVprofilePushPads(unittest.TestCase):
             # An angled redirect also slides the player sideways along the ledge face: too shallow a
             # push slips off the end of the brush and back to the floor, a steeper one makes the ledge;
             # an angled floor wind tunnel brushing a side wall also slides out cleanly.
-            for ang_s, dst_s, cut_s in (('-30 30 0', [136, 88, 192], True), ('-60 30 0', [136, 88, 192], False)):
+            for ang_s, dst_s, n_miss in (('-30 30 0', [136, 88, 192], 1), ('-60 30 0', [136, 88, 192], 0)):
                 chk_s = _pads('angled_face', [flush_ledge], [
                     ((-32, -32, 0, 32, 32, 160), '-90 0 0', 60, None),
                     ((-32, -32, 160, 32, 32, 208), ang_s, 30, dst_s),
                 ], [(-128, 0, 24), (272, 0, 216)])
-                self.assertEqual(bool(chk_s['spawn_pairs_cut']), cut_s, (ang_s, chk_s['spawn_pairs_cut']))
+                self.assertEqual(bool(chk_s['spawn_pairs_cut']), bool(n_miss), (ang_s, chk_s['spawn_pairs_cut']))
+                self.assertEqual(len(chk_s['pad_misses']), n_miss, (ang_s, chk_s['pad_misses']))
             north_sidewall = (-256, 32, 0, 384, 192, 448)
             chk_t_wall = _pads('floor_tunnel_wall', [north_sidewall],
                                [((-64, -32, 0, 64, 32, 64), '0 30 0', 40, [112, 16, 0])],
                                [(-200, -100, 24), (300, -100, 24)])
             self.assertEqual((chk_t_wall['pads_checked'], chk_t_wall['pad_misses']), (1, []))
+
+            # A dead lift under a 45-degree redirect onto an axial ledge (either X or Y) is a miss;
+            # a strong lift passes.
+            north_flush = (-256, 32, 0, 384, 192, 192)
+            for tag_l, ledge_l, spawns_l in (
+                ('x', flush_ledge, [(-128, 0, 24), (272, 0, 216)]),
+                ('y', north_flush, [(0, -128, 24), (160, 128, 216)]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (60, 208, 0)):
+                    chk_a = _pads(f'angled_{tag_l}_{spd_lo}', [ledge_l], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 208, 32, 32, 256), '-45 45 0', 30, [150, 150, 192]),
+                    ], spawns_l)
+                    self.assertEqual(len(chk_a['pad_misses']), n_miss, (tag_l, spd_lo, chk_a['pad_misses']))
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
