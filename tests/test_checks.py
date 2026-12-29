@@ -3830,7 +3830,7 @@ class TestVprofilePushPads(unittest.TestCase):
 
             def _pads(tag, solids, brushes, spawns):
                 meta = {'triggers': []}
-                for (x0, y0, z0, x1, y1, z1), ang, spd, dst in brushes:
+                for (x0, y0, z0, x1, y1, z1), ang, spd, dst, *flags in brushes:
                     tr = {'classname': 'trigger_push', 'rect': [x0, y0, x1, y1], 'z0': z0, 'z1': z1,
                           'keys': {'angles': ang, 'speed': spd}}
                     if dst is not None:
@@ -3841,7 +3841,8 @@ class TestVprofilePushPads(unittest.TestCase):
                 mj.write_text(json.dumps(meta), encoding='utf-8')
                 _write_boxes_room_bsp(
                     bsp, bounds=c_bounds, solid_boxes=solids, spawns=spawns,
-                    extra_ents=[{'classname': 'trigger_push', 'model': f'*{k + 1}', 'angles': b[1], 'speed': str(b[2])}
+                    extra_ents=[{'classname': 'trigger_push', 'model': f'*{k + 1}', 'angles': b[1], 'speed': str(b[2]),
+                                 'spawnflags': str(b[4] if len(b) > 4 else 0)}
                                 for k, b in enumerate(brushes)],
                     submodel_boxes=[b[0] for b in brushes],
                 )
@@ -3908,6 +3909,20 @@ class TestVprofilePushPads(unittest.TestCase):
             ], [(128, -128, 24), (128, 128, 216)])
             self.assertEqual(len(chk_wall_dead['pad_misses']), 1, chk_wall_dead['pad_misses'])
             self.assertIn('own destination floor', chk_wall_dead['pad_misses'][0]['reason'])
+
+            # A chain whose lift is PUSH_ONCE / NOT_DEATHMATCH is dead outside SP, while an
+            # inactive brush on a separated lower storey still does not interfere with an upper vent.
+            for sf_lo, n_miss in ((0, 0), (1, 1), (2048, 1)):
+                chk_once = _pads(f'chain_once_{sf_lo}', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 224), '-90 0 0', 50, None, sf_lo),
+                    ((-32, -32, 224, 32, 32, 272), '-60 360 0', 40, [248, 0, 192]),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(len(chk_once['pad_misses']), n_miss, (sf_lo, chk_once['pad_misses']))
+            chk_storey_once = _pads('storey_once_below', storey_solids, [
+                ((0, -32, 0, 32, 32, 64), '-30 360 0', 40, None, 1),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_storey_once['pads_checked'], chk_storey_once['pad_misses']), (1, []))
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)

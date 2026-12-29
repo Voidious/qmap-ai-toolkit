@@ -5722,8 +5722,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         if 'step_off_nodes' in feeder:
             spec_j['step_off_nodes'] = feeder['step_off_nodes']
             spec_j['step_off_positions'] = feeder['step_off_positions']
+    pad_specs.extend(skipped_pad_specs)
     # Lower brushes of the same shaft: ones whose rising column can reach this brush with no solid
-    # floor or ceiling in between (a push on another storey does not count).
+    # floor or ceiling in between (a push on another storey does not count). Brushes that never
+    # fire outside SP still count, since a chain that starts on one is dead.
     def _shaft_column_clear(spec_i, spec_j):
         (ix0, iy0, iz0), (ix1, iy1, _) = spec_i['mn'], spec_i['mx']
         (jx0, jy0, jz0), (jx1, jy1, _) = spec_j['mn'], spec_j['mx']
@@ -5761,7 +5763,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             i_idx for i_idx, spec_i in enumerate(pad_specs)
             if _shaft_column_clear(spec_i, spec_j)
         ]
-    pad_specs.extend(skipped_pad_specs)
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
         i0 = max(0, int(math.floor((bx0_ - pad_xy - x0) / C)))
