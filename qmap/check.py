@@ -12544,7 +12544,21 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return True
         return not any(a <= z + step_h and b > z + head_h for a, b in PLAYER_AIR[i][j])
 
-    prisms_slot = d.get('prisms') or ()
+    prisms_slot = []
+    for pr_ in (d.get('prisms') or ()):
+        pts_ = pr_[0]
+        if len(pts_) < 3:
+            continue
+        area2 = sum(
+            pts_[k_][0] * pts_[(k_ + 1) % len(pts_)][1] - pts_[(k_ + 1) % len(pts_)][0] * pts_[k_][1]
+            for k_ in range(len(pts_))
+        )
+        ccw = list(reversed(pts_)) if area2 < 0.0 else pts_
+        prisms_slot.append((
+            ccw, pr_[1], pr_[2],
+            min(p_[0] for p_ in ccw), max(p_[0] for p_ in ccw),
+            min(p_[1] for p_ in ccw), max(p_[1] for p_ in ccw),
+        ))
     clips_slot = d.get('clips') or ()
     buttresses_slot = [b for b in (d.get('buttresses') or ()) if len(b) >= 8 and b[7]]
     _non_diag_air_cache = {}
@@ -12580,21 +12594,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     return True
         return False
 
-    def _poly_slice_interval(pts, v_ax, v_val):
-        u_ax = 1 - v_ax
-        us = []
+    def _box_hits_poly(pts, minx, maxx, miny, maxy, x0, y0, x1, y1):
+        """True when a convex CCW polygon and an axis-aligned box overlap (touching is clear)."""
+        if maxx <= x0 + 0.05 or minx >= x1 - 0.05 or maxy <= y0 + 0.05 or miny >= y1 - 0.05:
+            return False
         n_ = len(pts)
         for k_ in range(n_):
-            p0, p1 = pts[k_], pts[(k_ + 1) % n_]
-            v0_, v1_ = p0[v_ax], p1[v_ax]
-            if abs(v0_ - v_val) <= 1e-9 and abs(v1_ - v_val) <= 1e-9:
-                us.append(p0[u_ax])
-                us.append(p1[u_ax])
-            elif (v0_ <= v_val <= v1_) or (v1_ <= v_val <= v0_):
-                if abs(v1_ - v0_) > 1e-12:
-                    t_ = (v_val - v0_) / (v1_ - v0_)
-                    us.append(p0[u_ax] + t_ * (p1[u_ax] - p0[u_ax]))
-        return (min(us), max(us)) if us else None
+            (ax, ay), (bx, by) = pts[k_], pts[(k_ + 1) % n_]
+            ex, ey = bx - ax, by - ay
+            ln = math.hypot(ex, ey)
+            if ln and min((qx - ax) * ey - (qy - ay) * ex for qx in (x0, x1) for qy in (y0, y1)) >= -0.05 * ln:
+                return False
+        return True
 
     def _slot_clear_by_prisms(i, j, z, di, dj):
         if not prisms_slot:
@@ -12603,31 +12614,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         w_hi = _non_diag_wall_at(i + di, j + dj, z)
         if w_lo and w_hi:
             return False
-        u_ax = 0 if di else 1
-        v_ax = 1 - u_ax
-        cell_min = (XMIN + i * C) if u_ax == 0 else (YMIN + j * C)
-        cell_max = cell_min + C
-        u_mid = cell_min + C / 2.0
-        v_mid = (YMIN + j * C + C / 2.0) if u_ax == 0 else (XMIN + i * C + C / 2.0)
-        u_lo = cell_min if w_lo else cell_min - C
-        u_hi = cell_max if w_hi else cell_max + C
-        if u_hi - u_lo < 2.0 * C - 1e-6:
-            return False
-        for pr_ in prisms_slot:
-            pts_, pz0_, pz1_ = pr_[0], pr_[1], pr_[2]
-            if not (pz0_ <= z + head_h and pz1_ > z + step_h):
-                continue
-            iv = _poly_slice_interval(pts_, v_ax, v_mid)
-            if iv is None:
-                continue
-            pu0, pu1 = iv
-            if pu1 <= u_mid:
-                u_lo = max(u_lo, pu1)
-            elif pu0 >= u_mid:
-                u_hi = min(u_hi, pu0)
-            else:
-                return False
-        return (u_hi - u_lo) >= 2.0 * C - 1e-6
+        # Axial width alone overstates a diagonal gap (a 24u-wide 45-degree corridor spans 34u along
+        # x), so ask whether the player's 32x32 box really fits somewhere over this cell's centre.
+        cx, cy = XMIN + i * C + C / 2.0, YMIN + j * C + C / 2.0
+        near = [pr_ for pr_ in prisms_slot
+                if pr_[1] <= z + head_h and pr_[2] > z + step_h
+                and pr_[3] < cx + 2 * C and pr_[4] > cx - 2 * C
+                and pr_[5] < cy + 2 * C and pr_[6] > cy - 2 * C]
+        walls = [(XMIN + a_ * C, YMIN + b_ * C) for a_ in range(i - 2, i + 3) for b_ in range(j - 2, j + 3)
+                 if _non_diag_wall_at(a_, b_, z)]
+        for ox in range(-C, C + 1, 2):
+            for oy in range(-C, C + 1, 2):
+                x0, y0, x1, y1 = cx + ox - C, cy + oy - C, cx + ox + C, cy + oy + C
+                if any(wx < x1 - 1e-6 and wx + C > x0 + 1e-6 and wy < y1 - 1e-6 and wy + C > y0 + 1e-6
+                       for wx, wy in walls):
+                    continue
+                if not any(_box_hits_poly(pr_[0], pr_[3], pr_[4], pr_[5], pr_[6], x0, y0, x1, y1) for pr_ in near):
+                    return True
+        return False
 
     slots = set()
     for (i, j, z) in nodes:

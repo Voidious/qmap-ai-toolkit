@@ -1644,6 +1644,22 @@ class TestPrismSeparation(unittest.TestCase):
         res_pw = check.check_map(_dump(env_pw), quiet=True)
         self.assertTrue(any(s[0] == 0 for s in res_pw['slots']), res_pw['slots'])
 
+        # Narrow 45-degree corridors (< 32*sqrt(2) ~= 45.25u) span >= 32u along x/y individually
+        # yet still block an axis-aligned 32x32 player hull; a 52u diagonal corridor clears it.
+        for width, expect_slots in ((28, True), (40, True), (52, False)):
+            env_dg = _new_env(f'slot_dg_{width}')
+            env_dg['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+            off = width * math.sqrt(2) / 2
+            env_dg['prism']([(-90 + off, -90), (-10 + off, -90), (90 + off, 10), (90 + off, 90)], 0, 128, 'crate', sym=False)
+            env_dg['prism']([(-90 - off, -90), (90 - off, 90), (10 - off, 90), (-90 - off, -10)], 0, 128, 'crate', sym=False)
+            env_dg['spawn'](-160, 160, 0, 0, 's1', sym=False)
+            env_dg['spawn'](160, -160, 0, 180, 's2', sym=False)
+            res_dg = check.check_map(_dump(env_dg), quiet=True)
+            if expect_slots:
+                self.assertGreaterEqual(len(res_dg['slots']), 4, (width, res_dg['slots']))
+            else:
+                self.assertEqual(res_dg['slots'], [], (width, res_dg['slots']))
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
