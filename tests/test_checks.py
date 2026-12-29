@@ -3876,6 +3876,14 @@ class TestVprofilePushPads(unittest.TestCase):
                     if n_miss:
                         self.assertIn('own destination floor', chk3['pad_misses'][0]['reason'])
 
+            # A redirect that pushes up and sideways into the ledge slides the player up its face.
+            chk_face = _pads('ledge_face', [flush_ledge], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 25, [148, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_face['pads_checked'], chk_face['pad_misses']), (1, []))
+            self.assertEqual(chk_face['spawn_pairs_cut'], [])
+
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
 def _convex_poly_hulls(faces, bbox):
