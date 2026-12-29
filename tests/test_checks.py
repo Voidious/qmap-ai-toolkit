@@ -1483,7 +1483,8 @@ class TestPrismSeparation(unittest.TestCase):
 
     def test_stair_landing_exemption_keeps_lower_floor_gaps(self):
         """The stair landing exemption must not hide a floor-level gap that runs underneath the
-        landing (even when the opposing ledge is level with the landing)."""
+        landing (whether level or stepped), and must still cover a deck met through an angled
+        bridge prism landing."""
         def _run(build_fn):
             env = {'__name__': 'landing_test'}
             for fname in ('_core.py', '_out.py'):
@@ -1500,7 +1501,7 @@ class TestPrismSeparation(unittest.TestCase):
                 return check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
 
         # An L-shaped stair climbs to a thin landing (z=64..80) that crosses the 48u gap between
-        # its low steps and a ledge. The gap is open at z=0 when the ledge is level with the landing.
+        # its low steps and a ledge. The gap is open at z=0 whether or not the ledge is level.
         def _under_landing(landing, ledge_top, mirror_x=False):
             def _poly(pts):
                 if not mirror_x:
@@ -1524,9 +1525,15 @@ class TestPrismSeparation(unittest.TestCase):
                 env['fill'](_rect(-224, 80, 32, 144), 0, ledge_top, 'wall', sym=False)
             return build
 
-        for landing, mirror_x in (('prism', False), ('bridge', False), ('wall', False), ('prism', True)):
-            with self.subTest(landing=landing, mirror_x=mirror_x):
-                res = _run(_under_landing(landing, 80, mirror_x=mirror_x))
+        for landing, ledge_top, mirror_x in (
+            ('prism', 72, False),
+            ('prism', 80, False),
+            ('bridge', 80, False),
+            ('wall', 80, False),
+            ('prism', 80, True),
+        ):
+            with self.subTest(landing=landing, ledge_top=ledge_top, mirror_x=mirror_x):
+                res = _run(_under_landing(landing, ledge_top, mirror_x=mirror_x))
                 self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res), res)
 
         # Also check a single-step outer +X landing edge (z=0..32) where naive vertex tie-breaking
@@ -1541,6 +1548,19 @@ class TestPrismSeparation(unittest.TestCase):
 
         res_edge = _run(_outer_pos_x_edge)
         self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res_edge), res_edge)
+
+        # A curved stair meets an axial deck through an angled bridge prism landing: no gap.
+        def _angled_landing(env):
+            def pt(r, a):
+                return (round(r * math.cos(math.radians(a)), 2), round(r * math.sin(math.radians(a)), 2))
+            for k in range(6):
+                a = 10 * k - 40
+                env['prism']([pt(160, a), pt(320, a), pt(320, a + 10), pt(160, a + 10)],
+                             max(0, 8 * k - 8), 8 * k + 8, 'stair', sym=False)
+            env['prism']([pt(160, 20), pt(320, 20), pt(368, 35), pt(160, 35)], 32, 48, 'bridge', sym=False)
+            env['fill']((192, 128, 320, 320), 32, 48, 'bridge', sym=False)
+
+        self.assertEqual(_run(_angled_landing), [])
 
 
 class TestTriggerPushReachability(unittest.TestCase):
