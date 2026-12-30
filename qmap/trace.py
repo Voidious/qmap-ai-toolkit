@@ -28,6 +28,7 @@ from numba import njit
 
 import bsp as bspfile
 import games
+import numba_cache
 
 
 # ------------------------------------------------------------------ constants
@@ -2337,3 +2338,6 @@ def box_solid(
         close_areaportals=close_areaportals,
         include_submodels=include_submodels,
     )
+
+
+numba_cache.bind_module_caches(globals())

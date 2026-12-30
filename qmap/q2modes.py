@@ -1216,4 +1216,6 @@ if HAS_NUMBA:
 
 
 if __name__ == '__main__':
+    if HAS_NUMBA:
+        numba_cache.canonicalize_main_module(globals())
     sys.exit(main())
