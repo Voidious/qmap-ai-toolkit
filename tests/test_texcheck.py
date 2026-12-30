@@ -1647,6 +1647,64 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertEqual(rep_q1['coverage']['skybox_edges'], 0)
             self.assertNotIn('skybox-seam', rep_q1['counts'])
 
+    def test_q2_damaged_png_value_and_syntax_errors(self):
+        import q2tex
+        import zlib
+        from unittest import mock
+
+        def _png_chunk(tag, body):
+            return struct.pack('>I4s', len(body), tag) + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
+
+        ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        z_pixels = zlib.compress(b'\x00' + b'\x80\x80\x80' * 2 + b'\x00' + b'\x80\x80\x80' * 2)
+        damaged_pngs = {
+            'value_error': b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'pHYs', b'\x00\x00'),
+            'syntax_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels[:4])
+                + struct.pack('>I4s', 1, b'\x01\x02\x03\x04') + b'\x00' * 5
+            ),
+        }
+
+        def sample_sky(dx, dy, dz):
+            return np.full(dx.shape + (3,), (120.0, 140.0, 180.0), dtype=np.float64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_dir = root / 'env'
+            tex_dir = root / 'textures' / 'custom'
+            tex_dir.mkdir(parents=True)
+
+            # 1. skybox_seam_checks(): damaged PNG skybox faces (ValueError & SyntaxError)
+            #    emit missing-texture unreadable-face finding and still check remaining 8 edges
+            for label, payload in damaged_pngs.items():
+                with self.subTest(skybox=label):
+                    sky = f'dmg_{label}_'
+                    q2tex.save_q2_skybox(env_dir, sky, sample_sky, size=16, fmt='png')
+                    (env_dir / f'{sky}up.png').write_bytes(payload)
+                    findings, checked = texcheck.skybox_seam_checks(sky, [root])
+                    self.assertEqual(checked, 8)
+                    self.assertEqual([f['code'] for f in findings], ['missing-texture'])
+                    self.assertEqual(findings[0]['face'], 'up')
+                    self.assertIn('unreadable face up', findings[0]['message'])
+
+            # 2. _q2_texture_period(): damaged PNG triggering Pillow ValueError falls back to
+            #    .wal_json when present and returns None when absent
+            (tex_dir / 'damaged_val.png').write_bytes(damaged_pngs['value_error'])
+            self.assertIsNone(texcheck._q2_texture_period('custom/damaged_val', [root]))
+            (tex_dir / 'damaged_val.wal_json').write_text(
+                json.dumps({'width': 128, 'height': 64}), encoding='utf-8',
+            )
+            self.assertEqual(texcheck._q2_texture_period('custom/damaged_val', [root]), (128, 64))
+
+            # 3. _q2_texture_period(): SyntaxError from Pillow also falls back cleanly to .wal_json / None
+            (tex_dir / 'damaged_syn.png').write_bytes(damaged_pngs['syntax_error'])
+            with mock.patch.object(texcheck.Image, 'open', side_effect=SyntaxError('broken PNG file')):
+                self.assertIsNone(texcheck._q2_texture_period('custom/damaged_syn', [root]))
+                (tex_dir / 'damaged_syn.wal_json').write_text(
+                    json.dumps({'width': 64, 'height': 64}), encoding='utf-8',
+                )
+                self.assertEqual(texcheck._q2_texture_period('custom/damaged_syn', [root]), (64, 64))
+
 
 if __name__ == '__main__':
     unittest.main()

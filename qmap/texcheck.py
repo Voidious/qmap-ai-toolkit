@@ -231,7 +231,7 @@ def _q2_texture_period(name, search_paths, png_cache=None, wal_cache=None):
                 if w > 0 and h > 0:
                     period = (int(w), int(h))
                     break
-            except OSError:
+            except (OSError, SyntaxError, ValueError):
                 continue
     if period is None and search_paths:
         cache_key = (name, tuple(str(p) for p in search_paths))
@@ -1474,7 +1474,7 @@ def skybox_seam_checks(sky, search_paths, *, tolerance=8.0):
         try:
             with Image.open(fpath) as im:
                 images[face] = np.asarray(im.convert('RGB'), dtype=np.float64)
-        except OSError:
+        except (OSError, SyntaxError, ValueError):
             findings.append(finding(
                 'missing-texture',
                 f"Q2 custom skybox '{clean_sky}' unreadable face {face}: {fpath.name}",
