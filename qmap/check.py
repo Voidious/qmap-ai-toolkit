@@ -1712,13 +1712,16 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         continue
                     if ucx * ux + ucy * uy < cos_turn:
                         continue
-                    if ux * inx + uy * iny <= 1e-3:
+                    # A flat middle landing is entered square to the wall normal (outward == 0): it may
+                    # only qualify through meets, when reached from both ends.
+                    outward = ux * inx + uy * iny
+                    if outward <= 1e-3 and (nxt != sidx or outward < -1e-3):
                         continue
                     d_nxt = _pdist(nxt)
                     if d_nxt <= d_cur + 1e-4:
                         continue
                     tied = _tied_closest(prisms[nxt][0], d_nxt)
-                    if any(poly_pt_dist(Pcur, ax, ay) > 2.0 + 1e-6 for ax, ay in tied):
+                    if outward <= 1e-3 or any(poly_pt_dist(Pcur, ax, ay) > 2.0 + 1e-6 for ax, ay in tied):
                         if nxt == sidx:
                             meets.append((cur, ux, uy, tied))
                         continue

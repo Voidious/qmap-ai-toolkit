@@ -1563,6 +1563,26 @@ class TestPrismSeparation(unittest.TestCase):
             res_par = _seps(wall_type, south, steps_par)
             self.assertTrue(any('32.0' in p for p in res_par), f'{wall_type} parallel straddle: {res_par}')
 
+        # Half-turn with a flat middle landing (two quarter-turns joined by a straight piece): exempt up
+        # to 32u wide like an odd-step half-turn's middle step, flagged when wider
+        for wall_type in ('room', 'fill', 'prism'):
+            for width in (8, 16, 32, 40, 64):
+                arc = _arc(48, 144, 180.0, 8, 16)
+                steps_f = [([(x + width / 2, y) for x, y in pts], top) for pts, top in arc[:4]]
+                steps_f.append((_box(-width / 2, 48, width / 2, 144), 80))
+                steps_f += [([(x - width / 2, y) for x, y in pts], top + 16) for pts, top in arc[4:]]
+                res_f = _seps(wall_type, south, steps_f)
+                if width <= 32:
+                    self.assertEqual(res_f, [], f'{wall_type} flat landing {width}u: {res_f}')
+                else:
+                    self.assertTrue(any('48.0' in p for p in res_f), f'{wall_type} flat landing {width}u: {res_f}')
+            # One-sided flat landing (only one quarter-turn entering square to the wall) stays flagged
+            arc = _arc(48, 144, 180.0, 8, 16)
+            steps_one = [([(x + 8, y) for x, y in pts], top) for pts, top in arc[:4]]
+            steps_one.append((_box(-8, 48, 8, 144), 80))
+            res_one = _seps(wall_type, south, steps_one)
+            self.assertTrue(any('48.0' in p for p in res_one), f'{wall_type} one-sided flat landing: {res_one}')
+
         # Non-receding step dipping 1.5u back toward the wall (within 2u seam tolerance) stays flagged
         def _wedge(r0, r1, t0_deg, t1_deg):
             t0, t1 = math.radians(t0_deg), math.radians(t1_deg)
