@@ -1610,6 +1610,99 @@ class TestPrismSeparation(unittest.TestCase):
             res_l = _seps(wall_type, south, steps_l)
             self.assertEqual(res_l, [], f'{wall_type} L-turn departing curve: {res_l}')
 
+    def test_prism_stair_wall_entry_guard_coverage(self):
+        """Regression tests pinning each guard in _stair_leaves_end_on() and per-step fill()
+        mounting: overhanging T-landing (closest-points-on-prev), sharp 60-deg kink (35-deg turn
+        limit), sunk-foot curved stair (peer sunk planes), south-sunk stair beside a west fill()
+        wall (interior-wall seam skip), and long 80-deg departure (wall-run extension)."""
+        def _seps(wall_type, wall_rects, steps):
+            g = MiniGrid(-512, 512, -512, 512)
+            if wall_type == 'room':
+                g.carve((-448, 0, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    g.fill((x0, y0, x1, y1), 0, 256, None)
+            else:
+                g.carve((-448, -448, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    if wall_type == 'fill':
+                        g.fill((x0, y0, x1, y1), 0, 256, None)
+                    else:
+                        g.prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0, 256, kind=None)
+            for pts, top in steps:
+                g.prism(pts, 0, top, kind='stair')
+            d = g.to_dict()
+            air = check.build_air(d['cols'], d['NX'], d['NY'], d['BOT'], d['TOP'])
+            return check.check_prism_separation(d, air)
+
+        def _box(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        def _wedge(r0, r1, t0_deg, t1_deg, cx=0.0, y_off=0.0):
+            t0, t1 = math.radians(t0_deg), math.radians(t1_deg)
+            return [
+                (round(cx + r * math.cos(t), 2), round(y_off + r * math.sin(t), 2))
+                for r, t in ((r0, t0), (r1, t0), (r1, t1), (r0, t1))
+            ]
+
+        south = [(-448, -32, 448, 0)]
+
+        # 1. Closest-points-on-previous-step guard: narrow flight leaving wall into a wide
+        #    overhanging T-landing 32u off the wall must stay flagged.
+        steps_t = [(_box(0, 0, 64, 16), 16), (_box(0, 16, 64, 32), 32), (_box(-64, 32, 128, 96), 48)]
+        for wall_type in ('fill', 'prism'):
+            res_t = _seps(wall_type, south, steps_t)
+            self.assertTrue(any('32.0' in p for p in res_t), f'{wall_type} wide T-landing: {res_t}')
+
+        # 2. 35-deg turn limit guard: smooth 15-deg first step followed by a sharp 60-deg kink
+        #    (15 -> 75 -> 85 deg, receding with closest corner anchored) must stay flagged.
+        steps_kink = [
+            (_wedge(48, 144, 0.0, 15.0), 16),
+            (_wedge(48, 144, 15.0, 75.0), 32),
+            (_wedge(48, 144, 75.0, 85.0), 48),
+        ]
+        for wall_type in ('fill', 'prism'):
+            res_k = _seps(wall_type, south, steps_kink)
+            self.assertTrue(len(res_k) > 0, f'{wall_type} 60-deg BFS kink: {res_k}')
+
+        # 3. Peer sunk-plane guard: quarter-turn curved stair with its foot sunk 4u into a room,
+        #    fill(), or prism() wall must give 0 warnings.
+        steps_sunk = [
+            (_wedge(64, 160, 90.0 * k / 8, 90.0 * (k + 1) / 8, y_off=-4.0), (k + 1) * 16)
+            for k in range(8)
+        ]
+        for wall_type, rects in (('room', []), ('fill', south), ('prism', south)):
+            res_s = _seps(wall_type, rects, steps_sunk)
+            self.assertEqual(res_s, [], f'{wall_type} sunk-foot quarter-turn: {res_s}')
+
+        # 4. Interior-wall seam skip guard: stair sunk 4u into south room wall must not falsely
+        #    treat its grid-aligned west seam inside the south wall as a west wall mount, so a
+        #    real 32u gap to a west fill() wall stays flagged.
+        steps_sw = [(_box(-128 + k * 32, -4, -96 + k * 32, 60), (k + 2) * 16) for k in range(4)]
+        res_sw = _seps('room', [(-192, 0, -160, 96)], steps_sw)
+        self.assertTrue(any('32.0' in p for p in res_sw), f'south-sunk + west fill: {res_sw}')
+
+        # 5. Wall-run extension guard: curved stair turning smoothly to 80 deg and continuing
+        #    straight along 80 deg past the local pad window of its anchor step -> 0 warnings on
+        #    fill() matching prism().
+        cx0 = 128.0
+        steps_ext = [
+            (_wedge(48, 112, 80.0 * k / 8, 80.0 * (k + 1) / 8, cx=cx0), (k + 1) * 8)
+            for k in range(8)
+        ]
+        ux, uy = -math.sin(math.radians(80.0)), math.cos(math.radians(80.0))
+        rx, ry = math.cos(math.radians(80.0)), math.sin(math.radians(80.0))
+        for k in range(6):
+            d0, d1 = k * 24.0, (k + 1) * 24.0
+            steps_ext.append(([
+                (round(cx0 + 48 * rx + d0 * ux, 2), round(48 * ry + d0 * uy, 2)),
+                (round(cx0 + 112 * rx + d0 * ux, 2), round(112 * ry + d0 * uy, 2)),
+                (round(cx0 + 112 * rx + d1 * ux, 2), round(112 * ry + d1 * uy, 2)),
+                (round(cx0 + 48 * rx + d1 * ux, 2), round(48 * ry + d1 * uy, 2)),
+            ], 64 + (k + 1) * 8))
+        for wall_type in ('fill', 'prism'):
+            res_ext = _seps(wall_type, south, steps_ext)
+            self.assertEqual(res_ext, [], f'{wall_type} long 80-deg departure: {res_ext}')
+
     def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
         """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
         meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a
