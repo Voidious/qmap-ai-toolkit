@@ -6259,7 +6259,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if not (0 <= p < NX and 0 <= q < NY):
                                 break
                             # Plain walkable floor at intermediate cell: walking covers it
-                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in PLAYER_AIR[mi][mj]):
+                            if any(
+                                z - 24 < lo <= z + step_h and hi > z + head_h
+                                and (mi, mj, lo) not in buttress_fake_tops
+                                for lo, hi in PLAYER_AIR[mi][mj]
+                            ):
                                 break
                             span = next(
                                 (
@@ -6321,6 +6325,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 if hi > z + head_h and (
                                     lo <= z - 24
                                     or (
+                                        lo <= z + rise_hi
+                                        and hi > lo + head_h
+                                        and (mi, mj, lo) in buttress_fake_tops
+                                    )
+                                    or (
                                         check_tele and lo <= z and (
                                             (mi, mj, lo) in TELE_ONLY
                                             or any(tz0 < lo + head_h and tz1 > lo
@@ -6337,7 +6346,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         mid_air.append(span)
                     if mid_air is None:
                         break
+                    has_high_mid = any(air_lo > z for air_lo, _ in mid_air)
                     for a in land:
+                        if has_high_mid and any(
+                            air_lo > z and (
+                                air_lo > a
+                                or _jump_arc_z(z, a, k / dist) < air_lo - 1e-6
+                            )
+                            for k, (air_lo, _air_hi) in enumerate(mid_air, 1)
+                        ):
+                            continue
                         if check_tele and TELE_BY_COL:
                             land_dests = {
                                 dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())

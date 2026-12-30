@@ -5571,6 +5571,128 @@ spawn(128, -128, 0, 0, 's3', sym=False)
         self.assertEqual(res_el['problems'], [])
         self.assertEqual(res_el['traps'], [])
 
+    def test_solid_tapered_buttress_running_jumps_over_sloped_edges(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='sp', gravity=None):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            kw = {'quiet': True, 'game': game, 'mode': mode}
+            if gravity is not None:
+                kw['gravity'] = gravity
+            return d, check.check_map(d, **kw)
+
+        # 1. Single-player lava gap (64u/80u jumpable, 96u unreachable) with 32u solid buttress
+        #    (top_depth=0) on takeoff, landing, or both sides matches plain walls.
+        for gap, expect_ok in ((64, True), (80, True), (96, False)):
+            for sides in ('plain', 'takeoff', 'landing', 'both'):
+                bt = ''
+                if sides in ('takeoff', 'both'):
+                    bt += "buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                if sides in ('landing', 'both'):
+                    bt += f"buttress(({gap - 32}, -128, {gap}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                layout_sp = f"""
+carve((-256, -128, 0, 128), 128, 256, 'start', sym=False)
+carve((0, -128, {gap}, 128), 0, 256, 'gap', sym=False)
+carve(({gap}, -128, {gap + 384}, 128), 128, 256, 'end', sym=False)
+liquid((0, -128, {gap}, 128), 0, 64, '*lava1', sym=False)
+{bt}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({gap + 256}, -32, {gap + 320}, 32), 128, 224, 'e1m2')
+"""
+                _, res = _check(layout_sp, game='q1', mode='sp')
+                if expect_ok:
+                    self.assertEqual(res['sp_problems'], [], f'gap={gap} sides={sides}: {res["sp_problems"]}')
+                else:
+                    self.assertTrue(
+                        any('unreachable' in p for p in res['sp_problems']),
+                        f'gap={gap} sides={sides} expected unreachable, got {res["sp_problems"]}',
+                    )
+
+        # 2. Ascending (+8u) jump across 64u gap onto a sloped landing ledge matches plain walls.
+        layout_asc = """
+carve((-256, -128, 0, 128), 128, 256, 'start', sym=False)
+carve((0, -128, 64, 128), 0, 256, 'gap', sym=False)
+carve((64, -128, 448, 128), 136, 256, 'end', sym=False)
+liquid((0, -128, 64, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((32, -128, 64, 128), '+x', 0, 136, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+trigger_changelevel((320, -32, 384, 32), 136, 224, 'e1m2')
+"""
+        _, res_asc = _check(layout_asc, game='q1', mode='sp')
+        self.assertEqual(res_asc['sp_problems'], [])
+
+        # 3. Custom gravity (low-g 400 over 128u gap; high-g 1200 over 48u OK, 64u unreachable):
+        #    both-sided sloped edges match plain walls.
+        for g, gap, expect_ok in ((400, 128, True), (1200, 48, True), (1200, 64, False)):
+            d_bt = 16 if gap == 48 else 32
+            for sloped in (False, True):
+                bt = ''
+                if sloped:
+                    bt = (
+                        f"buttress((0, -128, {d_bt}, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                        f"buttress(({gap - d_bt}, -128, {gap}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                    )
+                layout_cg = f"""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, {gap}, 128), 0, 384, 'gap', sym=False)
+carve(({gap}, -128, {gap + 1024}, 128), 128, 384, 'end', sym=False)
+liquid((0, -128, {gap}, 128), 0, 64, '*lava1', sym=False)
+{bt}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({gap + 896}, -32, {gap + 960}, 32), 128, 224, 'e1m2')
+"""
+                d_cg, res_cg = _check(layout_cg, game='q1', mode='sp', gravity=g)
+                reached_end = any((d_cg['XMIN'] + n[0] * d_cg['C']) >= gap for n in res_cg['env']['r0'])
+                self.assertEqual(reached_end, expect_ok, f'g={g} gap={gap} sloped={sloped}')
+                self.assertEqual(res_cg['sp_problems'] == [], expect_ok, f'g={g} gap={gap} sloped={sloped}')
+
+        # 4. Arena platform with top_depth=16 buttresses whose only return is a 64u jump over lava -> no TRAP (Q1 & Q2).
+        layout_arena = """
+carve((-256, -128, 0, 128), 128, 256, 'a', sym=False)
+carve((0, -128, 96, 128), 0, 256, 'gap', sym=False)
+carve((96, -128, 352, 128), 128, 256, 'b', sym=False)
+liquid((0, -128, 96, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=16, solid=True, sym=False)
+buttress((64, -128, 96, 128), '+x', 0, 128, top_depth=16, solid=True, sym=False)
+spawn(-128, -64, 128, 0, 's1', sym=False)
+spawn(-128, 64, 128, 0, 's2', sym=False)
+teleporter((-192, -32, -128, 32), 128, 224, 0, 128, 0, sym=False)
+"""
+        _, res_ar = _check(layout_arena, game='q1', mode='arena')
+        self.assertEqual(res_ar['traps'], [])
+        self.assertEqual(res_ar['problems'], [])
+
+        layout_arena_q2 = """
+carve((-256, -128, 0, 128), 128, 256, 'a', sym=False)
+carve((0, -128, 96, 128), 0, 256, 'gap', sym=False)
+carve((96, -128, 352, 128), 128, 256, 'b', sym=False)
+liquid((0, -128, 96, 128), 0, 64, 'bktex/lava_bk', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=16, solid=True, sym=False)
+buttress((64, -128, 96, 128), '+x', 0, 128, top_depth=16, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+spawn(-128, -64, 128, 0, 's1', sym=False)
+spawn(-128, 64, 128, 0, 's2', sym=False)
+tele_pad(-192, 0, 128, 224, 0, 128, 0, sym=False)
+"""
+        _, res_ar_q2 = _check(layout_arena_q2, game='q2', mode='arena')
+        self.assertEqual(res_ar_q2['traps'], [])
+        self.assertEqual(res_ar_q2['problems'], [])
+
+        # 5. Tall solid buttress rising above the jump arc (z1=256) in the gap still blocks jumping.
+        layout_blocked = """
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 64, 128), 0, 384, 'gap', sym=False)
+carve((64, -128, 448, 128), 128, 384, 'end', sym=False)
+liquid((0, -128, 64, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 256, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+trigger_changelevel((320, -32, 384, 32), 128, 224, 'e1m2')
+"""
+        _, res_blk = _check(layout_blocked, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_blk['sp_problems']), res_blk['sp_problems'])
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
