@@ -1589,6 +1589,14 @@ class TestPrismSeparation(unittest.TestCase):
         d_ht = _dump_template_data(_load_template('none', layout_src=src_ht, items_src='', bounds='auto'))
         self.assertEqual(check.check_map(d_ht, quiet=True)['prism_separation'], [])
 
+        # Two flights joined by a landing: wall run between them ending at the far foot's corner
+        steps_u = [(_box(0, 24 * k, 96, 24 * k + 24), 16 * (k + 1)) for k in range(5)]
+        steps_u.append((_box(0, 120, 384, 216), 96))
+        steps_u += [(_box(288, 96 - 24 * k, 384, 120 - 24 * k), 112 + 16 * k) for k in range(5)]
+        for wall_type in ('fill', 'prism'):
+            res_u = _seps(wall_type, [(48, -32, 288, 0)], steps_u)
+            self.assertEqual(res_u, [], f'{wall_type} run ending at far foot corner: {res_u}')
+
     def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
         """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
         meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a

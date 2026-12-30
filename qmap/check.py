@@ -2533,10 +2533,11 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                             if prisms[m][1] < max_sb and prisms[m][2] > min_sa
                         ]
                         exempt_run = (
-                            any(poly_poly_dist(prisms[m][0], run_rect) <= 2.0 + 1e-6 for m in run_near)
-                            and (poly_poly_dist(P, run_rect) <= 2.0 + 1e-6
-                                 or _steps_fill_gap_to_poly(P, run_rect, run_near))
-                        ) or _stair_leaves_end_on(idx, run_rect, min_sa, max_sb)
+                            poly_poly_dist(P, run_rect) <= 2.0 + 1e-6
+                            or (any(poly_poly_dist(prisms[m][0], run_rect) <= 2.0 + 1e-6 for m in run_near)
+                                and _steps_fill_gap_to_poly(P, run_rect, run_near))
+                            or _stair_leaves_end_on(idx, run_rect, min_sa, max_sb)
+                        )
                         if exempt_run:
                             for rc_i, rc_j in run_cells:
                                 ci_b, cj_b = rc_i, rc_j
