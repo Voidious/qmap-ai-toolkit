@@ -5910,6 +5910,39 @@ spawn(128, 128, 0, 0, 's2', sym=False)
         self.assertEqual({n[2] for n in res_54['env']['r0']}, {0})
         self.assertEqual({n[2] for n in res_54['env']['reach']}, {0})
 
+        # 8. Intermediate hazards on buttress stand-in cells must block both _slide_down_buttress
+        #    (lava waterfall over a 112u-deep slope wider than the 96u running jump, with dry
+        #    floor past its foot) and _jump_up_buttress (lava-covered 40u sloped ledge where
+        #    rise_hi=8 precludes gap-jumping, while the same dry ledge stays climbable).
+        _, res_slide_lava = _check("""
+carve((-256, -128, 0, 128), 192, 384, 'start', sym=False)
+carve((0, -128, 384, 128), 0, 384, 'end', sym=False)
+buttress((0, -128, 112, 128), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+liquid((0, -128, 112, 128), 0, 192, '*lava_bk', waterfall=True, sym=False)
+player_start(-192, 0, 192, 0)
+trigger_changelevel((256, -32, 320, 32), 0, 96, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_slide_lava['sp_problems']),
+            res_slide_lava['sp_problems'],
+        )
+
+        for has_lava in (False, True):
+            lava = "liquid((0, -128, 32, 128), 0, 40, '*lava_bk', waterfall=True, sym=False)" if has_lava else ''
+            _, res_jump_lava = _check(f"""
+carve((-256, -128, 32, 128), 0, 256, 'low', sym=False)
+carve((32, -128, 256, 128), 40, 256, 'high', sym=False)
+buttress((0, -128, 32, 128), '+x', 0, 40, top_depth=0, solid=True, sym=False)
+{lava}
+player_start(-192, 0, 0, 0)
+trigger_changelevel((160, -32, 224, 32), 40, 136, 'e1m2')
+""", mode='sp')
+            self.assertEqual(
+                any('unreachable' in p for p in res_jump_lava['sp_problems']),
+                has_lava,
+                f'has_lava={has_lava}: {res_jump_lava["sp_problems"]}',
+            )
+
     def test_solid_tapered_buttress_swim_out_over_sloped_banks(self):
         from _helpers import _dump_template_data, _load_template
 

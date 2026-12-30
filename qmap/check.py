@@ -5733,6 +5733,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     def _slide_down_buttress(si, sj, sz, origin, *, check_tele=False, tele_hits=None):
         """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
         the first real floor cell(s) in `nodes` with clear headroom along the slide."""
+        if _hazard_band(si, sj, sz, max(sz, origin[2]) + head_h):
+            return []
         if check_tele and TELE_BY_COL:
             s_hi = next((hi for lo, hi in PLAYER_AIR[si][sj] if lo == sz), max(sz, origin[2]) + head_h)
             hit, dests = _first_tele_hit(si, sj, sz, min(max(sz, origin[2]) + head_h, s_hi), origin[2])
@@ -5760,6 +5762,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 nz, n_hi = span
                 if nz <= BOT:
+                    continue
+                if _hazard_band(ni, nj, nz, cz + head_h):
                     continue
                 cand = (ni, nj, nz)
                 if cand in buttress_fake_tops:
@@ -6285,6 +6289,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         min_hi = min(top_here, sh)
         if min_hi <= peak_z + head_h:
             return ()
+        if _hazard_band(si, sj, sz, peak_z + head_h):
+            return ()
         crossed = [(si, sj, sz, sh)]
         max_steps = max(6, int(math.ceil(2.0 * step / C)) + 2)
         for k in range(2, max_steps + 1):
@@ -6299,6 +6305,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 new_peak = max(peak_z, lo)
                 new_min_hi = min(min_hi, hi)
                 if new_min_hi <= new_peak + head_h:
+                    continue
+                if _hazard_band(ci, cj, lo, new_peak + head_h):
                     continue
                 cand = (ci, cj, lo)
                 if cand in nodes:
