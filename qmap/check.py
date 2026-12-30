@@ -1110,6 +1110,230 @@ def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MA
     return comps
 
 
+def _buttress_synthetic_floor_tops(d):
+    """Return `{(i, j, z): ((di, dj), ...)}` for synthetic stand-in tops produced by solid
+    steep-sloped `buttress()` primitives in `cols` that do not correspond to any standable
+    surface, mapped to their downhill unit step direction(s) away from the buttress wall.
+
+    `template/_core.py:buttress(..., solid=True)` writes conservative 16u staircase
+    stand-ins (`'diag'` or `'ceil_slope'`) up to each cell's conservative height `zb`.
+    On unstandable sloped faces (`normal.z < 0.7`, i.e. steeper than ~45.6 deg, or
+    `taper='bottom'`), any cell whose stand-in top lies purely on the sloped face
+    (`c_near >= d_top`, including all cells when `taper='top'` and `top_depth == 0`,
+    and all stepped outer cells where `zb < z1`) has no flat floor at `zb` in the
+    compiled BSP. Excluding those synthetic tops from `nodes` (unless backed by a real
+    non-stand-in solid, prism top, clip top, or another buttress's real top) prevents
+    false `unreached floor cells` warnings while keeping solid blocking in
+    `AIR`/`PLAYER_AIR` intact, and the downhill direction lets `_neighbours_walk()`
+    model one-way slides down steep buttressed ledges.
+    """
+    buttresses = d.get('buttresses') or ()
+    if not buttresses:
+        return {}
+    C = d['C']
+    XMIN, YMIN, NX, NY = d['XMIN'], d['YMIN'], d['NX'], d['NY']
+    cols = d['cols']
+    real_tops = set()
+    cand_tops = {}
+    for bt in buttresses:
+        if len(bt) < 4:
+            continue
+        rr, sd, z0, z1 = bt[0], bt[1], bt[2], bt[3]
+        top_depth = float(bt[4]) if len(bt) > 4 and bt[4] is not None else 0.0
+        taper = bt[5] if len(bt) > 5 and bt[5] is not None else 'top'
+        solid = bool(bt[7]) if len(bt) > 7 else True
+        if not solid or sd not in ('-x', '+x', '-y', '+y') or taper not in ('top', 'bottom'):
+            continue
+        if not isinstance(rr, (list, tuple)) or len(rr) != 4 or z1 <= z0:
+            continue
+        x0, y0, x1, y1 = map(float, rr)
+        axis = 'x' if sd in ('-x', '+x') else 'y'
+        sg = 1 if sd in ('-x', '-y') else -1
+        depth = (x1 - x0) if axis == 'x' else (y1 - y0)
+        if depth <= 1e-6:
+            continue
+        wall_u = x0 if sd == '-x' else x1 if sd == '+x' else y0 if sd == '-y' else y1
+        d_bot = depth if taper == 'top' else top_depth
+        d_top = top_depth if taper == 'top' else depth
+        dd = d_bot - d_top
+        dz = float(z1) - float(z0)
+        if abs(dd) <= 1e-6:
+            continue
+        slope_standable = (taper == 'top' and dd > 0.0 and dd / math.hypot(dd, dz) >= 0.7)
+        i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+        i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+        j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+        j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+        for i in range(i0, i1):
+            cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+            if cx1 <= x0 + 1e-6 or cx0 >= x1 - 1e-6:
+                continue
+            for j in range(j0, j1):
+                cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
+                    continue
+                # Keep cell-height math in sync with template/_core.py:buttress().
+                c_near = ((cx0 - wall_u) if sg > 0 else (wall_u - cx1)) if axis == 'x' else (
+                    (cy0 - wall_u) if sg > 0 else (wall_u - cy1))
+                c_near = max(0.0, c_near)
+                if c_near >= depth - 1e-6:
+                    continue
+                if taper == 'top':
+                    t_hi = 1.0 if c_near <= d_top else (d_bot - c_near) / dd
+                    za, zb = int(z0), int(math.ceil(z0 + dz * min(1.0, max(0.0, t_hi))))
+                else:
+                    t_lo = 0.0 if c_near <= d_bot else (c_near - d_bot) / (-dd)
+                    za, zb = int(math.floor(z0 + dz * min(1.0, max(0.0, t_lo)))), int(z1)
+                if zb <= za:
+                    continue
+                if slope_standable or c_near < d_top - 1e-6:
+                    real_tops.add((i, j, zb))
+                else:
+                    downhill = (sg, 0) if axis == 'x' else (0, sg)
+                    dirs = cand_tops.setdefault((i, j, zb), [])
+                    if downhill not in dirs:
+                        dirs.append(downhill)
+    for k in real_tops:
+        cand_tops.pop(k, None)
+    if not cand_tops:
+        return {}
+
+    # Keep any cell top that also coincides with a prism top or a player-solid clip top.
+    prism_boxes = []
+    for pr in d.get('prisms') or ():
+        if len(pr) < 3:
+            continue
+        pts = [(float(p[0]), float(p[1])) for p in pr[0]]
+        if len(pts) < 3:
+            continue
+        area2 = sum(pts[k][0] * pts[(k + 1) % len(pts)][1] - pts[(k + 1) % len(pts)][0] * pts[k][1]
+                    for k in range(len(pts)))
+        if area2 < 0.0:
+            pts.reverse()
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        prism_boxes.append((pts, float(pr[2]), min(xs), max(xs), min(ys), max(ys)))
+
+    clips = d.get('clips') or ()
+    half_cell = 0.5 * C * C
+
+    def _clip_top_matches(i, j, zb):
+        if not clips:
+            return False
+        cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+        cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+        cell_poly = None
+        for cl in clips:
+            ckind = cl.get('kind')
+            if ckind == 'box':
+                r = cl.get('rect')
+                if not isinstance(r, (list, tuple)) or len(r) != 4:
+                    continue
+                if abs(float(cl['z1']) - zb) > 1e-6 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                ox = min(cx1, float(r[2])) - max(cx0, float(r[0]))
+                oy = min(cy1, float(r[3])) - max(cy0, float(r[1]))
+                if ox > 0.0 and oy > 0.0 and ox * oy >= half_cell:
+                    return True
+            elif ckind == 'prism':
+                pts = cl.get('points')
+                if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+                    continue
+                if abs(float(cl['z1']) - zb) > 1e-6 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                if cell_poly is None:
+                    cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+                P = [(float(p[0]), float(p[1])) for p in pts]
+                area2 = sum(P[k][0] * P[(k + 1) % len(P)][1] - P[(k + 1) % len(P)][0] * P[k][1]
+                            for k in range(len(P)))
+                if area2 < 0.0:
+                    P.reverse()
+                if poly_clip_area(cell_poly, P) >= half_cell:
+                    return True
+            elif ckind == 'ramp':
+                r = cl.get('rect')
+                axis = cl.get('axis')
+                sg = cl.get('sign', 1)
+                if not isinstance(r, (list, tuple)) or len(r) != 4 or axis not in ('x', 'y'):
+                    continue
+                x0, y0, x1, y1 = map(float, r)
+                run = (x1 - x0) if axis == 'x' else (y1 - y0)
+                if run <= 0.0 or x1 <= x0 or y1 <= y0 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                ox = min(cx1, x1) - max(cx0, x0)
+                oy = min(cy1, y1) - max(cy0, y0)
+                if ox <= 0.0 or oy <= 0.0 or ox * oy < half_cell:
+                    continue
+                d_pos = (
+                    (cx0 - x0) if (axis == 'x' and sg > 0) else
+                    (x1 - cx1) if axis == 'x' else
+                    (cy0 - y0) if sg > 0 else
+                    (y1 - cy1)
+                )
+                d_pos = max(0.0, min(run, d_pos))
+                h = int(math.floor(float(cl['z0']) + (float(cl['z1']) - float(cl['z0'])) * d_pos / run + 1e-6))
+                if h > float(cl.get('z_base', cl['z0'])) and h == zb:
+                    return True
+        return False
+
+    # Keep any cell top that also coincides with a sloped_ceil() / gable_ceil() / barrel_vault()
+    # flat top face at top_z or a solid truss(..., tie=True) horizontal tie-beam top at
+    # z_bot + beam_h (both write 'ceil_slope' stand-ins in cols alongside real flat top brushes).
+    flat_top_rects = []
+    for sc in d.get('sloped_ceils') or ():
+        if len(sc) < 6:
+            continue
+        rr, z_lo_s, top_z_s = sc[0], sc[3], sc[5]
+        if not isinstance(rr, (list, tuple)) or len(rr) != 4:
+            continue
+        z_top_cell = int(math.ceil(float(top_z_s)))
+        if int(math.floor(float(z_lo_s))) < z_top_cell:
+            flat_top_rects.append((float(rr[0]), float(rr[1]), float(rr[2]), float(rr[3]), z_top_cell))
+    for tr in d.get('trusses') or ():
+        if len(tr) < 9:
+            continue
+        rr, z_bot_t, beam_h_t, tie_t, solid_t = tr[0], tr[2], tr[4], bool(tr[6]), bool(tr[8])
+        if not (solid_t and tie_t) or not isinstance(rr, (list, tuple)) or len(rr) != 4:
+            continue
+        z_top_cell = int(z_bot_t + beam_h_t)
+        if z_top_cell > int(z_bot_t):
+            flat_top_rects.append((float(rr[0]), float(rr[1]), float(rr[2]), float(rr[3]), z_top_cell))
+
+    synthetic = {}
+    for (i, j, zb), dirs in cand_tops.items():
+        col = cols[i][j]
+        has_standin = False
+        has_real = False
+        for _sa, sb, sm in col:
+            if abs(sb - zb) <= 1e-6:
+                if sm in ('diag', 'ceil_slope'):
+                    has_standin = True
+                else:
+                    has_real = True
+                    break
+        if has_real or not has_standin:
+            continue
+        cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+        cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+        if flat_top_rects and any(
+            fz == zb and cx1 > fx0 + 1e-6 and cx0 < fx1 - 1e-6
+            and cy1 > fy0 + 1e-6 and cy0 < fy1 - 1e-6
+            for fx0, fy0, fx1, fy1, fz in flat_top_rects
+        ):
+            continue
+        if prism_boxes:
+            cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+            if any(abs(pz1 - zb) <= 1e-6 and px1 > cx0 + 1e-6 and px0 < cx1 - 1e-6
+                   and py1 > cy0 + 1e-6 and py0 < cy1 - 1e-6
+                   and poly_clip_area(cell_poly, pts) > 1e-6
+                   for pts, pz1, px0, px1, py0, py1 in prism_boxes):
+                continue
+        if _clip_top_matches(i, j, zb):
+            continue
+        synthetic[(i, j, zb)] = tuple(dirs)
+    return synthetic
+
+
 # ------------------------------------------------------------------ prism separation
 def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
@@ -1695,6 +1919,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 return False
         return True
 
+    buttress_fake_tops = _buttress_synthetic_floor_tops(d)
     for idx, (P, z0, z1, kind) in enumerate(prisms):
         if kind == 'bridge':
             continue
@@ -1717,15 +1942,19 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if sm == 'diag':
                         continue
                     if sa > cur_z:
-                        if cur_z > BOT and sa - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                        if (cur_z > BOT and sa - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP
+                                and (i, j, cur_z) not in buttress_fake_tops):
                             floor_cells.setdefault(cur_z, []).append((i, j))
                     if sb > cur_z:
                         cur_z = sb
-                if cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                if (cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP
+                        and (i, j, cur_z) not in buttress_fake_tops):
                     floor_cells.setdefault(cur_z, []).append((i, j))
-                # Tops of 'diag' stand-ins are real floors too (e.g. a polygon dais or curved balcony).
+                # Tops of 'diag' stand-ins are real floors too (e.g. a polygon dais or curved balcony),
+                # except synthetic stair-stepped tops of steep unstandable solid buttress faces.
                 for a, b in AIR[i][j]:
-                    if a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP:
+                    if (a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP
+                            and (i, j, a) not in buttress_fake_tops):
                         cells = floor_cells.setdefault(a, [])
                         if not cells or cells[-1] != (i, j):
                             cells.append((i, j))
@@ -5349,9 +5578,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if r[1] <= cy < r[3]:
                     liq_cols.setdefault((ci, cj), []).append((lz0, lz1, kind))
 
-    def hazard_at(i, j, z):
+    def _hazard_band(i, j, zlo, zhi):
         vols = liq_cols.get((i, j))
-        return bool(vols and any(k in ('lava', 'slime') and lz0 < z + head_h and lz1 > z for lz0, lz1, k in vols))
+        return bool(vols and any(k in ('lava', 'slime') and lz0 < zhi and lz1 > zlo for lz0, lz1, k in vols))
+
+    def hazard_at(i, j, z):
+        return _hazard_band(i, j, z, z + head_h)
 
     def water_top_at(i, j, z, top_here=None):
         vols = liq_cols.get((i, j))
@@ -5373,12 +5605,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 cur_top = max(cur_top, min(lz1, top_here))
         return cur_top
 
+    buttress_fake_tops = _buttress_synthetic_floor_tops(d)
     nodes = set()
     water_nodes = {}
     for i in range(NX):
         for j in range(NY):
             for a, b in PLAYER_AIR[i][j]:
                 if a > BOT and b - a > head_h:
+                    if (i, j, a) in buttress_fake_tops:
+                        continue
                     if hazard_at(i, j, a):
                         continue
                     nodes.add((i, j, a))
@@ -5471,6 +5706,83 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         lst = PUSH_EDGES.setdefault(src, [])
         if dst not in lst:
             lst.append(dst)
+
+    def _clear_band(p, q, zlo, zhi, *, strict_hi=True):
+        if not (0 <= p < NX and 0 <= q < NY):
+            return False
+        if strict_hi:
+            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
+        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
+
+    def _first_tele_hit(ci, cj, zlo, zhi, ref_z):
+        """Return `(hit, dests)` for triggers in `TELE_BY_COL[(ci, cj)]` overlapping `(zlo, zhi)`,
+        picking the highest trigger relative to `ref_z` (first-trigger precedence)."""
+        tvols = TELE_BY_COL.get((ci, cj))
+        if not tvols:
+            return False, None
+        hits = [
+            ((tz1 > ref_z, min(tz1, ref_z)), dst)
+            for _tidx, tz0, tz1, dst in tvols
+            if tz0 < zhi and tz1 > zlo
+        ]
+        if not hits:
+            return False, None
+        first = max(k_ for k_, _ in hits)
+        return True, {dst for k_, dst in hits if k_ == first}
+
+    def _slide_down_buttress(si, sj, sz, origin, *, check_tele=False, tele_hits=None):
+        """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
+        the first real floor cell(s) in `nodes` with clear headroom along the slide."""
+        if _hazard_band(si, sj, sz, max(sz, origin[2]) + head_h):
+            return []
+        if check_tele and TELE_BY_COL:
+            s_hi = next((hi for lo, hi in PLAYER_AIR[si][sj] if lo == sz), max(sz, origin[2]) + head_h)
+            hit, dests = _first_tele_hit(si, sj, sz, min(max(sz, origin[2]) + head_h, s_hi), origin[2])
+            if hit:
+                if tele_hits is not None and len(dests) == 1:
+                    dst = next(iter(dests))
+                    if dst in nodes and dst not in tele_hits:
+                        tele_hits.append(dst)
+                return []
+        seen_s = {(si, sj, sz)}
+        q_s = deque([(si, sj, sz, origin[2])])
+        landed = []
+        landed_set = set()
+        while q_s:
+            ci, cj, cz, prev_z = q_s.popleft()
+            for ox, oy in buttress_fake_tops.get((ci, cj, cz), ()):
+                ni, nj = ci + ox, cj + oy
+                if not (0 <= ni < NX and 0 <= nj < NY):
+                    continue
+                span = next(
+                    ((lo, hi) for lo, hi in PLAYER_AIR[ni][nj] if lo <= cz and hi > prev_z + head_h),
+                    None,
+                )
+                if span is None:
+                    continue
+                nz, n_hi = span
+                if nz <= BOT:
+                    continue
+                if _hazard_band(ni, nj, nz, cz + head_h):
+                    continue
+                cand = (ni, nj, nz)
+                if cand in buttress_fake_tops:
+                    if check_tele and TELE_BY_COL:
+                        hit, dests = _first_tele_hit(ni, nj, nz, min(cz + head_h, n_hi), cz)
+                        if hit:
+                            if tele_hits is not None and len(dests) == 1:
+                                dst = next(iter(dests))
+                                if dst in nodes and dst not in tele_hits:
+                                    tele_hits.append(dst)
+                            continue
+                    if cand not in seen_s:
+                        seen_s.add(cand)
+                        q_s.append((ni, nj, nz, cz))
+                elif cand in nodes and cand != origin and cand not in landed_set:
+                    if _clear_band(ni + ox, nj + oy, nz, nz + head_h):
+                        landed_set.add(cand)
+                        landed.append(cand)
+        return landed
 
     push_meta = d.get('push_meta') if isinstance(d.get('push_meta'), dict) else {}
     for pidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('pushes', [])):
@@ -5589,6 +5901,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             push_nodes_by_col.setdefault((ni_, nj_), []).append(nf_)
         for fl_ in push_nodes_by_col.values():
             fl_.sort()
+        push_fakes_by_col = {}
+        for fi_, fj_, ff_ in buttress_fake_tops:
+            if any(lo_ == ff_ for lo_, _hi in PLAYER_AIR[fi_][fj_]):
+                push_fakes_by_col.setdefault((fi_, fj_), []).append(ff_)
+        for fl_ in push_fakes_by_col.values():
+            fl_.sort()
 
         def _push_hull_solid(px, py, pz):
             eps = 1e-4
@@ -5616,13 +5934,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     hit = v0_
             return hit
 
-        def _push_node_near(px, py, pz):
+        def _push_land_near(px, py, pz):
+            """Floor cell a launch landing at (px, py, pz) ends up on: the nearest real floor, or the
+            foot of the slope when the hull came down on a steep buttress stand-in top."""
+            best, best_key = _push_node_near(px, py, pz, with_key=True)
+            fake, fake_key = (
+                _push_node_near(px, py, pz, push_fakes_by_col, with_key=True)
+                if push_fakes_by_col else (None, None)
+            )
+            if fake is None or (best is not None and (best[2] >= fake[2] or best_key <= fake_key)):
+                return best
+            return next(iter(_slide_down_buttress(*fake, fake)), None)
+
+        def _push_node_near(px, py, pz, by_col=None, *, with_key=False):
             feet = pz - hull_z
             ci, cj = int((px - XMIN) // C), int((py - YMIN) // C)
             best = None
             best_key = None
             for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
-                fl_ = push_nodes_by_col.get((ci + di, cj + dj))
+                fl_ = (push_nodes_by_col if by_col is None else by_col).get((ci + di, cj + dj))
                 if not fl_:
                     continue
                 cand_f = None
@@ -5636,7 +5966,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if best_key is None or key < best_key:
                         best_key = key
                         best = (ci + di, cj + dj, cand_f)
-            return best
+            return (best, best_key) if with_key else best
 
         def _push_src_nodes(bx0_, by0_, bz0_, bx1_, by1_, bz1_):
             def _scan(pad_xy):
@@ -5790,7 +6120,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if _push_hull_solid(nx_, ny_, nz_):
                     vert_hit = _push_hull_solid(px, py, nz_)
                     if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
-                        land = _push_node_near(nx_, ny_, pz)
+                        land = _push_land_near(nx_, ny_, pz)
                         break
                     if vert_hit:
                         vz = 0.0
@@ -5948,20 +6278,102 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for j in range(int(math.floor((ty - 8 - YMIN) / C)), int(math.ceil((ty + 8 - YMIN) / C))):
                 TELEPORTS[(i, j, int(tz))] = dest
 
-    def _clear_band(p, q, zlo, zhi, *, strict_hi=True):
-        if not (0 <= p < NX and 0 <= q < NY):
-            return False
-        if strict_hi:
-            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
-        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
+    def _jump_up_buttress(si, sj, sz, sh, di, dj, origin, top_here, step, custom_g, check_tele=False):
+        """Follow a jump up/over low steep buttress stand-in tops from `origin` in
+        direction `(di, dj)` to the first real floor cell(s) in `nodes`, checking
+        peak height `<= z + step`, full headroom along the jump, and takeoff/landing
+        hull clearance."""
+        i, j, z = origin
+        fdirs0 = buttress_fake_tops.get((si, sj, sz), ())
+        if (di, dj) not in fdirs0 and (-di, -dj) not in fdirs0:
+            return ()
+        descending = (di, dj) in fdirs0 and (-di, -dj) not in fdirs0
+        peak_z = max(z, sz)
+        min_hi = min(top_here, sh)
+        if min_hi <= peak_z + head_h:
+            return ()
+        if _hazard_band(si, sj, sz, peak_z + head_h):
+            return ()
+        crossed = [(si, sj, sz, sh)]
+        max_steps = max(6, int(math.ceil(2.0 * step / C)) + 2)
+        for k in range(2, max_steps + 1):
+            ci, cj = i + k * di, j + k * dj
+            if not (0 <= ci < NX and 0 <= cj < NY):
+                return ()
+            next_fake = None
+            landed = []
+            for lo, hi in PLAYER_AIR[ci][cj]:
+                if lo <= BOT or lo > z + step:
+                    continue
+                new_peak = max(peak_z, lo)
+                new_min_hi = min(min_hi, hi)
+                if new_min_hi <= new_peak + head_h:
+                    continue
+                if _hazard_band(ci, cj, lo, new_peak + head_h):
+                    continue
+                cand = (ci, cj, lo)
+                if cand in nodes:
+                    landed.append((lo, new_peak))
+                elif cand in buttress_fake_tops:
+                    if next_fake is None or lo > next_fake[0]:
+                        next_fake = (lo, hi, new_peak, new_min_hi)
+            if landed:
+                out_nodes = []
+                for lo, final_peak in landed:
+                    if final_peak > z:
+                        z_band_lo = min(final_peak, z + step_h) if (custom_g and final_peak > z + step_h) else final_peak
+                        if not (_clear_band(i - di, j - dj, z_band_lo, final_peak + head_h)
+                                and _clear_band(i - 2 * di, j - 2 * dj, z_band_lo, final_peak + head_h)):
+                            continue
+                    if lo < final_peak:
+                        # Jumping over a barrier onto a lower floor: require 32u landing
+                        # clearance past the far edge (matching _slide_down_buttress).
+                        if not _clear_band(ci + di, cj + dj, lo, lo + head_h):
+                            continue
+                    if check_tele and TELE_BY_COL:
+                        land_dests = {
+                            dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((ci, cj), ())
+                            if tz0_ < lo + head_h and tz1_ > lo
+                        }
+                        if any(
+                            any(
+                                tz0 < mhi and tz1 > mlo
+                                and tz0 < final_peak + head_h and tz1 > final_peak
+                                and dst_ not in land_dests
+                                for _tidx, tz0, tz1, dst_ in TELE_BY_COL.get((mi, mj), ())
+                            )
+                            for mi, mj, mlo, mhi in crossed
+                        ):
+                            continue
+                    cand = (ci, cj, lo)
+                    if cand != origin:
+                        out_nodes.append(cand)
+                return out_nodes
+            if next_fake is not None:
+                lo, f_hi, peak_z, min_hi = next_fake
+                fdirs = buttress_fake_tops[(ci, cj, lo)]
+                if (di, dj) not in fdirs and (-di, -dj) not in fdirs:
+                    return ()
+                is_uphill = (-di, -dj) in fdirs and (di, dj) not in fdirs
+                is_downhill = (di, dj) in fdirs and (-di, -dj) not in fdirs
+                if descending and is_uphill:
+                    return ()
+                if is_downhill:
+                    descending = True
+                crossed.append((ci, cj, lo, f_hi))
+                continue
+            return ()
+        return ()
 
-    def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
+    def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None, tele_hits=None):
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
             return
         g_eff = float(gravity) if gravity is not None else DEFAULT_SP_GRAVITY
         custom_g = abs(g_eff - DEFAULT_SP_GRAVITY) > 1e-6
+        direct_yielded = None
+        slide_yielded = None
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
@@ -5971,6 +6383,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 if b <= max(a, z) + head_h or top_here <= a + head_h:
                     continue
+                is_fake = bool(buttress_fake_tops and (a2, b2, a) in buttress_fake_tops)
+                drop_clear = True
                 if a > z:
                     # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + head_h]
                     # (3 cells on the 16-grid: (i, j) already checked, plus 2 more behind it).
@@ -5983,11 +6397,45 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 elif a < z:
                     # Step/drop down: 32-wide hull stays at z until >32u past the upper edge
                     # (3 cells on the lower side: (a2, b2) already checked, plus 2 more past it).
-                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + head_h)
-                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)):
+                    drop_clear = (
+                        _clear_band(i + 2 * di, j + 2 * dj, z, z + head_h)
+                        and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)
+                    )
+                    if not drop_clear and not (
+                        is_fake and step > step_h and (-di, -dj) in buttress_fake_tops[(a2, b2, a)]
+                    ):
                         continue
                 if (a2, b2, a) in nodes:
+                    if slide_yielded is not None and (a2, b2, a) in slide_yielded:
+                        continue
+                    if buttress_fake_tops:
+                        if direct_yielded is None:
+                            direct_yielded = set()
+                        direct_yielded.add((a2, b2, a))
                     yield (a2, b2, a)
+                elif is_fake:
+                    if a <= z and drop_clear:
+                        for m_slide in _slide_down_buttress(
+                            a2, b2, a, n, check_tele=check_tele, tele_hits=tele_hits
+                        ):
+                            if direct_yielded is not None and m_slide in direct_yielded:
+                                continue
+                            if slide_yielded is None:
+                                slide_yielded = set()
+                            if m_slide not in slide_yielded:
+                                slide_yielded.add(m_slide)
+                                yield m_slide
+                    if step > step_h and (a > z or (-di, -dj) in buttress_fake_tops[(a2, b2, a)]):
+                        for m_jump in _jump_up_buttress(
+                            a2, b2, a, b, di, dj, n, top_here, step, custom_g, check_tele=check_tele
+                        ):
+                            if direct_yielded is not None and m_jump in direct_yielded:
+                                continue
+                            if slide_yielded is None:
+                                slide_yielded = set()
+                            if m_jump not in slide_yielded:
+                                slide_yielded.add(m_jump)
+                                yield m_jump
         if custom_g and max_gap is None:
             jump_h_g = _sp_jump_height(g_eff)
             if jump_h_g > 0.0:
@@ -6006,7 +6454,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if not (0 <= p < NX and 0 <= q < NY):
                                 break
                             # Plain walkable floor at intermediate cell: walking covers it
-                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in PLAYER_AIR[mi][mj]):
+                            if any(
+                                z - 24 < lo <= z + step_h and hi > z + head_h
+                                and (mi, mj, lo) not in buttress_fake_tops
+                                for lo, hi in PLAYER_AIR[mi][mj]
+                            ):
                                 break
                             span = next(
                                 (
@@ -6039,6 +6491,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         arc_ok = False
                                         break
                                 if arc_ok:
+                                    if slide_yielded is not None and (p, q, a) in slide_yielded:
+                                        continue
                                     yield (p, q, a)
         elif step > step_h:
             # running jump across a real gap (floor at least 24 lower): up to 96u in arena mode,
@@ -6068,6 +6522,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 if hi > z + head_h and (
                                     lo <= z - 24
                                     or (
+                                        lo <= z + rise_hi
+                                        and hi > lo + head_h
+                                        and (mi, mj, lo) in buttress_fake_tops
+                                    )
+                                    or (
                                         check_tele and lo <= z and (
                                             (mi, mj, lo) in TELE_ONLY
                                             or any(tz0 < lo + head_h and tz1 > lo
@@ -6084,7 +6543,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         mid_air.append(span)
                     if mid_air is None:
                         break
+                    has_high_mid = any(air_lo > z for air_lo, _ in mid_air)
                     for a in land:
+                        if has_high_mid and any(
+                            air_lo > z and (
+                                air_lo > a
+                                or _jump_arc_z(z, a, k / dist) < air_lo - 1e-6
+                            )
+                            for k, (air_lo, _air_hi) in enumerate(mid_air, 1)
+                        ):
+                            continue
                         if check_tele and TELE_BY_COL:
                             land_dests = {
                                 dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
@@ -6141,15 +6609,115 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                     break
                             if hit_tele:
                                 continue
+                        if slide_yielded is not None and (p, q, a) in slide_yielded:
+                            continue
                         yield (p, q, a)
 
-    def _neighbours_swim(n):
+    def _swim_over_buttress(n, top_here, w_top, di, dj, *, check_tele=False, tele_hits=None):
+        """Swim from `n` in direction `(di, dj)` across consecutive steep buttress stand-in tops
+        to the first real floor cell in `nodes`: up a sloped bank, or (from a dry ledge, with
+        `w_top=None`) across a flooded channel whose sloped banks leave no flat floor."""
+        i, j, z = n
+        prev_lo, prev_hi = z, top_here
+        # Phases:
+        #   'entry'  (w_top is None): descending dry entry slope into a flooded V-channel
+        #   'wet'    (in water): swimming along/up submerged slope cells (local wt required)
+        #   'emerge' (above waterline): climbing monotonically up the dry bank lip to `nodes`
+        phase = 'entry' if w_top is None else 'wet'
+        z_max = z if w_top is None else min(w_top, top_here - head_h) + 32
+        k = 0
+        while True:
+            k += 1
+            p, q = i + k * di, j + k * dj
+            if not (0 <= p < NX and 0 <= q < NY):
+                return None
+            lo, hi = next(((lo, hi) for lo, hi in PLAYER_AIR[p][q]
+                           if BOT < lo <= z_max and min(hi, prev_hi) > max(lo, prev_lo) + head_h), (None, None))
+            if lo is None:
+                return None
+            if _hazard_band(p, q, min(lo, prev_lo), max(lo, prev_lo) + head_h):
+                return None
+            if (p, q, lo) in nodes:
+                if phase == 'entry':
+                    return None
+                dry = (phase == 'emerge') or ((p, q, lo) not in water_nodes)
+                if lo > prev_lo:
+                    head = head_h + (WATERJUMP_HEADROOM_EXTRA if dry else 0.0)
+                    if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=not dry)
+                               for m in range(k - 3, k + 1)):
+                        return None
+                if lo < prev_lo and (p, q, lo) not in water_nodes and not _clear_band(p + di, q + dj, lo, lo + head_h):
+                    return None
+                return (p, q, lo)
+            fdirs = buttress_fake_tops.get((p, q, lo))
+            if not fdirs:
+                return None
+            # Dry slope cells must align with the buttress slope axis (downhill entry / uphill
+            # emerge); submerged cells allow swimming in any direction (e.g. down a sloped canal).
+            is_downhill = (di, dj) in fdirs
+            is_uphill = (-di, -dj) in fdirs
+            wt = water_top_at(p, q, lo, hi)
+            if phase == 'entry':
+                if wt is not None:
+                    if lo > prev_lo:
+                        return None
+                    phase = 'wet'
+                    w_top = wt
+                    z_max = min(wt, hi - head_h) + 32
+                else:
+                    if not is_downhill or lo > prev_lo:
+                        return None
+            elif phase == 'wet':
+                if wt is not None:
+                    w_top = wt
+                    z_max = min(wt, hi - head_h) + 32
+                else:
+                    if lo < w_top or not is_uphill or lo < prev_lo:
+                        return None
+                    if lo > prev_lo:
+                        head = head_h + WATERJUMP_HEADROOM_EXTRA
+                        if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=False)
+                                   for m in range(k - 3, k + 1)):
+                            return None
+                    phase = 'emerge'
+            else:
+                if wt is not None or not is_uphill or lo < prev_lo:
+                    return None
+                if lo > prev_lo:
+                    head = head_h + WATERJUMP_HEADROOM_EXTRA
+                    if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=False)
+                               for m in range(k - 3, k + 1)):
+                        return None
+            if check_tele and TELE_BY_COL:
+                hit, dests = _first_tele_hit(p, q, lo, min(max(lo, prev_lo) + head_h, hi), prev_lo)
+                if hit:
+                    if tele_hits is not None and len(dests) == 1:
+                        dst = next(iter(dests))
+                        if dst in nodes and dst not in tele_hits:
+                            tele_hits.append(dst)
+                    return None
+            prev_lo, prev_hi = lo, hi
+
+    def _neighbours_swim(n, *, check_tele=False, tele_hits=None):
         w_top = water_nodes.get(n)
-        if w_top is None:
+        if w_top is None and not buttress_fake_tops:
             return
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:
+            return
+        if buttress_fake_tops:
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if not (0 <= i + di < NX and 0 <= j + dj < NY):
+                    continue
+                if not any((i + di, j + dj, a) in buttress_fake_tops for a, _b in PLAYER_AIR[i + di][j + dj]):
+                    continue
+                m_swim = _swim_over_buttress(
+                    n, top_here, w_top, di, dj, check_tele=check_tele, tele_hits=tele_hits
+                )
+                if m_swim is not None:
+                    yield m_swim
+        if w_top is None:
             return
         z_swim_max = min(w_top, top_here - head_h)
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
@@ -6200,34 +6768,41 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     yield dst, True
             return
         _ni, _nj, nz = n
-        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True):
+        tele_hits = []
+        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True, tele_hits=tele_hits):
             # First-trigger precedence on drops / descending jumps: an elevated trigger
             # above a lower floor (dry or trigger-covered) intercepts the fall first.
             if m[2] < nz:
-                tvols = TELE_BY_COL.get((m[0], m[1]))
-                if tvols:
-                    m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
-                    z_lim = min(nz + head_h, m_hi)
-                    hits = [
-                        ((tz1 > nz, min(tz1, nz)), dst)
-                        for _tidx, tz0, tz1, dst in tvols
-                        if tz0 < z_lim and tz1 > m[2]
-                    ]
-                    if hits:
-                        first = max(k_ for k_, _ in hits)
-                        caught_dests = {dst for k_, dst in hits if k_ == first}
-                        if len(caught_dests) == 1:
-                            if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
-                                dst = next(iter(caught_dests))
-                                if dst in nodes:
-                                    yield dst, True
-                                continue
-                        else:
-                            # Competing triggers with different destinations tied at first touch.
+                m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                hit, caught_dests = _first_tele_hit(m[0], m[1], m[2], min(nz + head_h, m_hi), nz)
+                if hit:
+                    if len(caught_dests) == 1:
+                        if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                            dst = next(iter(caught_dests))
+                            if dst in nodes:
+                                yield dst, True
                             continue
+                    else:
+                        # Competing triggers with different destinations tied at first touch.
+                        continue
             yield m, False
-        for m in _neighbours_swim(n):
+        for m in _neighbours_swim(n, check_tele=True, tele_hits=tele_hits):
+            if m[2] < nz:
+                m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                hit, caught_dests = _first_tele_hit(m[0], m[1], m[2], min(nz + head_h, m_hi), nz)
+                if hit:
+                    if len(caught_dests) == 1:
+                        if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                            dst = next(iter(caught_dests))
+                            if dst in nodes:
+                                yield dst, True
+                            continue
+                    else:
+                        continue
             yield m, False
+        for dst in tele_hits:
+            if dst in nodes:
+                yield dst, True
         for dst in PUSH_EDGES.get(n, ()):
             if dst in nodes:
                 yield dst, False

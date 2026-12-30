@@ -4158,7 +4158,8 @@ def buttress(r, side, z0, z1, top_depth=0, taper='top', tex=None, solid=True, sy
                     cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
                     if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
                         continue
-                    # Conservative height interval of the sloped wedge inside this cell
+                    # Conservative height interval of the sloped wedge inside this cell.
+                    # Keep cell-height math in sync with qmap/check.py:_buttress_synthetic_floor_tops().
                     c_near = ((cx0 - wall_u) if sg > 0 else (wall_u - cx1)) if axis == 'x' else (
                         (cy0 - wall_u) if sg > 0 else (wall_u - cy1))
                     c_near = max(0.0, c_near)
