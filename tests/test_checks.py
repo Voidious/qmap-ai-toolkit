@@ -1576,10 +1576,11 @@ class TestPrismSeparation(unittest.TestCase):
                     self.assertEqual(res_f, [], f'{wall_type} flat landing {width}u: {res_f}')
                 else:
                     self.assertTrue(any('48.0' in p for p in res_f), f'{wall_type} flat landing {width}u: {res_f}')
-            # One-sided flat landing (only one quarter-turn entering square to the wall) stays flagged
+            # One-sided landing entered square to the wall (inner edge slanted 4u so its unique
+            # closest corner sits on the previous step, isolating the outward <= 1e-3 two-sided rule)
             arc = _arc(48, 144, 180.0, 8, 16)
             steps_one = [([(x + 8, y) for x, y in pts], top) for pts, top in arc[:4]]
-            steps_one.append((_box(-8, 48, 8, 144), 80))
+            steps_one.append(([(-8, 52), (8, 48), (8, 144), (-8, 148)], 80))
             res_one = _seps(wall_type, south, steps_one)
             self.assertTrue(any('48.0' in p for p in res_one), f'{wall_type} one-sided flat landing: {res_one}')
 
