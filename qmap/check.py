@@ -1700,7 +1700,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 ):
                     continue
                 if any(
-                    ux * inx + uy * iny >= cos_turn and _pdist(nb) > 2.0 + 1e-6
+                    ux * inx + uy * iny >= cos_turn
                     for nb, ux, uy in nbs
                 ):
                     anchors.append((m, inx, iny))
@@ -1722,7 +1722,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if ux * inx + uy * iny <= 1e-3:
                         continue
                     d_nxt = _pdist(nxt)
-                    if d_nxt <= d_cur + 0.1:
+                    if d_nxt <= d_cur + 1e-4:
                         continue
                     tied = _tied_closest(prisms[nxt][0], d_nxt)
                     if any(poly_pt_dist(Pcur, ax, ay) > 2.0 + 1e-6 for ax, ay in tied):

@@ -1544,6 +1544,10 @@ class TestPrismSeparation(unittest.TestCase):
                 for n_steps in (7, 8, 9, 11):
                     res = _seps(wall_type, south, _arc(r_in, r_in + 96, 180.0, n_steps, 16))
                     self.assertEqual(res, [], f'{wall_type} half-turn r_in={r_in} n={n_steps}: {res}')
+            for r_in in (8, 16):
+                for n_steps in (16, 18, 24):
+                    res = _seps(wall_type, south, _arc(r_in, r_in + 96, 90.0, n_steps, 8))
+                    self.assertEqual(res, [], f'{wall_type} tight r_in={r_in} n={n_steps}: {res}')
             # Two flights leave the wall end-on and a landing bridges them 32u off the wall
             steps = []
             for x0 in (0, 160):
@@ -1558,6 +1562,21 @@ class TestPrismSeparation(unittest.TestCase):
             steps_par.append((_box(24, 32, 56, 64), 48))
             res_par = _seps(wall_type, south, steps_par)
             self.assertTrue(any('32.0' in p for p in res_par), f'{wall_type} parallel straddle: {res_par}')
+
+        # Non-receding step dipping 1.5u back toward the wall (within 2u seam tolerance) stays flagged
+        def _wedge(r0, r1, t0_deg, t1_deg):
+            t0, t1 = math.radians(t0_deg), math.radians(t1_deg)
+            return [
+                (round(r * math.cos(t), 2), round(r * math.sin(t), 2))
+                for r, t in ((r0, t0), (r1, t0), (r1, t1), (r0, t1))
+            ]
+
+        steps_dip = _arc(48, 144, 80.0, 4, 16)
+        steps_dip.append((_wedge(48, 144, 80.0, 82.0), 80))
+        steps_dip.append(([(x, round(y - 1.5, 2)) for x, y in _wedge(48, 144, 82.0, 88.0)], 96))
+        for wall_type in ('fill', 'prism'):
+            res_dip = _seps(wall_type, south, steps_dip)
+            self.assertTrue(len(res_dip) > 0, f'{wall_type} non-receding dip: {res_dip}')
 
         # Template curved_stairs() 7-step half-turn (r_in=64, 0..180, z=0..112) in a plain room
         from _helpers import _dump_template_data, _load_template
