@@ -5685,9 +5685,34 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
         return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
 
-    def _slide_down_buttress(si, sj, sz, origin):
+    def _first_tele_hit(ci, cj, zlo, zhi, ref_z):
+        """Return `(hit, dests)` for triggers in `TELE_BY_COL[(ci, cj)]` overlapping `(zlo, zhi)`,
+        picking the highest trigger relative to `ref_z` (first-trigger precedence)."""
+        tvols = TELE_BY_COL.get((ci, cj))
+        if not tvols:
+            return False, None
+        hits = [
+            ((tz1 > ref_z, min(tz1, ref_z)), dst)
+            for _tidx, tz0, tz1, dst in tvols
+            if tz0 < zhi and tz1 > zlo
+        ]
+        if not hits:
+            return False, None
+        first = max(k_ for k_, _ in hits)
+        return True, {dst for k_, dst in hits if k_ == first}
+
+    def _slide_down_buttress(si, sj, sz, origin, *, check_tele=False, tele_hits=None):
         """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
         the first real floor cell(s) in `nodes` with clear headroom along the slide."""
+        if check_tele and TELE_BY_COL:
+            s_hi = next((hi for lo, hi in PLAYER_AIR[si][sj] if lo == sz), max(sz, origin[2]) + head_h)
+            hit, dests = _first_tele_hit(si, sj, sz, min(max(sz, origin[2]) + head_h, s_hi), origin[2])
+            if hit:
+                if tele_hits is not None and len(dests) == 1:
+                    dst = next(iter(dests))
+                    if dst in nodes and dst not in tele_hits:
+                        tele_hits.append(dst)
+                return []
         seen_s = {(si, sj, sz)}
         q_s = deque([(si, sj, sz, origin[2])])
         landed = []
@@ -5704,11 +5729,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 )
                 if span is None:
                     continue
-                nz = span[0]
+                nz, n_hi = span
                 if nz <= BOT:
                     continue
                 cand = (ni, nj, nz)
                 if cand in buttress_fake_tops:
+                    if check_tele and TELE_BY_COL:
+                        hit, dests = _first_tele_hit(ni, nj, nz, min(cz + head_h, n_hi), cz)
+                        if hit:
+                            if tele_hits is not None and len(dests) == 1:
+                                dst = next(iter(dests))
+                                if dst in nodes and dst not in tele_hits:
+                                    tele_hits.append(dst)
+                            continue
                     if cand not in seen_s:
                         seen_s.add(cand)
                         q_s.append((ni, nj, nz, cz))
@@ -6292,7 +6325,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return ()
         return ()
 
-    def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
+    def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None, tele_hits=None):
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
@@ -6342,7 +6375,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     yield (a2, b2, a)
                 elif is_fake:
                     if a <= z and drop_clear:
-                        for m_slide in _slide_down_buttress(a2, b2, a, n):
+                        for m_slide in _slide_down_buttress(
+                            a2, b2, a, n, check_tele=check_tele, tele_hits=tele_hits
+                        ):
                             if direct_yielded is not None and m_slide in direct_yielded:
                                 continue
                             if slide_yielded is None:
@@ -6538,7 +6573,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             continue
                         yield (p, q, a)
 
-    def _swim_over_buttress(n, top_here, w_top, di, dj):
+    def _swim_over_buttress(n, top_here, w_top, di, dj, *, check_tele=False, tele_hits=None):
         """Swim from `n` in direction `(di, dj)` across consecutive steep buttress stand-in tops
         to the first real floor cell in `nodes`: up a sloped bank, or (from a dry ledge, with
         `w_top=None`) across a flooded channel whose sloped banks leave no flat floor."""
@@ -6581,6 +6616,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             is_uphill = (-di, -dj) in fdirs
             if not (is_downhill or is_uphill):
                 return None
+            if check_tele and TELE_BY_COL:
+                hit, dests = _first_tele_hit(p, q, lo, min(max(lo, prev_lo) + head_h, hi), prev_lo)
+                if hit:
+                    if tele_hits is not None and len(dests) == 1:
+                        dst = next(iter(dests))
+                        if dst in nodes and dst not in tele_hits:
+                            tele_hits.append(dst)
+                    return None
             wt = water_top_at(p, q, lo, hi)
             if phase == 'entry':
                 if wt is not None:
@@ -6615,7 +6658,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         return None
             prev_lo, prev_hi = lo, hi
 
-    def _neighbours_swim(n):
+    def _neighbours_swim(n, *, check_tele=False, tele_hits=None):
         w_top = water_nodes.get(n)
         if w_top is None and not buttress_fake_tops:
             return
@@ -6629,7 +6672,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 if not any((i + di, j + dj, a) in buttress_fake_tops for a, _b in PLAYER_AIR[i + di][j + dj]):
                     continue
-                m_swim = _swim_over_buttress(n, top_here, w_top, di, dj)
+                m_swim = _swim_over_buttress(
+                    n, top_here, w_top, di, dj, check_tele=check_tele, tele_hits=tele_hits
+                )
                 if m_swim is not None:
                     yield m_swim
         if w_top is None:
@@ -6683,34 +6728,41 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     yield dst, True
             return
         _ni, _nj, nz = n
-        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True):
+        tele_hits = []
+        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True, tele_hits=tele_hits):
             # First-trigger precedence on drops / descending jumps: an elevated trigger
             # above a lower floor (dry or trigger-covered) intercepts the fall first.
             if m[2] < nz:
-                tvols = TELE_BY_COL.get((m[0], m[1]))
-                if tvols:
-                    m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
-                    z_lim = min(nz + head_h, m_hi)
-                    hits = [
-                        ((tz1 > nz, min(tz1, nz)), dst)
-                        for _tidx, tz0, tz1, dst in tvols
-                        if tz0 < z_lim and tz1 > m[2]
-                    ]
-                    if hits:
-                        first = max(k_ for k_, _ in hits)
-                        caught_dests = {dst for k_, dst in hits if k_ == first}
-                        if len(caught_dests) == 1:
-                            if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
-                                dst = next(iter(caught_dests))
-                                if dst in nodes:
-                                    yield dst, True
-                                continue
-                        else:
-                            # Competing triggers with different destinations tied at first touch.
+                m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                hit, caught_dests = _first_tele_hit(m[0], m[1], m[2], min(nz + head_h, m_hi), nz)
+                if hit:
+                    if len(caught_dests) == 1:
+                        if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                            dst = next(iter(caught_dests))
+                            if dst in nodes:
+                                yield dst, True
                             continue
+                    else:
+                        # Competing triggers with different destinations tied at first touch.
+                        continue
             yield m, False
-        for m in _neighbours_swim(n):
+        for m in _neighbours_swim(n, check_tele=True, tele_hits=tele_hits):
+            if m[2] < nz:
+                m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                hit, caught_dests = _first_tele_hit(m[0], m[1], m[2], min(nz + head_h, m_hi), nz)
+                if hit:
+                    if len(caught_dests) == 1:
+                        if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                            dst = next(iter(caught_dests))
+                            if dst in nodes:
+                                yield dst, True
+                            continue
+                    else:
+                        continue
             yield m, False
+        for dst in tele_hits:
+            if dst in nodes:
+                yield dst, True
         for dst in PUSH_EDGES.get(n, ()):
             if dst in nodes:
                 yield dst, False

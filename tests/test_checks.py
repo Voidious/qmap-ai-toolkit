@@ -6023,6 +6023,84 @@ trigger_changelevel(({x1 - depth - 48}, 80, {x1 - depth - 16}, 120), 0, 96, 'e1m
 """, mode='sp')
             self.assertEqual(res['sp_problems'], [], f'wall h={h} d={depth} pit={pit} speed={speed}')
 
+    def test_solid_tapered_buttress_race_teleporters_on_slide_and_swim(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check_race(layout_src):
+            src = "MODE = 'race'\n" + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, mode='race')
+
+        # 1. Floor-to-ceiling reset portal covering a steep buttress slide blocks start -> finish.
+        res_reset = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((0, -128, 48, 128), 0, -192, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_reset['race_problems']),
+            res_reset['race_problems'],
+        )
+
+        # 2. Mid-slope reset portal covering only the middle buttress cell (x=16..32) also blocks
+        #    the slide (and a tall height blocks jumping over it too).
+        res_mid = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((16, -128, 32, 128), 0, -192, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_mid['race_problems']),
+            res_mid['race_problems'],
+        )
+
+        # 3. Forward portal covering the buttress slope redirects the player to an isolated finish.
+        res_fwd = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'pit', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+carve((384, -128, 640, 128), 128, 384, 'finish_room', sym=False)
+teleporter((0, -128, 48, 128), 0, 448, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (576, 0, 128, 0)])
+""")
+        self.assertEqual(res_fwd['race_problems'], [], res_fwd['race_problems'])
+
+        # 4. Elevated portal high above the slide (z=256..352) does not block sliding underneath.
+        res_high = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((0, -128, 48, 128), 256, -192, 0, 128, 0, height=96, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertFalse(
+            any('segment' in p for p in res_high['race_problems']),
+            res_high['race_problems'],
+        )
+
+        # 5. Reset portal covering a flooded sloped swim-out bank blocks start -> finish.
+        res_swim = _check_race("""
+carve((-256, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-256, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+buttress((-48, -128, 0, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+carve((0, -128, 256, 128), 128, 384, 'finish', sym=False)
+teleporter((-48, -128, 0, 128), 0, -192, 0, 0, 0, height=256, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 0, 0), (192, 0, 128, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_swim['race_problems']),
+            res_swim['race_problems'],
+        )
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
