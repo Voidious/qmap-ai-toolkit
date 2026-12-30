@@ -1110,6 +1110,194 @@ def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MA
     return comps
 
 
+def _buttress_synthetic_floor_tops(d):
+    """Return {(i, j, z)} of synthetic stand-in tops produced by solid steep-sloped
+    `buttress()` primitives in `cols` that do not correspond to any standable surface.
+
+    `template/_core.py:buttress(..., solid=True)` writes conservative 16u staircase
+    stand-ins (`'diag'` or `'ceil_slope'`) up to each cell's conservative height `zb`.
+    On unstandable sloped faces (`normal.z < 0.7`, i.e. steeper than ~45.6 deg, or
+    `taper='bottom'`), any cell whose stand-in top lies purely on the sloped face
+    (`c_near >= d_top`, including all cells when `taper='top'` and `top_depth == 0`,
+    and all stepped outer cells where `zb < z1`) has no flat floor at `zb` in the
+    compiled BSP. Excluding those synthetic tops from `nodes` (unless backed by a real
+    non-stand-in solid, prism top, clip top, or another buttress's real top) prevents
+    false `unreached floor cells` warnings while keeping solid blocking in
+    `AIR`/`PLAYER_AIR` intact.
+    """
+    buttresses = d.get('buttresses') or ()
+    if not buttresses:
+        return set()
+    C = d['C']
+    XMIN, YMIN, NX, NY = d['XMIN'], d['YMIN'], d['NX'], d['NY']
+    cols = d['cols']
+    real_tops = set()
+    cand_tops = set()
+    for bt in buttresses:
+        if len(bt) < 4:
+            continue
+        rr, sd, z0, z1 = bt[0], bt[1], bt[2], bt[3]
+        top_depth = float(bt[4]) if len(bt) > 4 and bt[4] is not None else 0.0
+        taper = bt[5] if len(bt) > 5 and bt[5] is not None else 'top'
+        solid = bool(bt[7]) if len(bt) > 7 else True
+        if not solid or sd not in ('-x', '+x', '-y', '+y') or taper not in ('top', 'bottom'):
+            continue
+        if not isinstance(rr, (list, tuple)) or len(rr) != 4 or z1 <= z0:
+            continue
+        x0, y0, x1, y1 = map(float, rr)
+        axis = 'x' if sd in ('-x', '+x') else 'y'
+        sg = 1 if sd in ('-x', '-y') else -1
+        depth = (x1 - x0) if axis == 'x' else (y1 - y0)
+        if depth <= 1e-6:
+            continue
+        wall_u = x0 if sd == '-x' else x1 if sd == '+x' else y0 if sd == '-y' else y1
+        d_bot = depth if taper == 'top' else top_depth
+        d_top = top_depth if taper == 'top' else depth
+        dd = d_bot - d_top
+        dz = float(z1) - float(z0)
+        if abs(dd) <= 1e-6:
+            continue
+        slope_standable = (taper == 'top' and dd > 0.0 and dd / math.hypot(dd, dz) >= 0.7)
+        i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+        i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+        j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+        j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+        for i in range(i0, i1):
+            cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+            if cx1 <= x0 + 1e-6 or cx0 >= x1 - 1e-6:
+                continue
+            for j in range(j0, j1):
+                cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
+                    continue
+                c_near = ((cx0 - wall_u) if sg > 0 else (wall_u - cx1)) if axis == 'x' else (
+                    (cy0 - wall_u) if sg > 0 else (wall_u - cy1))
+                c_near = max(0.0, c_near)
+                if c_near >= depth - 1e-6:
+                    continue
+                if taper == 'top':
+                    t_hi = 1.0 if c_near <= d_top else (d_bot - c_near) / dd
+                    za, zb = int(z0), int(math.ceil(z0 + dz * min(1.0, max(0.0, t_hi))))
+                else:
+                    t_lo = 0.0 if c_near <= d_bot else (c_near - d_bot) / (-dd)
+                    za, zb = int(math.floor(z0 + dz * min(1.0, max(0.0, t_lo)))), int(z1)
+                if zb <= za:
+                    continue
+                if slope_standable or c_near < d_top - 1e-6:
+                    real_tops.add((i, j, zb))
+                else:
+                    cand_tops.add((i, j, zb))
+    cand_tops -= real_tops
+    if not cand_tops:
+        return set()
+
+    # Keep any cell top that also coincides with a prism top or a player-solid clip top.
+    prism_boxes = []
+    for pr in d.get('prisms') or ():
+        if len(pr) < 3:
+            continue
+        pts = [(float(p[0]), float(p[1])) for p in pr[0]]
+        if len(pts) < 3:
+            continue
+        area2 = sum(pts[k][0] * pts[(k + 1) % len(pts)][1] - pts[(k + 1) % len(pts)][0] * pts[k][1]
+                    for k in range(len(pts)))
+        if area2 < 0.0:
+            pts.reverse()
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        prism_boxes.append((pts, float(pr[2]), min(xs), max(xs), min(ys), max(ys)))
+
+    clips = d.get('clips') or ()
+    half_cell = 0.5 * C * C
+
+    def _clip_top_matches(i, j, zb):
+        if not clips:
+            return False
+        cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+        cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+        cell_poly = None
+        for cl in clips:
+            ckind = cl.get('kind')
+            if ckind == 'box':
+                r = cl.get('rect')
+                if not isinstance(r, (list, tuple)) or len(r) != 4:
+                    continue
+                if abs(float(cl['z1']) - zb) > 1e-6 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                ox = min(cx1, float(r[2])) - max(cx0, float(r[0]))
+                oy = min(cy1, float(r[3])) - max(cy0, float(r[1]))
+                if ox > 0.0 and oy > 0.0 and ox * oy >= half_cell:
+                    return True
+            elif ckind == 'prism':
+                pts = cl.get('points')
+                if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+                    continue
+                if abs(float(cl['z1']) - zb) > 1e-6 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                if cell_poly is None:
+                    cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+                P = [(float(p[0]), float(p[1])) for p in pts]
+                area2 = sum(P[k][0] * P[(k + 1) % len(P)][1] - P[(k + 1) % len(P)][0] * P[k][1]
+                            for k in range(len(P)))
+                if area2 < 0.0:
+                    P.reverse()
+                if poly_clip_area(cell_poly, P) >= half_cell:
+                    return True
+            elif ckind == 'ramp':
+                r = cl.get('rect')
+                axis = cl.get('axis')
+                sg = cl.get('sign', 1)
+                if not isinstance(r, (list, tuple)) or len(r) != 4 or axis not in ('x', 'y'):
+                    continue
+                x0, y0, x1, y1 = map(float, r)
+                run = (x1 - x0) if axis == 'x' else (y1 - y0)
+                if run <= 0.0 or x1 <= x0 or y1 <= y0 or float(cl['z1']) <= float(cl['z0']):
+                    continue
+                ox = min(cx1, x1) - max(cx0, x0)
+                oy = min(cy1, y1) - max(cy0, y0)
+                if ox <= 0.0 or oy <= 0.0 or ox * oy < half_cell:
+                    continue
+                d_pos = (
+                    (cx0 - x0) if (axis == 'x' and sg > 0) else
+                    (x1 - cx1) if axis == 'x' else
+                    (cy0 - y0) if sg > 0 else
+                    (y1 - cy1)
+                )
+                d_pos = max(0.0, min(run, d_pos))
+                h = int(math.floor(float(cl['z0']) + (float(cl['z1']) - float(cl['z0'])) * d_pos / run + 1e-6))
+                if h > float(cl.get('z_base', cl['z0'])) and h == zb:
+                    return True
+        return False
+
+    synthetic = set()
+    for i, j, zb in cand_tops:
+        col = cols[i][j]
+        has_standin = False
+        has_real = False
+        for _sa, sb, sm in col:
+            if abs(sb - zb) <= 1e-6:
+                if sm in ('diag', 'ceil_slope'):
+                    has_standin = True
+                else:
+                    has_real = True
+                    break
+        if has_real or not has_standin:
+            continue
+        if prism_boxes:
+            cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+            cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+            cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+            if any(abs(pz1 - zb) <= 1e-6 and px1 > cx0 + 1e-6 and px0 < cx1 - 1e-6
+                   and py1 > cy0 + 1e-6 and py0 < cy1 - 1e-6
+                   and poly_clip_area(cell_poly, pts) > 1e-6
+                   for pts, pz1, px0, px1, py0, py1 in prism_boxes):
+                continue
+        if _clip_top_matches(i, j, zb):
+            continue
+        synthetic.add((i, j, zb))
+    return synthetic
+
+
 # ------------------------------------------------------------------ prism separation
 def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
@@ -1695,6 +1883,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 return False
         return True
 
+    buttress_fake_tops = _buttress_synthetic_floor_tops(d)
     for idx, (P, z0, z1, kind) in enumerate(prisms):
         if kind == 'bridge':
             continue
@@ -1717,15 +1906,19 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     if sm == 'diag':
                         continue
                     if sa > cur_z:
-                        if cur_z > BOT and sa - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                        if (cur_z > BOT and sa - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP
+                                and (i, j, cur_z) not in buttress_fake_tops):
                             floor_cells.setdefault(cur_z, []).append((i, j))
                     if sb > cur_z:
                         cur_z = sb
-                if cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP:
+                if (cur_z < TOP and cur_z > BOT and TOP - cur_z > HEAD and z0 < cur_z + HEAD and z1 > cur_z + STEP
+                        and (i, j, cur_z) not in buttress_fake_tops):
                     floor_cells.setdefault(cur_z, []).append((i, j))
-                # Tops of 'diag' stand-ins are real floors too (e.g. a polygon dais or curved balcony).
+                # Tops of 'diag' stand-ins are real floors too (e.g. a polygon dais or curved balcony),
+                # except synthetic stair-stepped tops of steep unstandable solid buttress faces.
                 for a, b in AIR[i][j]:
-                    if a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP:
+                    if (a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP
+                            and (i, j, a) not in buttress_fake_tops):
                         cells = floor_cells.setdefault(a, [])
                         if not cells or cells[-1] != (i, j):
                             cells.append((i, j))
@@ -5373,12 +5566,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 cur_top = max(cur_top, min(lz1, top_here))
         return cur_top
 
+    buttress_fake_tops = _buttress_synthetic_floor_tops(d)
     nodes = set()
     water_nodes = {}
     for i in range(NX):
         for j in range(NY):
             for a, b in PLAYER_AIR[i][j]:
                 if a > BOT and b - a > head_h:
+                    if (i, j, a) in buttress_fake_tops:
+                        continue
                     if hazard_at(i, j, a):
                         continue
                     nodes.add((i, j, a))

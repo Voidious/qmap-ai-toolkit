@@ -5286,6 +5286,127 @@ class TestArchBacking(unittest.TestCase):
         self.assertIn('ceiling contact at z_top', bad_t[0])
         self.assertNotIn('ceiling contact', bad_t[1])
 
+    def test_solid_tapered_buttress_no_false_unreached_floor_cells(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _unreached(d, **kw):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                res = check.check_map(d, quiet=False, **kw)
+            env = res['env']
+            unr = [n for n in env['nodes'] if n not in env['r0'] and n[2] > d['BOT']]
+            return res, unr, buf.getvalue()
+
+        # 1. Floor-to-ceiling & mid-wall top_depth=0 solid buttresses across all 4 sides,
+        #    48u multi-cell depth, and elevated ('ceil_slope') tapered buttress -> 0 unreached,
+        #    while still blocking z=0 floor walkability & sightlines inside the buttress.
+        layout_zero = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+buttress((208, -64, 256, 64), '+x', 0, 384, top_depth=0, solid=True, sym=False)
+buttress((-64, -256, 64, -224), '-y', 0, 240, top_depth=0, solid=True, sym=False)
+buttress((-64, 224, 64, 256), '+y', 128, 320, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        for game in ('q1', 'q2'):
+            d0 = _dump_template_data(
+                _load_template('none', layout_src=f"GAME = {game!r}\n" + layout_zero, items_src='', bounds='auto')
+            )
+            res0, unr0, out0 = _unreached(d0, game=game)
+            self.assertEqual(unr0, [], f'{game} unexpected unreached: {unr0}\n{out0}')
+            self.assertIn('unreached floor cells: 0', out0)
+            self.assertEqual(res0['problems'], [])
+            self.assertEqual(res0['traps'], [])
+            # Solid buttress still blocks floor nodes and sightlines at z=0 inside its footprint
+            env0 = res0['env']
+            ci_bt = int((-248 - d0['XMIN']) // d0['C'])
+            cj_bt = int((0 - d0['YMIN']) // d0['C'])
+            self.assertNotIn((ci_bt, cj_bt, 0), env0['nodes'])
+            self.assertTrue(env0['solid_at'](-248, 0, 46))
+            # Floor underneath the elevated +y buttress (z0=128) remains walkable at z=0
+            ci_el = int((0 - d0['XMIN']) // d0['C'])
+            cj_el = int((232 - d0['YMIN']) // d0['C'])
+            self.assertIn((ci_el, cj_el, 0), env0['r0'])
+
+        # Symmetry parity ('rotate' and 'mirror') on floor-to-ceiling top_depth=0 and top_depth=8
+        for sym in ('rotate', 'mirror'):
+            layout_sym = """
+carve((-256, -256, 256, 256), 0, 240, 'hall')
+buttress((224, -64, 256, 64), '+x', 0, 240, top_depth=0, solid=True)
+buttress((64, 224, 128, 256), '+y', 0, 240, top_depth=8, solid=True)
+spawn(128, -128, 0, 135, 's1')
+"""
+            ds = _dump_template_data(_load_template(sym, layout_src=layout_sym, items_src='', bounds='auto'))
+            _, unrs, outs = _unreached(ds)
+            self.assertEqual(unrs, [], f'sym={sym} unexpected unreached: {unrs}\n{outs}')
+
+        # 2. Mid-wall top_depth=8 and top_depth=16 keep ONLY the real flat cap cells at z1=240
+        #    (c_near < d_top), excluding outer sloped cells (z=160 for td=8, cell 1 z=240 for td=16).
+        for td in (8, 16):
+            layout_td = f"""
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth={td}, solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+            dtd = _dump_template_data(_load_template('none', layout_src=layout_td, items_src='', bounds='auto'))
+            _, unr_td, _ = _unreached(dtd)
+            self.assertEqual(len(unr_td), 8, f'top_depth={td}: {unr_td}')
+            self.assertEqual({n[2] for n in unr_td}, {240})
+
+        # 3. Positive controls:
+        #    a) Shallow walkable 26-deg buttress (nz >= 0.7) keeps its stepped nodes and is reachable.
+        layout_walk = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, 0, 64), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 135, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dw = _dump_template_data(_load_template('none', layout_src=layout_walk, items_src='', bounds='auto'))
+        resw, unrw, _ = _unreached(dw)
+        self.assertEqual(unrw, [])
+        self.assertTrue(any(n[2] == 128 for n in resw['env']['r0']))
+
+        #    b) Mid-wall taper='bottom' corbel keeps its real 32u-deep flat top at z=240.
+        layout_corbel = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 128, 240, top_depth=0, taper='bottom', solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dc = _dump_template_data(_load_template('none', layout_src=layout_corbel, items_src='', bounds='auto'))
+        _, unrc, _ = _unreached(dc)
+        self.assertEqual(len(unrc), 16)
+        self.assertEqual({n[2] for n in unrc}, {240})
+
+        #    c) Real fill() or prism() top coinciding with a buttress cell's zb=120 is preserved.
+        layout_overlap = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+fill((-240, 32, -224, 64), 0, 120, 'ledge', sym=False)
+prism([(-240, -64), (-224, -64), (-224, -32), (-240, -32)], 0, 120, kind=None, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        do = _dump_template_data(_load_template('none', layout_src=layout_overlap, items_src='', bounds='auto'))
+        _, unro, _ = _unreached(do)
+        self.assertEqual(len(unro), 4, unro)  # 2 cells from fill + 2 cells from prism at z=120
+        self.assertEqual({n[2] for n in unro}, {120})
+
+        #    d) check_prism_separation() does not treat a buttress's synthetic z=120 step as a floor.
+        layout_prism = """
+carve((-256, -256, 256, 256), 0, 240, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+prism([(-208, -32), (-192, -32), (-192, 32), (-208, 32)], 128, 240, kind='pillar', sym=False)
+spawn(128, -128, 0, 135, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dp = _dump_template_data(_load_template('none', layout_src=layout_prism, items_src='', bounds='auto'))
+        resp, unrp, _ = _unreached(dp)
+        self.assertEqual(unrp, [])
+        self.assertEqual(resp['prism_separation'], [])
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
