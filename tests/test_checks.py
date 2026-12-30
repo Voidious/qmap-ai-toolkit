@@ -3202,6 +3202,23 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual(res['_check']['pad_misses'], [])
             self.assertIn('every item reachable and clear of solid; push pads on target', out)
 
+    def test_push_into_wall_while_falling_lands_at_its_foot(self):
+        # An 800 u/s launch at 45 degrees meets the wall face at x=640 about 190u up, already
+        # falling: the player drops down the face to the floor instead of never landing.
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'wall_hit.bsp'
+            json_p = pathlib.Path(td) / 'wall_hit.json'
+            _write_push_room_bsp(
+                bsp_p, bounds=(0, 0, 0, 768, 384, 512), ledge_x=640, ledge_z=480,
+                spawns=[(64, 64, 24), (448, 320, 24)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-45 0 0', 80)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, 616, 192, 0, 0]]}), encoding='utf-8')
+            res, _out = self._run_check(bsp_p)
+            self.assertEqual(res['_check']['pads_checked'], 1)
+            self.assertEqual(res['_check']['pad_misses'], [])
+
     def test_setback_clears_recessed_ledge_face_in_vprofile(self):
         # Mirror of Opus 5.5's setback repro: pad at x=160..224 (center 192, z=8) aiming east
         # at dest (416, 192, 224), with solid ledge edge at x=288 (128u in front of dest).

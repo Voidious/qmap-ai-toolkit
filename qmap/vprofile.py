@@ -5506,7 +5506,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 if v[2] < 0 and in_push(nxt) is None:
                     hit_solid = True
                     land = node_near(nxt[0], nxt[1], pos[2])
-                    break
+                    if land is not None or S1(pos[0], pos[1], nxt[2]):
+                        break
+                    # Flew into a wall while falling, too high up for a floor in reach: drop down its
+                    # face and land at its foot (matching check.py).
+                    v[0] = v[1] = 0
+                    pos[2] = nxt[2]
+                    continue
                 if S1(pos[0], pos[1], nxt[2]):
                     v[2] = 0
                     if pv is not None:
