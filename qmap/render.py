@@ -124,6 +124,11 @@ def _q2_texture_candidates(name, search_roots):
                         yield p
 
 
+# Exceptions Pillow can raise on damaged, truncated, or oversized image files
+# (empty post-IDAT iCCP chunks raise IndexError; oversized IHDR raises DecompressionBombError).
+IMAGE_LOAD_ERRORS = (OSError, SyntaxError, ValueError, IndexError, Image.DecompressionBombError)
+
+
 def load_q2_png_texture(name, search_roots):
     """Load a Q2 PNG texture from search roots as (H, W, 3) float32 RGB, or None if missing."""
     for candidate in _q2_texture_candidates(name, search_roots):
@@ -131,7 +136,7 @@ def load_q2_png_texture(name, search_roots):
             try:
                 with Image.open(candidate) as im:
                     return np.asarray(im.convert('RGB'), dtype=np.float32)
-            except (OSError, SyntaxError, ValueError) as error:
+            except IMAGE_LOAD_ERRORS as error:
                 warnings.warn(f'{candidate}: cannot read PNG texture ({error})', stacklevel=2)
                 return None
     return None
@@ -210,7 +215,7 @@ def load_q2_skybox(sky_name, search_roots):
         try:
             with Image.open(fpath) as im:
                 faces[face] = np.asarray(im.convert('RGB'), dtype=np.float32)
-        except (OSError, SyntaxError, ValueError) as error:
+        except IMAGE_LOAD_ERRORS as error:
             warnings.warn(
                 f"{fpath}: cannot read Q2 skybox face '{face}' ({error})",
                 stacklevel=2,
