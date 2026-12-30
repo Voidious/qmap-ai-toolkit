@@ -5549,9 +5549,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if r[1] <= cy < r[3]:
                     liq_cols.setdefault((ci, cj), []).append((lz0, lz1, kind))
 
-    def hazard_at(i, j, z):
+    def _hazard_band(i, j, zlo, zhi):
         vols = liq_cols.get((i, j))
-        return bool(vols and any(k in ('lava', 'slime') and lz0 < z + head_h and lz1 > z for lz0, lz1, k in vols))
+        return bool(vols and any(k in ('lava', 'slime') and lz0 < zhi and lz1 > zlo for lz0, lz1, k in vols))
+
+    def hazard_at(i, j, z):
+        return _hazard_band(i, j, z, z + head_h)
 
     def water_top_at(i, j, z, top_here=None):
         vols = liq_cols.get((i, j))
@@ -6541,6 +6544,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         `w_top=None`) across a flooded channel whose sloped banks leave no flat floor."""
         i, j, z = n
         prev_lo, prev_hi = z, top_here
+        # Phases:
+        #   'entry'  (w_top is None): descending dry entry slope into a flooded V-channel
+        #   'wet'    (in water): swimming along/up submerged slope cells (local wt required)
+        #   'emerge' (above waterline): climbing monotonically up the dry bank lip to `nodes`
+        phase = 'entry' if w_top is None else 'wet'
         z_max = z if w_top is None else min(w_top, top_here - head_h) + 32
         k = 0
         while True:
@@ -6552,26 +6560,59 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                            if BOT < lo <= z_max and min(hi, prev_hi) > max(lo, prev_lo) + head_h), (None, None))
             if lo is None:
                 return None
-            dry = w_top is None or lo >= w_top
-            if lo > prev_lo and (dry or (p, q, lo) in nodes):
-                # Same hull / waterjump headroom rules as _neighbours_swim(): 3 cells clear behind the
-                # rise. (Submerged stand-ins are skipped: a swimmer floats up where the banks widen.)
-                head = head_h + (WATERJUMP_HEADROOM_EXTRA if dry else 0.0)
-                if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=not dry)
-                           for m in range(k - 3, k + 1)):
-                    return None
+            if _hazard_band(p, q, min(lo, prev_lo), max(lo, prev_lo) + head_h):
+                return None
             if (p, q, lo) in nodes:
-                if w_top is None:
+                if phase == 'entry':
                     return None
+                dry = (phase == 'emerge') or ((p, q, lo) not in water_nodes)
+                if lo > prev_lo:
+                    head = head_h + (WATERJUMP_HEADROOM_EXTRA if dry else 0.0)
+                    if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=not dry)
+                               for m in range(k - 3, k + 1)):
+                        return None
                 if lo < prev_lo and (p, q, lo) not in water_nodes and not _clear_band(p + di, q + dj, lo, lo + head_h):
                     return None
                 return (p, q, lo)
-            if (p, q, lo) not in buttress_fake_tops:
+            fdirs = buttress_fake_tops.get((p, q, lo))
+            if not fdirs:
+                return None
+            is_downhill = (di, dj) in fdirs
+            is_uphill = (-di, -dj) in fdirs
+            if not (is_downhill or is_uphill):
                 return None
             wt = water_top_at(p, q, lo, hi)
-            if wt is not None:
-                z_wet = min(wt, hi - head_h) + 32
-                w_top, z_max = (wt, z_wet) if w_top is None else (max(w_top, wt), max(z_max, z_wet))
+            if phase == 'entry':
+                if wt is not None:
+                    if lo > prev_lo:
+                        return None
+                    phase = 'wet'
+                    w_top = wt
+                    z_max = min(wt, hi - head_h) + 32
+                else:
+                    if not is_downhill or lo > prev_lo:
+                        return None
+            elif phase == 'wet':
+                if wt is not None:
+                    w_top = wt
+                    z_max = min(wt, hi - head_h) + 32
+                else:
+                    if lo < w_top or not is_uphill or lo < prev_lo:
+                        return None
+                    if lo > prev_lo:
+                        head = head_h + WATERJUMP_HEADROOM_EXTRA
+                        if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=False)
+                                   for m in range(k - 3, k + 1)):
+                            return None
+                    phase = 'emerge'
+            else:
+                if wt is not None or not is_uphill or lo < prev_lo:
+                    return None
+                if lo > prev_lo:
+                    head = head_h + WATERJUMP_HEADROOM_EXTRA
+                    if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=False)
+                               for m in range(k - 3, k + 1)):
+                        return None
             prev_lo, prev_hi = lo, hi
 
     def _neighbours_swim(n):

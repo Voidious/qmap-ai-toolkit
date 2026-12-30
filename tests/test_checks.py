@@ -5949,6 +5949,48 @@ trigger_changelevel(({width + 160}, -32, {width + 224}, 32), 128, 224, 'e1m2')
             self.assertEqual(res['sp_problems'] == [], expect_ok,
                              f'moat w={width} d={depth} below={below} wet={wet}: {res["sp_problems"]}')
 
+        # 3. Stale w_top / z_max must not carry across a dam into a dry or lava-filled V-chasm,
+        #    and swimming must respect buttress axis orientation (no sideways traversal along a
+        #    perpendicular dry wall buttress from water at one end).
+        for has_lava in (False, True):
+            lava = "liquid((16, -128, 272, 128), 0, 128, '*lava_bk', sym=False)" if has_lava else ''
+            res_chasm = _check(f"""
+carve((-384, -128, -256, 128), 176, 384, 'start_ledge', sym=False)
+carve((-256, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-256, -128, 0, 128), 0, 176, '*water_bk', sym=False)
+carve((0, -128, 16, 128), 176, 384, 'dam_top', sym=False)
+buttress((-64, -128, 16, 128), '+x', 0, 200, top_depth=0, solid=True, sym=False)
+carve((16, -128, 272, 128), 0, 384, 'chasm', sym=False)
+buttress((16, -128, 144, 128), '-x', 0, 200, top_depth=0, solid=True, sym=False)
+buttress((144, -128, 272, 128), '+x', 0, 200, top_depth=0, solid=True, sym=False)
+{lava}
+carve((272, -128, 512, 128), 200, 384, 'exit', sym=False)
+player_start(-320, 0, 176, 0)
+trigger_changelevel((384, -32, 448, 32), 200, 296, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res_chasm['uncontained_liquids'], [], f'has_lava={has_lava}')
+            self.assertTrue(
+                any('unreachable' in p for p in res_chasm['sp_problems']),
+                f'has_lava={has_lava}: {res_chasm["sp_problems"]}',
+            )
+
+        # Sideways along a dry north-wall buttress from a water pool at its west end to an exit
+        # ledge at its east end: perpendicular buttress axis must block swimming along the face.
+        res_sideways = _check("""
+carve((-256, -128, -128, 128), 128, 384, 'start', sym=False)
+carve((-128, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-128, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+carve((0, 0, 128, 128), 0, 384, 'pit', sym=False)
+buttress((0, 80, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+carve((128, 0, 256, 128), 128, 384, 'exit', sym=False)
+player_start(-192, 0, 128, 0)
+trigger_changelevel((176, 32, 224, 96), 128, 224, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_sideways['sp_problems']),
+            res_sideways['sp_problems'],
+        )
+
     def test_push_volume_into_steep_solid_buttress_slides_to_floor(self):
         from _helpers import _dump_template_data, _load_template
 
