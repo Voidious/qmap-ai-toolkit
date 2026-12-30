@@ -1624,14 +1624,10 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 dist_cache[m] = val
             return val
 
-        def _closest_anchored_on(Pm, Pprev, dm):
+        def _tied_closest(Pm, dm):
             lines = [(x, y, *_closest_pt_on_poly(Ptarget, x, y)) for x, y in Pm]
             lines += [(*_closest_pt_on_poly(Pm, x, y), x, y) for x, y in Ptarget]
-            return all(
-                poly_pt_dist(Pprev, ax, ay) <= 2.0 + 1e-6
-                for ax, ay, bx, by in lines
-                if math.hypot(ax - bx, ay - by) <= dm + 0.05
-            )
+            return [(ax, ay) for ax, ay, bx, by in lines if math.hypot(ax - bx, ay - by) <= dm + 0.05]
 
         # Find end-on anchor steps in phys: a step with a flush (or <= 16u sunk) >= 16u contact
         # edge against an opposing face of Ptarget whose physical neighbour leaves outward along
@@ -1709,6 +1705,9 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                 ):
                     anchors.append((m, inx, iny))
 
+        # Steps reaching sidx from opposing anchor sides, for the middle step of an odd-step
+        # half-turn whose two tied closest corners sit on the steps either side of it.
+        meets = []
         for m0, inx, iny in anchors:
             visited = {m0}
             q = deque([(m0, inx, iny, _pdist(m0))])
@@ -1725,12 +1724,28 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                     d_nxt = _pdist(nxt)
                     if d_nxt <= d_cur + 0.1:
                         continue
-                    if not _closest_anchored_on(prisms[nxt][0], Pcur, d_nxt):
+                    tied = _tied_closest(prisms[nxt][0], d_nxt)
+                    if any(poly_pt_dist(Pcur, ax, ay) > 2.0 + 1e-6 for ax, ay in tied):
+                        if nxt == sidx:
+                            meets.append((cur, ux, uy, tied))
                         continue
                     if nxt == sidx:
                         return True
                     visited.add(nxt)
                     q.append((nxt, ux, uy, d_nxt))
+        if len(meets) >= 2:
+            tied = meets[0][3]
+            if max(math.hypot(a[0] - b[0], a[1] - b[1]) for a in tied for b in tied) <= 32.0:
+                for i_m, (m1, u1x, u1y, _) in enumerate(meets):
+                    for m2, u2x, u2y, _ in meets[i_m + 1:]:
+                        if m1 == m2 or -(u1x * u2x + u1y * u2y) < cos_turn:
+                            continue
+                        if all(
+                            poly_pt_dist(prisms[m1][0], ax, ay) <= 2.0 + 1e-6
+                            or poly_pt_dist(prisms[m2][0], ax, ay) <= 2.0 + 1e-6
+                            for ax, ay in tied
+                        ):
+                            return True
         return False
 
     def _own_steps_fill_gap(sidx, widx):

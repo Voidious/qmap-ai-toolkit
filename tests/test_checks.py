@@ -1504,6 +1504,72 @@ class TestPrismSeparation(unittest.TestCase):
         res_sb = _sep_only(g_sb.to_dict())
         self.assertTrue(any('32.0' in p for p in res_sb), res_sb)
 
+    def test_prism_stair_half_turn_and_edge_cases(self):
+        """Half-turn curved stairs with both ends flush on one wall (including odd step counts
+        whose middle step's tied closest corners sit on opposite neighbours) give 0 warnings, while
+        a landing bridging two flights or a 32u step straddling two parallel flights stays flagged."""
+        def _seps(wall_type, wall_rects, steps):
+            g = MiniGrid(-512, 512, -512, 512)
+            if wall_type == 'room':
+                g.carve((-448, 0, 448, 448), 0, 256)
+            else:
+                g.carve((-448, -448, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    if wall_type == 'fill':
+                        g.fill((x0, y0, x1, y1), 0, 256, None)
+                    else:
+                        g.prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0, 256, kind=None)
+            for pts, top in steps:
+                g.prism(pts, 0, top, kind='stair')
+            d = g.to_dict()
+            air = check.build_air(d['cols'], d['NX'], d['NY'], d['BOT'], d['TOP'])
+            return check.check_prism_separation(d, air)
+
+        def _arc(r_in, r_out, sweep, n_steps, rise):
+            out = []
+            for k in range(n_steps):
+                a0, a1 = (math.radians(sweep * q / n_steps) for q in (k, k + 1))
+                out.append(([
+                    (round(r * math.cos(a), 2), round(r * math.sin(a), 2))
+                    for r, a in ((r_in, a0), (r_out, a0), (r_out, a1), (r_in, a1))
+                ], (k + 1) * rise))
+            return out
+
+        def _box(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        south = [(-448, -32, 448, 0)]
+        for wall_type in ('room', 'fill', 'prism'):
+            for r_in in (32, 48, 64):
+                for n_steps in (7, 8, 9, 11):
+                    res = _seps(wall_type, south, _arc(r_in, r_in + 96, 180.0, n_steps, 16))
+                    self.assertEqual(res, [], f'{wall_type} half-turn r_in={r_in} n={n_steps}: {res}')
+            # Two flights leave the wall end-on and a landing bridges them 32u off the wall
+            steps = []
+            for x0 in (0, 160):
+                steps += [(_box(x0, 0, x0 + 64, 16), 16), (_box(x0, 16, x0 + 64, 32), 32)]
+            steps.append((_box(0, 32, 224, 96), 48))
+            res = _seps(wall_type, south, steps)
+            self.assertTrue(any('32.0' in p for p in res), f'{wall_type} bridging landing: {res}')
+            # Two parallel straight flights 16u apart straddled by a 32u step (same approach dir)
+            steps_par = []
+            for x0 in (0, 48):
+                steps_par += [(_box(x0, 0, x0 + 32, 16), 16), (_box(x0, 16, x0 + 32, 32), 32)]
+            steps_par.append((_box(24, 32, 56, 64), 48))
+            res_par = _seps(wall_type, south, steps_par)
+            self.assertTrue(any('32.0' in p for p in res_par), f'{wall_type} parallel straddle: {res_par}')
+
+        # Template curved_stairs() 7-step half-turn (r_in=64, 0..180, z=0..112) in a plain room
+        from _helpers import _dump_template_data, _load_template
+        src_ht = (
+            "carve((-448, 0, 448, 448), 0, 256, 'r', sym=False)\n"
+            "curved_stairs(0, 0, 64, 160, 0, 180, 0, 112, sym=False)\n"
+            "spawn(384, 384, 0, 180, 's1', sym=False)\n"
+            "spawn(-384, 384, 0, 0, 's2', sym=False)\n"
+        )
+        d_ht = _dump_template_data(_load_template('none', layout_src=src_ht, items_src='', bounds='auto'))
+        self.assertEqual(check.check_map(d_ht, quiet=True)['prism_separation'], [])
+
     def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
         """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
         meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a
