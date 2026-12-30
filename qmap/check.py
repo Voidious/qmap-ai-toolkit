@@ -1172,6 +1172,7 @@ def _buttress_synthetic_floor_tops(d):
                 cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
                 if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
                     continue
+                # Keep cell-height math in sync with template/_core.py:buttress().
                 c_near = ((cx0 - wall_u) if sg > 0 else (wall_u - cx1)) if axis == 'x' else (
                     (cy0 - wall_u) if sg > 0 else (wall_u - cy1))
                 c_near = max(0.0, c_near)
