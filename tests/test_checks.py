@@ -5424,6 +5424,37 @@ spawn(128, 128, 0, 225, 's2', sym=False)
         self.assertEqual(unrp, [])
         self.assertEqual(resp['prism_separation'], [])
 
+        #    e) Real flat top from sloped_ceil() or solid truss(..., tie=True) coinciding with a
+        #       buttress cell's 'ceil_slope' stand-in is preserved in nodes, while tie=False
+        #       (no horizontal tie beam) does not preserve the buttress's synthetic top.
+        layout_sc = """
+carve((-256, -128, 256, 128), 0, 384, 'hall', sym=False)
+sloped_ceil((-256, -128, -128, 128), 'x', 128, 192, top_z=192, sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+spawn(-160, 0, 192, 0, 's2', sym=False)
+"""
+        dsc = _dump_template_data(_load_template('none', layout_src=layout_sc, items_src='', bounds='auto'))
+        ressc, _, _ = _unreached(dsc)
+        fakesc = check._buttress_synthetic_floor_tops(dsc)
+        self.assertFalse(any(z == 192 for _i, _j, z in fakesc), fakesc)
+        self.assertEqual(len([n for n in ressc['env']['nodes'] if n[2] == 192]), 128)
+
+        for tie_flag, expect_preserved in ((True, True), (False, False)):
+            layout_tr = f"""
+carve((-256, -128, 256, 128), 0, 384, 'hall', sym=False)
+truss((-256, -16, 256, 16), 'x', 176, 256, beam_h=16, tie={tie_flag}, solid=True, sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+            dtr = _dump_template_data(_load_template('none', layout_src=layout_tr, items_src='', bounds='auto'))
+            restr, _, _ = _unreached(dtr)
+            faketr = check._buttress_synthetic_floor_tops(dtr)
+            tr_i = int((-256 - dtr['XMIN']) // dtr['C'])
+            tr_j = int((0 - dtr['YMIN']) // dtr['C'])
+            self.assertEqual((tr_i, tr_j, 192) in restr['env']['nodes'], expect_preserved, f'tie={tie_flag}')
+            self.assertEqual((tr_i, tr_j, 192) not in faketr, expect_preserved, f'tie={tie_flag}')
+
     def test_solid_tapered_buttress_one_way_slide_drops(self):
         from _helpers import _dump_template_data, _load_template
 

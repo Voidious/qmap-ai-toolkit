@@ -1276,6 +1276,29 @@ def _buttress_synthetic_floor_tops(d):
                     return True
         return False
 
+    # Keep any cell top that also coincides with a sloped_ceil() / gable_ceil() / barrel_vault()
+    # flat top face at top_z or a solid truss(..., tie=True) horizontal tie-beam top at
+    # z_bot + beam_h (both write 'ceil_slope' stand-ins in cols alongside real flat top brushes).
+    flat_top_rects = []
+    for sc in d.get('sloped_ceils') or ():
+        if len(sc) < 6:
+            continue
+        rr, z_lo_s, top_z_s = sc[0], sc[3], sc[5]
+        if not isinstance(rr, (list, tuple)) or len(rr) != 4:
+            continue
+        z_top_cell = int(math.ceil(float(top_z_s)))
+        if int(math.floor(float(z_lo_s))) < z_top_cell:
+            flat_top_rects.append((float(rr[0]), float(rr[1]), float(rr[2]), float(rr[3]), z_top_cell))
+    for tr in d.get('trusses') or ():
+        if len(tr) < 9:
+            continue
+        rr, z_bot_t, beam_h_t, tie_t, solid_t = tr[0], tr[2], tr[4], bool(tr[6]), bool(tr[8])
+        if not (solid_t and tie_t) or not isinstance(rr, (list, tuple)) or len(rr) != 4:
+            continue
+        z_top_cell = int(z_bot_t + beam_h_t)
+        if z_top_cell > int(z_bot_t):
+            flat_top_rects.append((float(rr[0]), float(rr[1]), float(rr[2]), float(rr[3]), z_top_cell))
+
     synthetic = {}
     for (i, j, zb), dirs in cand_tops.items():
         col = cols[i][j]
@@ -1290,9 +1313,15 @@ def _buttress_synthetic_floor_tops(d):
                     break
         if has_real or not has_standin:
             continue
+        cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+        cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+        if flat_top_rects and any(
+            fz == zb and cx1 > fx0 + 1e-6 and cx0 < fx1 - 1e-6
+            and cy1 > fy0 + 1e-6 and cy0 < fy1 - 1e-6
+            for fx0, fy0, fx1, fy1, fz in flat_top_rects
+        ):
+            continue
         if prism_boxes:
-            cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
-            cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
             cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
             if any(abs(pz1 - zb) <= 1e-6 and px1 > cx0 + 1e-6 and px0 < cx1 - 1e-6
                    and py1 > cy0 + 1e-6 and py0 < cy1 - 1e-6
