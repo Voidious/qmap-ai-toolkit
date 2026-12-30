@@ -384,6 +384,11 @@ def canonicalize_main_module(module_globals, module_name=None):
     Returns the canonical module name when promoted or already canonical, or
     `None` if canonicalization could not be safely applied (e.g., name collision
     with a different loaded module, invalid identifier, or non-module dict).
+    In particular, runners that `exec()` a script into a detached namespace
+    rather than `sys.modules['__main__']` (such as `python3 -m cProfile ...`
+    or `runpy.run_path()`) are intentionally not promoted, so the save guard
+    skips writing `.nbc` files during those runs; run the script normally once
+    first to warm the cache before profiling.
     """
     cur_name = module_globals.get('__name__')
     if cur_name not in _EPHEMERAL_MAIN_MODNAMES:
