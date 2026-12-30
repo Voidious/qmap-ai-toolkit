@@ -6055,6 +6055,71 @@ trigger_changelevel((176, 32, 224, 96), 128, 224, 'e1m2')
             res_sideways['sp_problems'],
         )
 
+        # 4. Flooded canal joining two pools with sloped sides and no flat bed: players swim down
+        #    the canal perpendicular to the side buttress normals (Q1 & Q2, SP & arena, water 8u
+        #    or 24u below the ledge), while lava-filled, too-low-water, and dry canals stay blocked.
+        for width, depth, below, liq, mode, game, expect_ok in (
+            (64, 0, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 16, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 24, '*water_bk', 'sp', 'q1', True),
+            (96, 48, 8, '*water_bk', 'sp', 'q1', True),
+            (128, 64, 8, '*water_bk', 'sp', 'q1', True),
+            (128, 64, 24, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 8, '*water_bk', 'arena', 'q1', True),
+            (64, 32, 8, 'bktex/water_bk', 'arena', 'q2', True),
+            (64, 32, 8, '*lava_bk', 'sp', 'q1', False),
+            (64, 32, 40, '*water_bk', 'sp', 'q1', False),
+            (64, 32, 8, None, 'sp', 'q1', False),
+        ):
+            hy = width // 2
+            banks = '' if not depth else f"""
+buttress((-128, -{hy}, 128, {-hy + depth}), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, {hy - depth}, 128, {hy}), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+"""
+            water = '' if liq is None else f"""
+liquid((-384, -128, -128, 128), 0, {128 - below}, {liq!r}, sym=False)
+liquid((-128, -{hy}, 128, {hy}), 0, {128 - below}, {liq!r}, sym=False)
+liquid((128, -128, 384, 128), 0, {128 - below}, {liq!r}, sym=False)
+"""
+            ents = (
+                """
+player_start(-448, 0, 128, 0)
+trigger_changelevel((432, -32, 496, 32), 128, 224, 'e1m2')
+""" if mode == 'sp' else """
+spawn(-448, 0, 128, 0, 's1', sym=False)
+spawn(448, 0, 128, 180, 's2', sym=False)
+"""
+            )
+            res_canal = _check(f"""
+carve((-512, -128, -384, 128), 128, 384, 'start_ledge', sym=False)
+carve((-384, -128, -128, 128), 0, 384, 'pool1', sym=False)
+carve((-128, -{hy}, 128, {hy}), 0, 384, 'canal', sym=False)
+carve((128, -128, 384, 128), 0, 384, 'pool2', sym=False)
+carve((384, -128, 512, 128), 128, 384, 'end_ledge', sym=False)
+{banks}
+{water}
+{ents}
+""", game=game, mode=mode)
+            probs = res_canal['sp_problems'] if mode == 'sp' else res_canal['problems']
+            label = f'canal w={width} d={depth} below={below} liq={liq} {mode}/{game}'
+            self.assertEqual(probs == [], expect_ok, f'{label}: {probs}')
+            if expect_ok:
+                self.assertEqual(res_canal['traps'], [], f'{label}: {res_canal["traps"]}')
+
+        # Dry ledge stepping directly into a flooded sloped canal (no flat entry pool) -> ok.
+        res_direct_canal = _check("""
+carve((-256, -128, -128, 128), 128, 384, 'start', sym=False)
+carve((-128, -32, 128, 32), 0, 384, 'canal', sym=False)
+buttress((-128, -32, 128, 0), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 0, 128, 32), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((-128, -32, 128, 32), 0, 120, '*water_bk', sym=False)
+carve((128, -128, 256, 128), 128, 384, 'end', sym=False)
+player_start(-192, 0, 128, 0)
+trigger_changelevel((176, -32, 224, 32), 128, 224, 'e1m2')
+""", mode='sp')
+        self.assertEqual(res_direct_canal['sp_problems'], [], res_direct_canal['sp_problems'])
+
     def test_push_volume_into_steep_solid_buttress_slides_to_floor(self):
         from _helpers import _dump_template_data, _load_template
 
@@ -6183,6 +6248,41 @@ race_route('main', [(-192, 0, 0, 0), (192, 0, 128, 0)])
         self.assertTrue(
             any('segment' in p and 'unreachable' in p for p in res_swim['race_problems']),
             res_swim['race_problems'],
+        )
+
+        # 6. Reset portal spanning a flooded sloped canal (no flat bed) blocks swimming across it,
+        #    while a forward portal on an unreachable sideways dry buttress cannot be triggered.
+        res_canal_reset = _check_race("""
+carve((-384, -128, -128, 128), 0, 384, 'pool1', sym=False)
+carve((-128, -32, 128, 32), 0, 384, 'canal', sym=False)
+carve((128, -128, 384, 128), 0, 384, 'pool2', sym=False)
+buttress((-128, -32, 128, 0), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 0, 128, 32), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((-384, -128, -128, 128), 0, 120, '*water_bk', sym=False)
+liquid((-128, -32, 128, 32), 0, 120, '*water_bk', sym=False)
+liquid((128, -128, 384, 128), 0, 120, '*water_bk', sym=False)
+teleporter((-16, -32, 16, 32), 0, -256, 0, 0, 0, height=256, sym=False)
+spawn(-256, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-256, 0, 0, 0), (256, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_canal_reset['race_problems']),
+            res_canal_reset['race_problems'],
+        )
+
+        res_dry_side_fwd = _check_race("""
+carve((-128, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-128, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+carve((0, 0, 128, 128), 0, 384, 'pit', sym=False)
+buttress((0, 80, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+carve((384, -128, 512, 128), 128, 384, 'finish_room', sym=False)
+teleporter((0, 80, 64, 128), 64, 448, 0, 128, 0, height=128, sym=False)
+spawn(-64, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-64, 0, 0, 0), (448, 0, 128, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_dry_side_fwd['race_problems']),
+            res_dry_side_fwd['race_problems'],
         )
 
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):

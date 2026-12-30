@@ -6652,18 +6652,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             fdirs = buttress_fake_tops.get((p, q, lo))
             if not fdirs:
                 return None
+            # Dry slope cells must align with the buttress slope axis (downhill entry / uphill
+            # emerge); submerged cells allow swimming in any direction (e.g. down a sloped canal).
             is_downhill = (di, dj) in fdirs
             is_uphill = (-di, -dj) in fdirs
-            if not (is_downhill or is_uphill):
-                return None
-            if check_tele and TELE_BY_COL:
-                hit, dests = _first_tele_hit(p, q, lo, min(max(lo, prev_lo) + head_h, hi), prev_lo)
-                if hit:
-                    if tele_hits is not None and len(dests) == 1:
-                        dst = next(iter(dests))
-                        if dst in nodes and dst not in tele_hits:
-                            tele_hits.append(dst)
-                    return None
             wt = water_top_at(p, q, lo, hi)
             if phase == 'entry':
                 if wt is not None:
@@ -6696,6 +6688,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=False)
                                for m in range(k - 3, k + 1)):
                         return None
+            if check_tele and TELE_BY_COL:
+                hit, dests = _first_tele_hit(p, q, lo, min(max(lo, prev_lo) + head_h, hi), prev_lo)
+                if hit:
+                    if tele_hits is not None and len(dests) == 1:
+                        dst = next(iter(dests))
+                        if dst in nodes and dst not in tele_hits:
+                            tele_hits.append(dst)
+                    return None
             prev_lo, prev_hi = lo, hi
 
     def _neighbours_swim(n, *, check_tele=False, tele_hits=None):
