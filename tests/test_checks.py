@@ -1597,6 +1597,19 @@ class TestPrismSeparation(unittest.TestCase):
             res_u = _seps(wall_type, [(48, -32, 288, 0)], steps_u)
             self.assertEqual(res_u, [], f'{wall_type} run ending at far foot corner: {res_u}')
 
+        # Flush L-turn landing with a side-mounted neighbour along the wall and a curved flight
+        # departing end-on from its back must still seed an anchor (0 warnings).
+        steps_l = [(_box(128, 0, 192, 24), 16), (_box(32, 0, 128, 24), 32)]
+        for k in range(6):
+            a0, a1 = math.radians(90.0 * k / 6), math.radians(90.0 * (k + 1) / 6)
+            steps_l.append(([
+                (round(r * math.cos(a), 2), round(24.0 + r * math.sin(a), 2))
+                for r, a in ((32, a0), (128, a0), (128, a1), (32, a1))
+            ], 48 + k * 16))
+        for wall_type in ('room', 'fill', 'prism'):
+            res_l = _seps(wall_type, south, steps_l)
+            self.assertEqual(res_l, [], f'{wall_type} L-turn departing curve: {res_l}')
+
     def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
         """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
         meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a

@@ -1692,13 +1692,6 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
                         break
                 if not edge_flush:
                     continue
-                # Reject side-mounted steps: any physical neighbour running parallel along Ptarget
-                # (touching Ptarget or meeting m on a seam perpendicular to the wall edge).
-                if any(
-                    abs(ux * inx + uy * iny) < 0.5 and _pdist(nb) <= 2.0 + 1e-6
-                    for nb, ux, uy in nbs
-                ):
-                    continue
                 if any(
                     ux * inx + uy * iny >= cos_turn
                     for nb, ux, uy in nbs
