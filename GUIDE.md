@@ -45,7 +45,7 @@ template/               START HERE for a new map
 qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
-  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping so helper edits invalidate caller caches automatically
+  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping & __main__/__mp_main__ cache-poisoning guard (self-healing shared CLI/spawn caches)
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
   check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, OpenRA2 per-arena scoping),
                         liquid checks (lava/slime exclusion, submerged spawns, uncontained vertical liquid faces, misnamed liquid textures / Q2 .wal_json contents),
