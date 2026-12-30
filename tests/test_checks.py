@@ -5693,6 +5693,175 @@ trigger_changelevel((320, -32, 384, 32), 128, 224, 'e1m2')
         _, res_blk = _check(layout_blocked, game='q1', mode='sp')
         self.assertTrue(any('unreachable' in p for p in res_blk['sp_problems']), res_blk['sp_problems'])
 
+    def test_solid_tapered_buttress_jump_up_low_sloped_ledges(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena', gravity=None):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            kw = {'quiet': True, 'game': game, 'mode': mode}
+            if gravity is not None:
+                kw['gravity'] = gravity
+            return d, check.check_map(d, **kw)
+
+        # 1. Pit with all four sides sloped: 20..40u jumpable in Q1 (16u-deep and 32u-deep at 40u),
+        #    20..56u jumpable in Q2; 48u stays a trap in Q1 and 64u stays a trap in Q2.
+        pit_cases = (
+            ('q1', 20, 16, False),
+            ('q1', 32, 16, False),
+            ('q1', 40, 16, False),
+            ('q1', 40, 32, False),
+            ('q1', 48, 16, True),
+            ('q1', 48, 32, True),
+            ('q2', 32, 16, False),
+            ('q2', 40, 32, False),
+            ('q2', 48, 32, False),
+            ('q2', 56, 32, False),
+            ('q2', 64, 32, True),
+        )
+        for game, h, depth, expect_trap in pit_cases:
+            layout_pit = f"""
+carve((-256, -256, 256, 256), {h}, 256, 'rim', sym=False)
+carve((-128, -128, 128, 128), 0, 256, 'pit', sym=False)
+buttress((-128, -128, {-128 + depth}, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress(({128 - depth}, -128, 128, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress((-128, -128, 128, {-128 + depth}), '-y', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress((-128, {128 - depth}, 128, 128), '+y', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-192, 0, {h}, 0)
+spawn(-192, -192, {h}, 0, 's1', sym=False)
+spawn(192, 192, {h}, 0, 's2', sym=False)
+"""
+            _, res = _check(layout_pit, game=game, mode='arena')
+            self.assertEqual(len(res['traps']) > 0, expect_trap, f'pit {game} h={h} d={depth}: {res["traps"]}')
+            self.assertEqual(res['problems'], [], f'pit {game} h={h} d={depth}: {res["problems"]}')
+
+        # 2. Single-player exit up a 20..40u sloped ledge (incl. 32u d=16 and 40u d=32) is reachable;
+        #    48u stays unreachable.
+        for h, depth, expect_ok in ((20, 16, True), (32, 16, True), (40, 32, True), (48, 32, False)):
+            layout_ledge = f"""
+carve((-256, -128, 0, 128), 0, 256, 'start', sym=False)
+carve((0, -128, 256, 128), {h}, 256, 'end', sym=False)
+buttress(({-depth}, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), {h}, {h + 96}, 'e1m2')
+"""
+            _, res = _check(layout_ledge, game='q1', mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok, f'ledge h={h} d={depth}: {res["sp_problems"]}')
+
+        # 3. Single-player exit behind a 24..40u sloped barrier (one side, both sides, or A-frame)
+        #    is reachable; 48u stays unreachable.
+        for h, expect_ok in ((24, True), (32, True), (40, True), (48, False)):
+            variants = (
+                f"fill((0, -128, 16, 128), 0, {h}, 'bar', sym=False)\n"
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                f"fill((0, -128, 16, 128), 0, {h}, 'bar', sym=False)\n"
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                f"buttress((16, -128, 32, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                f"buttress((0, -128, 16, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+            )
+            if h >= 40:
+                variants += (
+                    f"buttress((-32, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                    f"buttress((0, -128, 32, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                )
+            for idx, bt in enumerate(variants):
+                layout_bar = f"""
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+{bt}
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+                _, res = _check(layout_bar, game='q1', mode='sp')
+                self.assertEqual(res['sp_problems'] == [], expect_ok, f'barrier h={h} v={idx}: {res["sp_problems"]}')
+
+        # 4. Headroom & hull guards: low ceiling blocks climbing a 40u sloped ledge, a 16u trench
+        #    behind a 32u sloped barrier stays unreachable, and multi-ridge sawtooths / sideways
+        #    walks along a long buttress stay blocked.
+        for ceil_z, expect_ok in ((88, False), (96, False), (112, True)):
+            layout_ceil = f"""
+carve((-256, -128, -32, 128), 0, {ceil_z}, 'start', sym=False)
+carve((-32, -128, 0, 128), 0, 256, 'slope', sym=False)
+carve((0, -128, 256, 128), 40, 256, 'end', sym=False)
+buttress((-32, -128, 0, 128), '+x', 0, 40, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 40, 136, 'e1m2')
+"""
+            _, res = _check(layout_ceil, game='q1', mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok, f'ceil={ceil_z}: {res["sp_problems"]}')
+
+        layout_trench = """
+carve((-256, -128, 32, 128), 0, 256, 'room', sym=False)
+buttress((0, -128, 16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+spawn(-128, -64, 0, 0, 's1', sym=False)
+spawn(-128, 64, 0, 0, 's2', sym=False)
+"""
+        _, res_tr = _check(layout_trench)
+        self.assertEqual(len(res_tr['env']['nodes'] - set(res_tr['env']['reach'])), 16)
+
+        layout_saw = """
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+buttress((-48, -128, -32, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((-32, -128, -16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((-16, -128, 0, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((0, -128, 16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((16, -128, 32, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((32, -128, 48, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+        _, res_saw = _check(layout_saw, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_saw['sp_problems']), res_saw['sp_problems'])
+
+        layout_side = """
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+fill((-64, -128, 64, 0), 0, 256, 'w1', sym=False)
+fill((-64, 16, 64, 128), 0, 256, 'w2', sym=False)
+buttress((-64, 0, 64, 16), '-y', 0, 32, top_depth=0, solid=True, sym=False)
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+        _, res_side = _check(layout_side, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_side['sp_problems']), res_side['sp_problems'])
+
+        # 5. Mid-floor meeting a taller buttress whose front cell is <= z still jumps up to z=48,
+        #    and custom gravity (400 / 1200) matches plain walls.
+        for z_lo in (24, 28):
+            layout_mid = f"""
+carve((-256, -128, -32, 128), {z_lo}, 256, 'start', sym=False)
+carve((-32, -128, 0, 128), 0, 256, 'slot', sym=False)
+carve((0, -128, 256, 128), 48, 256, 'end', sym=False)
+buttress((-32, -128, 0, 128), '+x', 0, 48, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, {z_lo}, 0)
+trigger_changelevel((128, -32, 192, 32), 48, 144, 'e1m2')
+"""
+            _, res_mid = _check(layout_mid, game='q1', mode='sp')
+            self.assertEqual(res_mid['sp_problems'], [], f'mid z_lo={z_lo}: {res_mid["sp_problems"]}')
+
+        for g, h, depth, expect_ok in ((400, 64, 32, True), (1200, 24, 16, True), (1200, 32, 16, False)):
+            layout_cg = f"""
+carve((-256, -128, 0, 128), 0, 384, 'start', sym=False)
+carve((0, -128, 256, 128), {h}, 384, 'end', sym=False)
+buttress(({-depth}, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), {h}, {h + 96}, 'e1m2')
+"""
+            _, res_cg = _check(layout_cg, game='q1', mode='sp', gravity=g)
+            self.assertEqual(res_cg['sp_problems'] == [], expect_ok, f'g={g} h={h}: {res_cg["sp_problems"]}')
+
+        # 6. Walking-only (r0) stays blocked on a 36u/32u slope (front zb=18 <= STEP) while jumping
+        #    (reach) climbs it; 54u/48u (zb=18, 36, 54) stays blocked for both walking and jumping.
+        layout_54 = """
+carve((-256, -256, 0, 256), 54, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 48, 256), '-x', 0, 54, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_54 = _check(layout_54)
+        self.assertEqual({n[2] for n in res_54['env']['r0']}, {0})
+        self.assertEqual({n[2] for n in res_54['env']['reach']}, {0})
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse

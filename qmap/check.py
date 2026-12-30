@@ -6191,6 +6191,89 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         landed.append(cand)
         return landed
 
+    def _jump_up_buttress(si, sj, sz, sh, di, dj, origin, top_here, step, custom_g, check_tele=False):
+        """Follow a jump up/over low steep buttress stand-in tops from `origin` in
+        direction `(di, dj)` to the first real floor cell(s) in `nodes`, checking
+        peak height `<= z + step`, full headroom along the jump, and takeoff/landing
+        hull clearance."""
+        i, j, z = origin
+        fdirs0 = buttress_fake_tops.get((si, sj, sz), ())
+        if (di, dj) not in fdirs0 and (-di, -dj) not in fdirs0:
+            return ()
+        descending = (di, dj) in fdirs0 and (-di, -dj) not in fdirs0
+        peak_z = max(z, sz)
+        min_hi = min(top_here, sh)
+        if min_hi <= peak_z + head_h:
+            return ()
+        crossed = [(si, sj, sz, sh)]
+        max_steps = max(6, int(math.ceil(2.0 * step / C)) + 2)
+        for k in range(2, max_steps + 1):
+            ci, cj = i + k * di, j + k * dj
+            if not (0 <= ci < NX and 0 <= cj < NY):
+                return ()
+            next_fake = None
+            landed = []
+            for lo, hi in PLAYER_AIR[ci][cj]:
+                if lo <= BOT or lo > z + step:
+                    continue
+                new_peak = max(peak_z, lo)
+                new_min_hi = min(min_hi, hi)
+                if new_min_hi <= new_peak + head_h:
+                    continue
+                cand = (ci, cj, lo)
+                if cand in nodes:
+                    landed.append((lo, new_peak))
+                elif cand in buttress_fake_tops:
+                    if next_fake is None or lo > next_fake[0]:
+                        next_fake = (lo, hi, new_peak, new_min_hi)
+            if landed:
+                out_nodes = []
+                for lo, final_peak in landed:
+                    if final_peak > z:
+                        z_band_lo = min(final_peak, z + step_h) if (custom_g and final_peak > z + step_h) else final_peak
+                        if not (_clear_band(i - di, j - dj, z_band_lo, final_peak + head_h)
+                                and _clear_band(i - 2 * di, j - 2 * dj, z_band_lo, final_peak + head_h)):
+                            continue
+                    if lo < final_peak:
+                        # Jumping over a barrier onto a lower floor: require 32u landing
+                        # clearance past the far edge (matching _slide_down_buttress).
+                        if not _clear_band(ci + di, cj + dj, lo, lo + head_h):
+                            continue
+                    if check_tele and TELE_BY_COL:
+                        land_dests = {
+                            dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((ci, cj), ())
+                            if tz0_ < lo + head_h and tz1_ > lo
+                        }
+                        if any(
+                            any(
+                                tz0 < mhi and tz1 > mlo
+                                and tz0 < final_peak + head_h and tz1 > final_peak
+                                and dst_ not in land_dests
+                                for _tidx, tz0, tz1, dst_ in TELE_BY_COL.get((mi, mj), ())
+                            )
+                            for mi, mj, mlo, mhi in crossed
+                        ):
+                            continue
+                    cand = (ci, cj, lo)
+                    if cand != origin:
+                        out_nodes.append(cand)
+                return out_nodes
+            if next_fake is not None:
+                lo, f_hi, peak_z, min_hi = next_fake
+                fdirs = buttress_fake_tops[(ci, cj, lo)]
+                if (di, dj) not in fdirs and (-di, -dj) not in fdirs:
+                    return ()
+                is_uphill = (-di, -dj) in fdirs and (di, dj) not in fdirs
+                is_downhill = (di, dj) in fdirs and (-di, -dj) not in fdirs
+                if descending and is_uphill:
+                    return ()
+                if is_downhill:
+                    descending = True
+                crossed.append((ci, cj, lo, f_hi))
+                continue
+            return ()
+        return ()
+
     def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
@@ -6209,6 +6292,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 if b <= max(a, z) + head_h or top_here <= a + head_h:
                     continue
+                is_fake = bool(buttress_fake_tops and (a2, b2, a) in buttress_fake_tops)
+                drop_clear = True
                 if a > z:
                     # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + head_h]
                     # (3 cells on the 16-grid: (i, j) already checked, plus 2 more behind it).
@@ -6221,8 +6306,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 elif a < z:
                     # Step/drop down: 32-wide hull stays at z until >32u past the upper edge
                     # (3 cells on the lower side: (a2, b2) already checked, plus 2 more past it).
-                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + head_h)
-                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)):
+                    drop_clear = (
+                        _clear_band(i + 2 * di, j + 2 * dj, z, z + head_h)
+                        and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)
+                    )
+                    if not drop_clear and not (
+                        is_fake and step > step_h and (-di, -dj) in buttress_fake_tops[(a2, b2, a)]
+                    ):
                         continue
                 if (a2, b2, a) in nodes:
                     if slide_yielded is not None and (a2, b2, a) in slide_yielded:
@@ -6232,15 +6322,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             direct_yielded = set()
                         direct_yielded.add((a2, b2, a))
                     yield (a2, b2, a)
-                elif a <= z and buttress_fake_tops and (a2, b2, a) in buttress_fake_tops:
-                    for m_slide in _slide_down_buttress(a2, b2, a, n):
-                        if direct_yielded is not None and m_slide in direct_yielded:
-                            continue
-                        if slide_yielded is None:
-                            slide_yielded = set()
-                        if m_slide not in slide_yielded:
-                            slide_yielded.add(m_slide)
-                            yield m_slide
+                elif is_fake:
+                    if a <= z and drop_clear:
+                        for m_slide in _slide_down_buttress(a2, b2, a, n):
+                            if direct_yielded is not None and m_slide in direct_yielded:
+                                continue
+                            if slide_yielded is None:
+                                slide_yielded = set()
+                            if m_slide not in slide_yielded:
+                                slide_yielded.add(m_slide)
+                                yield m_slide
+                    if step > step_h and (a > z or (-di, -dj) in buttress_fake_tops[(a2, b2, a)]):
+                        for m_jump in _jump_up_buttress(
+                            a2, b2, a, b, di, dj, n, top_here, step, custom_g, check_tele=check_tele
+                        ):
+                            if direct_yielded is not None and m_jump in direct_yielded:
+                                continue
+                            if slide_yielded is None:
+                                slide_yielded = set()
+                            if m_jump not in slide_yielded:
+                                slide_yielded.add(m_jump)
+                                yield m_jump
         if custom_g and max_gap is None:
             jump_h_g = _sp_jump_height(g_eff)
             if jump_h_g > 0.0:
@@ -6296,6 +6398,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         arc_ok = False
                                         break
                                 if arc_ok:
+                                    if slide_yielded is not None and (p, q, a) in slide_yielded:
+                                        continue
                                     yield (p, q, a)
         elif step > step_h:
             # running jump across a real gap (floor at least 24 lower): up to 96u in arena mode,
@@ -6412,6 +6516,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                     break
                             if hit_tele:
                                 continue
+                        if slide_yielded is not None and (p, q, a) in slide_yielded:
+                            continue
                         yield (p, q, a)
 
     def _neighbours_swim(n):
