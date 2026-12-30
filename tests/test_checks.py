@@ -5862,6 +5862,76 @@ spawn(128, 128, 0, 0, 's2', sym=False)
         self.assertEqual({n[2] for n in res_54['env']['r0']}, {0})
         self.assertEqual({n[2] for n in res_54['env']['reach']}, {0})
 
+    def test_solid_tapered_buttress_swim_out_over_sloped_banks(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, game=game, mode=mode)
+
+        # 1. Pool with all four banks sloped: swimmable out up to 32u below the lip (like plain
+        #    walls), a trap at 40u; the submerged slope never adds floor cells of its own.
+        for game, h, depth, top_depth, below, expect_trap in (
+            ('q1', 128, 0, 0, 8, False),
+            ('q1', 128, 16, 0, 8, False),
+            ('q1', 128, 32, 0, 0, False),
+            ('q1', 128, 32, 16, 8, False),
+            ('q1', 192, 64, 0, 32, False),
+            ('q2', 128, 32, 0, 8, False),
+            ('q1', 128, 0, 0, 40, True),
+            ('q1', 128, 32, 0, 40, True),
+            ('q2', 128, 32, 0, 40, True),
+        ):
+            banks = '' if not depth else f"""
+buttress((-192, -192, {-192 + depth}, 192), '-x', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress(({192 - depth}, -192, 192, 192), '+x', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress((-192, -192, 192, {-192 + depth}), '-y', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress((-192, {192 - depth}, 192, 192), '+y', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+"""
+            res = _check(f"""
+carve((-384, -384, 384, 384), {h}, {h + 256}, 'rim', sym=False)
+carve((-192, -192, 192, 192), 0, {h + 256}, 'pool', sym=False)
+{banks}
+liquid((-192, -192, 192, 192), 0, {h - below}, sym=False)
+spawn(-288, -288, {h}, 90, 's1', sym=False)
+spawn(288, 288, {h}, 270, 's2', sym=False)
+""", game=game)
+            label = f'pool {game} h={h} d={depth}/{top_depth} below={below}'
+            self.assertEqual(len(res['traps']) > 0, expect_trap, f'{label}: {res["traps"]}')
+            self.assertEqual(res['problems'], [], label)
+            self.assertEqual({n[2] for n in res['env']['nodes']}, {0, h}, label)
+            self.assertEqual(res['env']['nodes'] - set(res['env']['r0']), set(), label)
+
+        # 2. Single-player moat between start and exit: 256u wide with a flat bed, 112u wide with a
+        #    16u bed, and 128u wide with no flat bed at all (banks meet in a V). Dry V stays blocked.
+        for width, depth, below, wet, expect_ok in (
+            (256, 0, 8, True, True),
+            (256, 32, 8, True, True),
+            (256, 48, 32, True, True),
+            (112, 48, 8, True, True),
+            (128, 64, 8, True, True),
+            (256, 32, 40, True, False),
+            (128, 64, 40, True, False),
+            (128, 64, 8, False, False),
+        ):
+            banks = '' if not depth else f"""
+buttress((0, -128, {depth}, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress(({width - depth}, -128, {width}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+"""
+            water = f'liquid((0, -128, {width}, 128), 0, {128 - below}, sym=False)' if wet else ''
+            res = _check(f"""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, {width}, 128), 0, 384, 'moat', sym=False)
+carve(({width}, -128, {width + 256}, 128), 128, 384, 'end', sym=False)
+{banks}
+{water}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({width + 160}, -32, {width + 224}, 32), 128, 224, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok,
+                             f'moat w={width} d={depth} below={below} wet={wet}: {res["sp_problems"]}')
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse

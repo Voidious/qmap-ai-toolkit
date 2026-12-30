@@ -6520,13 +6520,63 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             continue
                         yield (p, q, a)
 
+    def _swim_over_buttress(n, top_here, w_top, di, dj):
+        """Swim from `n` in direction `(di, dj)` across consecutive steep buttress stand-in tops
+        to the first real floor cell in `nodes`: up a sloped bank, or (from a dry ledge, with
+        `w_top=None`) across a flooded channel whose sloped banks leave no flat floor."""
+        i, j, z = n
+        prev_lo, prev_hi = z, top_here
+        z_max = z if w_top is None else min(w_top, top_here - head_h) + 32
+        k = 0
+        while True:
+            k += 1
+            p, q = i + k * di, j + k * dj
+            if not (0 <= p < NX and 0 <= q < NY):
+                return None
+            lo, hi = next(((lo, hi) for lo, hi in PLAYER_AIR[p][q]
+                           if BOT < lo <= z_max and min(hi, prev_hi) > max(lo, prev_lo) + head_h), (None, None))
+            if lo is None:
+                return None
+            dry = w_top is None or lo >= w_top
+            if lo > prev_lo and (dry or (p, q, lo) in nodes):
+                # Same hull / waterjump headroom rules as _neighbours_swim(): 3 cells clear behind the
+                # rise. (Submerged stand-ins are skipped: a swimmer floats up where the banks widen.)
+                head = head_h + (WATERJUMP_HEADROOM_EXTRA if dry else 0.0)
+                if not all(_clear_band(i + m * di, j + m * dj, lo, lo + head, strict_hi=not dry)
+                           for m in range(k - 3, k + 1)):
+                    return None
+            if (p, q, lo) in nodes:
+                if w_top is None:
+                    return None
+                if lo < prev_lo and (p, q, lo) not in water_nodes and not _clear_band(p + di, q + dj, lo, lo + head_h):
+                    return None
+                return (p, q, lo)
+            if (p, q, lo) not in buttress_fake_tops:
+                return None
+            wt = water_top_at(p, q, lo, hi)
+            if wt is not None:
+                z_wet = min(wt, hi - head_h) + 32
+                w_top, z_max = (wt, z_wet) if w_top is None else (max(w_top, wt), max(z_max, z_wet))
+            prev_lo, prev_hi = lo, hi
+
     def _neighbours_swim(n):
         w_top = water_nodes.get(n)
-        if w_top is None:
+        if w_top is None and not buttress_fake_tops:
             return
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:
+            return
+        if buttress_fake_tops:
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if not (0 <= i + di < NX and 0 <= j + dj < NY):
+                    continue
+                if not any((i + di, j + dj, a) in buttress_fake_tops for a, _b in PLAYER_AIR[i + di][j + dj]):
+                    continue
+                m_swim = _swim_over_buttress(n, top_here, w_top, di, dj)
+                if m_swim is not None:
+                    yield m_swim
+        if w_top is None:
             return
         z_swim_max = min(w_top, top_here - head_h)
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
