@@ -3036,15 +3036,19 @@ class TestVprofilePassageWidth(unittest.TestCase):
                 for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
                     self.assertIn(sk, out)
 
-        # Backfilled advisory shape fields and reference tables across all 4 profile JSONs
+        # Backfilled advisory shape fields and reference tables across all 5 profile JSONs
         ctf_rows = json.loads(
             (REPO_ROOT / 'gallery' / 'profiles' / 'ctf_refs.json').read_text(encoding='utf-8')
         )
+        q2_ctf_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'q2_ctf_refs.json').read_text(encoding='utf-8')
+        )['maps']
         shape_keys = [k for k, _ in vprofile.ADVISORY_SHAPE_SPECS]
         for label, all_rows in (
             ('profiles.json', profiles),
             ('large_refs.json', large_rows),
             ('ctf_refs.json', ctf_rows),
+            ('q2_ctf_refs.json', q2_ctf_rows),
             ('q2_refs.json', q2duel_rows + q2dm_rows),
         ):
             for row in all_rows:
