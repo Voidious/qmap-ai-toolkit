@@ -5675,6 +5675,46 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if dst not in lst:
             lst.append(dst)
 
+    def _clear_band(p, q, zlo, zhi, *, strict_hi=True):
+        if not (0 <= p < NX and 0 <= q < NY):
+            return False
+        if strict_hi:
+            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
+        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
+
+    def _slide_down_buttress(si, sj, sz, origin):
+        """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
+        the first real floor cell(s) in `nodes` with clear headroom along the slide."""
+        seen_s = {(si, sj, sz)}
+        q_s = deque([(si, sj, sz, origin[2])])
+        landed = []
+        landed_set = set()
+        while q_s:
+            ci, cj, cz, prev_z = q_s.popleft()
+            for ox, oy in buttress_fake_tops.get((ci, cj, cz), ()):
+                ni, nj = ci + ox, cj + oy
+                if not (0 <= ni < NX and 0 <= nj < NY):
+                    continue
+                span = next(
+                    ((lo, hi) for lo, hi in PLAYER_AIR[ni][nj] if lo <= cz and hi > prev_z + head_h),
+                    None,
+                )
+                if span is None:
+                    continue
+                nz = span[0]
+                if nz <= BOT:
+                    continue
+                cand = (ni, nj, nz)
+                if cand in buttress_fake_tops:
+                    if cand not in seen_s:
+                        seen_s.add(cand)
+                        q_s.append((ni, nj, nz, cz))
+                elif cand in nodes and cand != origin and cand not in landed_set:
+                    if _clear_band(ni + ox, nj + oy, nz, nz + head_h):
+                        landed_set.add(cand)
+                        landed.append(cand)
+        return landed
+
     push_meta = d.get('push_meta') if isinstance(d.get('push_meta'), dict) else {}
     for pidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('pushes', [])):
         pm_ = push_meta.get(str(pidx)) or push_meta.get(pidx) or {}
@@ -5792,6 +5832,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             push_nodes_by_col.setdefault((ni_, nj_), []).append(nf_)
         for fl_ in push_nodes_by_col.values():
             fl_.sort()
+        push_fakes_by_col = {}
+        for fi_, fj_, ff_ in buttress_fake_tops:
+            if any(lo_ == ff_ for lo_, _hi in PLAYER_AIR[fi_][fj_]):
+                push_fakes_by_col.setdefault((fi_, fj_), []).append(ff_)
+        for fl_ in push_fakes_by_col.values():
+            fl_.sort()
 
         def _push_hull_solid(px, py, pz):
             eps = 1e-4
@@ -5819,13 +5865,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     hit = v0_
             return hit
 
-        def _push_node_near(px, py, pz):
+        def _push_land_near(px, py, pz):
+            """Floor cell a launch landing at (px, py, pz) ends up on: the nearest real floor, or the
+            foot of the slope when the hull came down on a steep buttress stand-in top."""
+            best = _push_node_near(px, py, pz)
+            fake = _push_node_near(px, py, pz, push_fakes_by_col) if push_fakes_by_col else None
+            if fake is None or (best is not None and best[2] >= fake[2]):
+                return best
+            return next(iter(_slide_down_buttress(*fake, fake)), best)
+
+        def _push_node_near(px, py, pz, by_col=None):
             feet = pz - hull_z
             ci, cj = int((px - XMIN) // C), int((py - YMIN) // C)
             best = None
             best_key = None
             for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
-                fl_ = push_nodes_by_col.get((ci + di, cj + dj))
+                fl_ = (push_nodes_by_col if by_col is None else by_col).get((ci + di, cj + dj))
                 if not fl_:
                     continue
                 cand_f = None
@@ -5993,7 +6048,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if _push_hull_solid(nx_, ny_, nz_):
                     vert_hit = _push_hull_solid(px, py, nz_)
                     if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
-                        land = _push_node_near(nx_, ny_, pz)
+                        land = _push_land_near(nx_, ny_, pz)
                         break
                     if vert_hit:
                         vz = 0.0
@@ -6150,46 +6205,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for i in range(int(math.floor((tx - 8 - XMIN) / C)), int(math.ceil((tx + 8 - XMIN) / C))):
             for j in range(int(math.floor((ty - 8 - YMIN) / C)), int(math.ceil((ty + 8 - YMIN) / C))):
                 TELEPORTS[(i, j, int(tz))] = dest
-
-    def _clear_band(p, q, zlo, zhi, *, strict_hi=True):
-        if not (0 <= p < NX and 0 <= q < NY):
-            return False
-        if strict_hi:
-            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
-        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
-
-    def _slide_down_buttress(si, sj, sz, origin):
-        """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
-        the first real floor cell(s) in `nodes` with clear headroom along the slide."""
-        seen_s = {(si, sj, sz)}
-        q_s = deque([(si, sj, sz, origin[2])])
-        landed = []
-        landed_set = set()
-        while q_s:
-            ci, cj, cz, prev_z = q_s.popleft()
-            for ox, oy in buttress_fake_tops.get((ci, cj, cz), ()):
-                ni, nj = ci + ox, cj + oy
-                if not (0 <= ni < NX and 0 <= nj < NY):
-                    continue
-                span = next(
-                    ((lo, hi) for lo, hi in PLAYER_AIR[ni][nj] if lo <= cz and hi > prev_z + head_h),
-                    None,
-                )
-                if span is None:
-                    continue
-                nz = span[0]
-                if nz <= BOT:
-                    continue
-                cand = (ni, nj, nz)
-                if cand in buttress_fake_tops:
-                    if cand not in seen_s:
-                        seen_s.add(cand)
-                        q_s.append((ni, nj, nz, cz))
-                elif cand in nodes and cand != origin and cand not in landed_set:
-                    if _clear_band(ni + ox, nj + oy, nz, nz + head_h):
-                        landed_set.add(cand)
-                        landed.append(cand)
-        return landed
 
     def _jump_up_buttress(si, sj, sz, sh, di, dj, origin, top_here, step, custom_g, check_tele=False):
         """Follow a jump up/over low steep buttress stand-in tops from `origin` in

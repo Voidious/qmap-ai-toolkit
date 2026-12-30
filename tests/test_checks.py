@@ -5932,6 +5932,38 @@ trigger_changelevel(({width + 160}, -32, {width + 224}, 32), 128, 224, 'e1m2')
             self.assertEqual(res['sp_problems'] == [], expect_ok,
                              f'moat w={width} d={depth} below={below} wet={wet}: {res["sp_problems"]}')
 
+    def test_push_volume_into_steep_solid_buttress_slides_to_floor(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, game=game, mode=mode)
+
+        # A launch over a lava pit into a steep battered wall slides down to the floor at its foot,
+        # like a plain wall. At 450 u/s the player lands short of the wall; faster launches hit it.
+        for h, depth, pit, speed in (
+            (240, 0, 256, 650),
+            (240, 32, 256, 450),
+            (240, 32, 256, 650),
+            (240, 64, 256, 750),
+            (192, 32, 192, 850),
+            (320, 64, 320, 850),
+        ):
+            x1 = 320 + pit
+            wall = '' if not depth else (
+                f"buttress(({x1 - depth}, -128, {x1}, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)")
+            res = _check(f"""
+carve((-256, -128, {x1}, 128), 0, 384, 'room', sym=False)
+carve((128, -128, {128 + pit}, 128), -128, 384, 'pit', sym=False)
+liquid((128, -128, {128 + pit}, 128), -128, -64, '*lava1', sym=False)
+{wall}
+push_volume((64, -64, 128, 64), 0, 64, (-45, 0), {speed}, sym=False)
+player_start(-200, 0, 0, 0)
+trigger_changelevel(({x1 - depth - 48}, 80, {x1 - depth - 16}, 120), 0, 96, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res['sp_problems'], [], f'wall h={h} d={depth} pit={pit} speed={speed}')
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
