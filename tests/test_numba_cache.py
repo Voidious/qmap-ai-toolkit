@@ -497,6 +497,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 '    return mid_mod.mid_fn(x) + 1\n'
                 'numba_cache.bind_module_caches(globals())\n'
                 'if __name__ == "__main__":\n'
+                '    numba_cache.canonicalize_main_module(globals())\n'
                 '    val = int(top_fn(3))\n'
                 '    print(json.dumps([val, sum(top_fn.stats.cache_hits.values()), '
                 'sum(top_fn.stats.cache_misses.values())]))\n',
@@ -505,9 +506,14 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
 
             env = _base_env(td_p, cache_dir=cache_dir)
 
-            # Run 1 as script: cold compile into NUMBA_CACHE_DIR
+            # Run 1 as script: cold compile into NUMBA_CACHE_DIR under canonical module name
             r1 = json.loads(_run_py([str(top_path)], env=env))
             self.assertEqual(r1, [27, 0, 1])
+            poisoned = [
+                p.name for p in cache_dir.rglob('*.nbc')
+                if b'__main__' in p.read_bytes() or b'__mp_main__' in p.read_bytes()
+            ]
+            self.assertEqual(poisoned, [], f'Script run wrote ephemeral module name into {poisoned}')
 
             # Run 2 via import: shares the exact same augmented cache stamp -> cache hit!
             probe = (
@@ -613,6 +619,48 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             f'Unexpected Numba module inventory: {discovered_mods}',
         )
 
+        def _has_main_guard_canonicalize(mod_path):
+            tree = ast.parse(pathlib.Path(mod_path).read_text(encoding='utf-8'), str(mod_path))
+            main_if = None
+            for stmt in tree.body:
+                if (
+                    isinstance(stmt, ast.If)
+                    and isinstance(stmt.test, ast.Compare)
+                    and isinstance(stmt.test.left, ast.Name)
+                    and stmt.test.left.id == '__name__'
+                    and len(stmt.test.ops) == 1
+                    and isinstance(stmt.test.ops[0], ast.Eq)
+                    and len(stmt.test.comparators) == 1
+                    and isinstance(stmt.test.comparators[0], ast.Constant)
+                    and stmt.test.comparators[0].value == '__main__'
+                ):
+                    main_if = stmt
+            if main_if is None:
+                return True
+            canon_idx = None
+            main_call_idx = None
+            for idx, body_stmt in enumerate(main_if.body):
+                for node in ast.walk(body_stmt):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and isinstance(node.func.value, ast.Name)
+                        and node.func.value.id == 'numba_cache'
+                        and node.func.attr == 'canonicalize_main_module'
+                    ):
+                        if canon_idx is None:
+                            canon_idx = idx
+                    elif (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == 'main'
+                    ):
+                        if main_call_idx is None:
+                            main_call_idx = idx
+            if canon_idx is None:
+                return False
+            return main_call_idx is None or canon_idx < main_call_idx
+
         parse_cache = {}
         for mod_name in discovered_mods:
             mod = importlib.import_module(mod_name)
@@ -623,6 +671,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 expected_path,
                 f'import_module({mod_name!r}) resolved to {mfile} instead of {expected_path}',
             )
+            has_cached_kernel = False
             for name, obj in mod.__dict__.items():
                 if not numba_cache._is_dispatcher(obj):
                     continue
@@ -631,6 +680,12 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 cache = getattr(obj, '_cache', None)
                 if cache is None or getattr(cache, 'cache_path', None) is None:
                     continue
+                has_cached_kernel = True
+                self.assertTrue(
+                    getattr(cache, '_qmap_ephemeral_main_guarded', False),
+                    f'{mod.__name__}.{name} is missing numba_cache ephemeral-__main__ load/save guard '
+                    '(call numba_cache.bind_module_caches(globals()))',
+                )
                 stamped_keys = _stamp_dep_keys(obj)
                 discovered = numba_cache.discover_dependency_files(obj)
                 if discovered:
@@ -662,6 +717,12 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                     [],
                     f'{mod.__name__}.{name} freezes cross-module constant(s) from {missing_const_deps} '
                     f'not covered by its cache stamp {stamped_keys}; pass as kernel args or extra_deps',
+                )
+            if has_cached_kernel:
+                self.assertTrue(
+                    _has_main_guard_canonicalize(mfile),
+                    f'{mod.__name__} defines @njit(cache=True) kernels and a __main__ block without '
+                    'calling numba_cache.canonicalize_main_module(globals())',
                 )
 
     def test_bind_is_idempotent_and_fallback_disables_cache(self):
@@ -709,6 +770,212 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
         self.assertFalse(fake_null.disabled)
         self.assertEqual(caught_null, [])
 
+    def test_cli_run_parallel_spawn_worker_cli_no_mp_main_poisoning(self):
+        """CLI run -> tests/run_parallel.py spawn worker -> CLI run sharing one cache
+        directory never writes __main__/__mp_main__ into .nbc files or raises
+        ModuleNotFoundError (both intra-module and cross-module helpers)."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            cache_dir = td_p / 'nb_cache'
+            tests_dir = td_p / 'suite'
+            tests_dir.mkdir()
+
+            prof_p = td_p / 'prof_cli.py'
+            prof_p.write_text(
+                'import json, sys\n'
+                'from numba import njit\n'
+                'import numba_cache\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def helper(x):\n'
+                '    return x + 1\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def caller_a(x):\n'
+                '    return helper(x) * 2\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def caller_b(x):\n'
+                '    return helper(x) * 3\n'
+                '\n'
+                'numba_cache.bind_module_caches(globals())\n'
+                '\n'
+                'if __name__ == "__main__":\n'
+                '    numba_cache.canonicalize_main_module(globals())\n'
+                '    fn = caller_a if sys.argv[1] == "a" else caller_b\n'
+                '    val = int(fn(5))\n'
+                '    print(json.dumps([val, sum(fn.stats.cache_hits.values()), '
+                'sum(fn.stats.cache_misses.values())]))\n',
+                encoding='utf-8',
+            )
+            cross_p = td_p / 'cross_cli.py'
+            cross_p.write_text(
+                'import json\n'
+                'from numba import njit\n'
+                'import numba_cache\n'
+                'import prof_cli\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def cross_caller(x):\n'
+                '    return prof_cli.helper(x) * 4\n'
+                '\n'
+                'numba_cache.bind_module_caches(globals())\n'
+                '\n'
+                'if __name__ == "__main__":\n'
+                '    numba_cache.canonicalize_main_module(globals())\n'
+                '    val = int(cross_caller(5))\n'
+                '    print(json.dumps([val, sum(cross_caller.stats.cache_hits.values()), '
+                'sum(cross_caller.stats.cache_misses.values())]))\n',
+                encoding='utf-8',
+            )
+            (tests_dir / 'test_spawn_prof.py').write_text(
+                'import unittest\n'
+                'import cross_cli\n'
+                'import prof_cli\n'
+                '\n'
+                'class SpawnProfCase(unittest.TestCase):\n'
+                '    def test_intra_module_spawn_compile(self):\n'
+                '        self.assertEqual(int(prof_cli.caller_a(5)), 12)\n'
+                '        self.assertEqual(sum(prof_cli.caller_a.stats.cache_hits.values()), 1)\n'
+                '        self.assertEqual(int(prof_cli.caller_b(5)), 18)\n'
+                '\n'
+                '    def test_cross_module_spawn_compile(self):\n'
+                '        self.assertEqual(int(cross_cli.cross_caller(5)), 24)\n',
+                encoding='utf-8',
+            )
+
+            env = _base_env(td_p, cache_dir=cache_dir)
+
+            # 1. Direct CLI run compiles helper + caller_a
+            r1 = json.loads(_run_py([str(prof_p), 'a'], env=env))
+            self.assertEqual(r1, [12, 0, 1])
+            bad1 = [
+                p.name for p in cache_dir.rglob('*.nbc')
+                if b'__main__' in p.read_bytes() or b'__mp_main__' in p.read_bytes()
+            ]
+            self.assertEqual(bad1, [])
+
+            # 2. Real tests/run_parallel.py with spawn workers (-j 2) loads helper and
+            # compiles both intra-module caller_b and cross-module cross_caller.
+            _run_py(
+                [str(REPO_ROOT / 'tests' / 'run_parallel.py'), '-s', str(tests_dir), '-j', '2', '--no-warmup'],
+                env=env,
+            )
+            bad2 = [
+                p.name for p in cache_dir.rglob('*.nbc')
+                if b'__main__' in p.read_bytes() or b'__mp_main__' in p.read_bytes()
+            ]
+            self.assertEqual(bad2, [])
+
+            # 3. Subsequent non-spawn CLI runs hit warm caches with zero ModuleNotFoundError.
+            r3 = json.loads(_run_py([str(prof_p), 'b'], env=env))
+            self.assertEqual(r3, [18, 1, 0])
+            r4 = json.loads(_run_py([str(cross_p)], env=env))
+            self.assertEqual(r4, [24, 1, 0])
+
+    def test_stale_main_and_poisoned_mp_main_caches_self_heal_and_uncanonicalized_refuses_save(self):
+        """Guarded dispatchers self-heal pre-existing stale __main__ and poisoned __mp_main__
+        .nbc files in-place without clearing cache, and refuse to persist uncanonicalized __main__."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            cache_dir = td_p / 'nb_cache'
+            mod_p = td_p / 'heal_mod.py'
+            mod_p.write_text(
+                'import json, os, sys\n'
+                'from numba import njit\n'
+                'import numba_cache\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def helper(x):\n'
+                '    return x + 1\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def caller_a(x):\n'
+                '    return helper(x) * 2\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def caller_b(x):\n'
+                '    return helper(x) * 3\n'
+                '\n'
+                '@njit(cache=True)\n'
+                'def caller_c(x):\n'
+                '    return helper(x) * 4\n'
+                '\n'
+                'if os.environ.get("ENABLE_GUARD") == "1":\n'
+                '    numba_cache.bind_module_caches(globals())\n'
+                '\n'
+                'if __name__ == "__main__":\n'
+                '    if os.environ.get("ENABLE_CANON") == "1":\n'
+                '        numba_cache.canonicalize_main_module(globals())\n'
+                '    fn = {"a": caller_a, "b": caller_b, "c": caller_c}[sys.argv[1]]\n'
+                '    val = int(fn(5))\n'
+                '    print(json.dumps([val, sum(fn.stats.cache_hits.values()), '
+                'sum(fn.stats.cache_misses.values())]))\n',
+                encoding='utf-8',
+            )
+            spawn_p = td_p / 'spawn_runner.py'
+            spawn_p.write_text(
+                'import json, multiprocessing, sys\n'
+                'def _work(which):\n'
+                '    import heal_mod\n'
+                '    fn = {"b": heal_mod.caller_b, "c": heal_mod.caller_c}[which]\n'
+                '    return [int(fn(5)), sum(fn.stats.cache_hits.values()), '
+                'sum(fn.stats.cache_misses.values())]\n'
+                'if __name__ == "__main__":\n'
+                '    ctx = multiprocessing.get_context("spawn")\n'
+                '    with ctx.Pool(1) as pool:\n'
+                '        print(json.dumps(pool.apply(_work, (sys.argv[1],))))\n',
+                encoding='utf-8',
+            )
+
+            # Part A: Prove unguarded flow creates stale __main__ + poisoned __mp_main__ .nbc
+            env_unguarded = _base_env(td_p, cache_dir=cache_dir)
+            env_unguarded['ENABLE_GUARD'] = '0'
+            env_unguarded['ENABLE_CANON'] = '0'
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'a'], env=env_unguarded)), [12, 0, 1])
+            self.assertEqual(json.loads(_run_py([str(spawn_p), 'b'], env=env_unguarded)), [18, 0, 1])
+            self.assertTrue(any(b'__mp_main__' in p.read_bytes() for p in cache_dir.rglob('*.nbc')))
+
+            broken = subprocess.run(
+                [sys.executable, str(mod_p), 'b'],
+                env=env_unguarded,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(broken.returncode, 0)
+            self.assertIn("No module named '__mp_main__'", broken.stderr)
+
+            # Part B: With guard + canonicalize enabled against the EXACT SAME unchanged file
+            # and poisoned cache directory, both poisoned __mp_main__ and stale __main__ self-heal.
+            env_guarded = _base_env(td_p, cache_dir=cache_dir)
+            env_guarded['ENABLE_GUARD'] = '1'
+            env_guarded['ENABLE_CANON'] = '1'
+            # Self-heals poisoned caller_b (__mp_main__) and stale helper (__main__)
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'b'], env=env_guarded)), [18, 0, 1])
+            # Spawn worker compiles caller_c without poisoning, even if stale caller_a still exists
+            self.assertEqual(json.loads(_run_py([str(spawn_p), 'c'], env=env_guarded)), [24, 0, 1])
+            # Warm hits on subsequent CLI runs
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'b'], env=env_guarded)), [18, 1, 0])
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'c'], env=env_guarded)), [24, 1, 0])
+            # Self-heals remaining stale caller_a (__main__) too
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'a'], env=env_guarded)), [12, 0, 1])
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'a'], env=env_guarded)), [12, 1, 0])
+            still_bad = [
+                p.name for p in cache_dir.rglob('*.nbc')
+                if b'__main__' in p.read_bytes() or b'__mp_main__' in p.read_bytes()
+            ]
+            self.assertEqual(still_bad, [])
+
+            # Part C: Guarded script that forgets canonicalize_main_module refuses to write __main__ .nbc
+            cache_dir_2 = td_p / 'nb_cache_uncanon'
+            env_no_canon = _base_env(td_p, cache_dir=cache_dir_2)
+            env_no_canon['ENABLE_GUARD'] = '1'
+            env_no_canon['ENABLE_CANON'] = '0'
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'a'], env=env_no_canon)), [12, 0, 1])
+            self.assertEqual(list(cache_dir_2.rglob('*.nbc')), [])
+            self.assertEqual(json.loads(_run_py([str(spawn_p), 'b'], env=env_no_canon)), [18, 0, 1])
+            self.assertEqual(json.loads(_run_py([str(mod_p), 'b'], env=env_no_canon)), [18, 1, 0])
+
 
 class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
     def test_numba_cache_module_imports_cleanly(self):
@@ -716,6 +983,70 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
 
         self.assertFalse(numba_cache._is_dispatcher(lambda x: x))
         self.assertEqual(numba_cache.bind_module_caches({}), {})
+
+    def test_canonicalize_main_module_edge_cases(self):
+        import numba_cache
+
+        # Non-__main__ globals are returned untouched
+        self.assertEqual(numba_cache.canonicalize_main_module({'__name__': 'vprofile'}), 'vprofile')
+        # Missing __file__ or non-module exec dict safely returns None
+        self.assertIsNone(numba_cache.canonicalize_main_module({'__name__': '__main__'}))
+        self.assertIsNone(
+            numba_cache.canonicalize_main_module({'__name__': '__main__', '__file__': '/tmp/foo.py'})
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            good_file = td_p / '_qmap_canon_demo.py'
+            good_file.write_text('# stub\n', encoding='utf-8')
+            bad_file = td_p / 'not-an-identifier.py'
+            bad_file.write_text('# stub\n', encoding='utf-8')
+
+            orig_main = sys.modules.get('__main__')
+            try:
+                # Invalid identifier stem returns None without mutating __main__
+                bad_mod = types.ModuleType('__main__')
+                bad_mod.__file__ = str(bad_file)
+                sys.modules['__main__'] = bad_mod
+                self.assertIsNone(numba_cache.canonicalize_main_module(bad_mod.__dict__))
+                self.assertEqual(bad_mod.__name__, '__main__')
+
+                # Name collision with an already-loaded different module returns None
+                other_mod = types.ModuleType('_qmap_canon_demo')
+                sys.modules['_qmap_canon_demo'] = other_mod
+                good_mod = types.ModuleType('__main__')
+                good_mod.__file__ = str(good_file)
+                sys.modules['__main__'] = good_mod
+                try:
+                    self.assertIsNone(numba_cache.canonicalize_main_module(good_mod.__dict__))
+                    self.assertEqual(good_mod.__name__, '__main__')
+                    self.assertIs(sys.modules['_qmap_canon_demo'], other_mod)
+                finally:
+                    sys.modules.pop('_qmap_canon_demo', None)
+
+                # Clean promotion updates mod.__name__, sys.modules, and own functions/classes only
+                ns = good_mod.__dict__
+                exec(
+                    compile('def own_fn(): pass\nclass OwnCls: pass\n', str(good_file), 'exec'),
+                    ns,
+                )
+                ns['imported_fn'] = numba_cache.bind_module_caches
+                ns['imported_cls'] = unittest.TestCase
+                promoted = numba_cache.canonicalize_main_module(ns)
+                self.assertEqual(promoted, '_qmap_canon_demo')
+                self.assertEqual(good_mod.__name__, '_qmap_canon_demo')
+                self.assertIs(sys.modules['_qmap_canon_demo'], good_mod)
+                self.assertIs(sys.modules['__main__'], good_mod)
+                self.assertEqual(ns['own_fn'].__module__, '_qmap_canon_demo')
+                self.assertEqual(ns['OwnCls'].__module__, '_qmap_canon_demo')
+                self.assertEqual(ns['imported_fn'].__module__, 'numba_cache')
+                self.assertEqual(ns['imported_cls'].__module__, unittest.TestCase.__module__)
+                # Idempotent second call
+                self.assertEqual(numba_cache.canonicalize_main_module(ns), '_qmap_canon_demo')
+            finally:
+                sys.modules.pop('_qmap_canon_demo', None)
+                if orig_main is not None:
+                    sys.modules['__main__'] = orig_main
 
     def test_constant_origin_ast_guard_detects_direct_and_reexported_copies(self):
         """AST constant-origin guard catches both direct (`C = mid.C`) and re-exported

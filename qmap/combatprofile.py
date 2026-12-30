@@ -2291,4 +2291,5 @@ numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':
+    numba_cache.canonicalize_main_module(globals())
     sys.exit(main())

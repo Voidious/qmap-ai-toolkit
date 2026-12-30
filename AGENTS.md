@@ -41,13 +41,16 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
     Run in a Python environment with `numba` installed whenever you touch `numba_cache.py`, `trace.py`, `vprofile.py`,
     `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `q2modes.py`, or `gallery/profiles/`.
-  - **Cross-module `@njit(cache=True)` cache invalidation**: Numba's native `.nbi`/`.nbc` cache
-    only hashes the file defining each cached function, not imported `@njit` helpers. `qmap/numba_cache.py`
-    fixes this by discovering transitive cross-module `@njit` dependencies per dispatcher and folding
-    their SHA-256 digests into Numba's `_source_stamp`. Any `qmap/*.py` module defining `@njit(cache=True)`
-    kernels that call `@njit` helpers in another module must call `numba_cache.bind_module_caches(globals())`
-    at import time (after all `@njit` definitions, before `if __name__ == '__main__':`; `tests/test_numba_cache.py`
-    enforces this invariant). Pass cross-module constants into `@njit(cache=True)` kernels as arguments
+  - **Cross-module `@njit(cache=True)` cache invalidation & `__main__` isolation**: Numba's native `.nbi`/`.nbc` cache
+    only hashes the file defining each cached function, not imported `@njit` helpers, and names cache files by
+    filename stem rather than `mod.__name__`. `qmap/numba_cache.py` fixes both by discovering transitive
+    cross-module `@njit` dependencies per dispatcher (folding their SHA-256 digests into Numba's `_source_stamp`),
+    guarding cached dispatchers against reading/writing `__main__`/`__mp_main__` environments, and promoting
+    directly-run CLI scripts in-place to their canonical module name. Every `qmap/*.py` module defining
+    `@njit(cache=True)` kernels must call `numba_cache.bind_module_caches(globals())` at import time (after all
+    `@njit` definitions, before `if __name__ == '__main__':`), and directly-runnable CLI scripts must call
+    `numba_cache.canonicalize_main_module(globals())` at the start of `if __name__ == '__main__':`
+    (`tests/test_numba_cache.py` enforces both invariants). Pass cross-module constants into `@njit(cache=True)` kernels as arguments
     rather than reading copied module globals (Numba freezes plain scalar globals at compile time); if a
     cached kernel must read a constant copied from another module, pass the module where that constant is
     *defined* — not merely an intermediate module it was copied through — via `extra_deps=(...)`.

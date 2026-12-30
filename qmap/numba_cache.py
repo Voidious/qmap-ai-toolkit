@@ -1,23 +1,40 @@
-"""Dependency-aware Numba `@njit(cache=True)` cache stamping for cross-module kernels.
+"""Dependency-aware Numba `@njit(cache=True)` cache stamping and `__main__` isolation.
 
-Numba's on-disk cache (`__pycache__/*.nbi` / `*.nbc`, or `NUMBA_CACHE_DIR`) only
-stamps each cached function with the source of the module that defines it. When a
-cached `@njit` kernel calls an imported `@njit` helper in another module (such as
-`vprofile.py -> trace.py`, or `ctfprofile.py` / `combatprofile.py` /
-`duelprofile.py -> vprofile.py`), editing the helper module leaves the caller's
-`.nbi`/`.nbc` cache serving stale compiled code until `__pycache__` is manually
-cleared.
+Numba's on-disk cache (`__pycache__/*.nbi` / `*.nbc`, or `NUMBA_CACHE_DIR`) has
+two sharp edges for script-and-library modules under `qmap/`:
+
+1. **Cross-module staleness**: Numba only stamps each cached function with the
+   source of the module that defines it. When a cached `@njit` kernel calls an
+   imported `@njit` helper in another module (such as `vprofile.py -> trace.py`,
+   or `ctfprofile.py` / `combatprofile.py` / `duelprofile.py -> vprofile.py`),
+   editing the helper module leaves the caller's `.nbi`/`.nbc` cache serving
+   stale compiled code until `__pycache__` is manually cleared.
+2. **`__main__` / `__mp_main__` cache poisoning**: Numba names cache files by
+   source filename stem rather than `mod.__name__`, so running a script directly
+   (`python3 qmap/vprofile.py ...`) shares `qmap/__pycache__/vprofile.*.nbc`
+   with `import vprofile`. If a kernel compiles while `__name__ == '__main__'`,
+   Numba pickles `modname='__main__'` into its `.nbc`. When a `multiprocessing`
+   `spawn` worker (such as `tests/run_parallel.py`) later loads that `.nbc`,
+   `importlib.import_module('__main__')` resolves to `__mp_main__`, and any
+   newly compiled caller referencing that helper pickles `modname='__mp_main__'`
+   into its own `.nbc` — crashing later non-`spawn` processes with
+   `ModuleNotFoundError: No module named '__mp_main__'`.
 
 Call `bind_module_caches(globals())` once at module import time (after all `@njit`
-kernels are defined and before any kernel is invoked). For every `@njit(cache=True)`
-dispatcher defined in that module, this helper:
+kernels are defined and before `if __name__ == '__main__':`), and call
+`canonicalize_main_module(globals())` at the start of `if __name__ == '__main__':`
+before invoking CLI entry points. Together they:
 
-1. Transitively discovers external dependency source files referenced by the
-   dispatcher's bytecode globals, module attributes, and closures (including
-   intra-module `@njit` helper chains and multi-hop cross-module calls).
-2. Hashes each discovered dependency file's raw bytes with SHA-256.
-3. Folds those content hashes into Numba's per-function cache index stamp
-   (`dispatcher._cache._cache_file._source_stamp`).
+1. Promote directly-executed `__main__` scripts in-place to their canonical
+   module name (zero double-import), so CLI runs and imports share clean
+   canonical `.nbc` entries with `modname='<module>'`.
+2. Guard every `@njit(cache=True)` dispatcher's `load_overload`/`save_overload`
+   so ephemeral `__main__`/`__mp_main__` environments are never written to disk
+   and any pre-existing stale or poisoned `.nbc` files self-heal as cache misses.
+3. Transitively discover external dependency source files referenced by each
+   dispatcher's bytecode globals, module attributes, and closures, hash them
+   with SHA-256, and fold those content hashes into Numba's per-function cache
+   index stamp (`dispatcher._cache._cache_file._source_stamp`).
 
 Because invalidation is content-addressed inside Numba's own atomic `.nbi` index
 stamp, it is immune to same-second mtime edits and `git checkout` timestamp
@@ -36,6 +53,11 @@ import types
 import warnings
 
 STAMP_TAG = 'qmap_numba_dep_stamp_v1'
+_EPHEMERAL_MAIN_MODNAMES = frozenset({'__main__', '__mp_main__'})
+_EPHEMERAL_ENV_PREFIXES = (
+    '_ZN08NumbaEnv8__main__',
+    '_ZN08NumbaEnv11__mp_main__',
+)
 
 
 def _load_dispatcher_types():
@@ -235,8 +257,199 @@ def _dep_stamp_entries(own_file, dep_files, digest_cache=None):
     return tuple(entries)
 
 
+def _get_environment_memo():
+    for mod_name in ('numba.core.environment', 'numba.environment'):
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            try:
+                mod = __import__(mod_name, fromlist=['Environment'])
+            except ImportError:
+                continue
+        env_cls = getattr(mod, 'Environment', None)
+        memo = getattr(env_cls, '_memo', None) if env_cls is not None else None
+        if memo is not None:
+            return memo
+    return None
+
+
+def _is_ephemeral_env(env):
+    if env is None:
+        return False
+    globs = getattr(env, 'globals', None)
+    if isinstance(globs, dict) and globs.get('__name__') in _EPHEMERAL_MAIN_MODNAMES:
+        return True
+    env_name = getattr(env, 'env_name', None)
+    if isinstance(env_name, str) and env_name.startswith(_EPHEMERAL_ENV_PREFIXES):
+        return True
+    return False
+
+
+def _iter_cres_envs(cres, *, include_referenced_search=False):
+    envs = []
+    env = getattr(cres, 'environment', None)
+    if env is not None:
+        envs.append(env)
+    ref_envs = getattr(cres, 'referenced_envs', None)
+    if ref_envs:
+        envs.extend(ref_envs)
+    if include_referenced_search:
+        find_refs = getattr(cres, '_find_referenced_environments', None)
+        if callable(find_refs):
+            try:
+                envs.extend(find_refs())
+            except Exception:
+                pass
+    return envs
+
+
+def _has_ephemeral_main_env(cres, *, include_referenced_search=False):
+    fndesc = getattr(cres, 'fndesc', None)
+    if getattr(fndesc, 'modname', None) in _EPHEMERAL_MAIN_MODNAMES:
+        return True
+    return any(
+        _is_ephemeral_env(env)
+        for env in _iter_cres_envs(cres, include_referenced_search=include_referenced_search)
+    )
+
+
+def _evict_ephemeral_envs(cres):
+    memo = _get_environment_memo()
+    if memo is None:
+        return
+    for env in _iter_cres_envs(cres):
+        if _is_ephemeral_env(env):
+            ename = getattr(env, 'env_name', None)
+            if ename is not None and memo.get(ename) is env:
+                memo.pop(ename, None)
+
+
+def _guard_dispatcher_cache(cache):
+    """Wrap `cache.load_overload`/`save_overload` so `__main__`/`__mp_main__`
+    environments can never be written to disk or poison subsequent loads."""
+    if getattr(cache, '_qmap_ephemeral_main_guarded', False):
+        return True
+    orig_load = getattr(cache, 'load_overload', None)
+    orig_save = getattr(cache, 'save_overload', None)
+    if not (callable(orig_load) and callable(orig_save)):
+        return False
+
+    def guarded_load_overload(sig, target_context):
+        try:
+            cres = orig_load(sig, target_context)
+        except ModuleNotFoundError as exc:
+            if exc.name in _EPHEMERAL_MAIN_MODNAMES:
+                return None
+            raise
+        if cres is not None and _has_ephemeral_main_env(cres):
+            _evict_ephemeral_envs(cres)
+            return None
+        return cres
+
+    def guarded_save_overload(sig, data):
+        if _has_ephemeral_main_env(data, include_referenced_search=True):
+            return
+        return orig_save(sig, data)
+
+    try:
+        cache.load_overload = guarded_load_overload
+        cache.save_overload = guarded_save_overload
+        cache._qmap_ephemeral_main_guarded = True
+    except (AttributeError, TypeError):
+        return False
+    return True
+
+
+def _is_valid_module_name(name):
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name not in _EPHEMERAL_MAIN_MODNAMES
+        and all(part.isidentifier() for part in name.split('.'))
+    )
+
+
+def canonicalize_main_module(module_globals, module_name=None):
+    """Promote a directly-executed `__main__` script module to its canonical module name.
+
+    Call at the start of `if __name__ == '__main__':` before invoking CLI entry
+    points so Numba compiles and caches kernels under `'<module>'` rather than
+    `'__main__'` (preventing `multiprocessing` `spawn` workers from resolving
+    `'__main__'` to `'__mp_main__'` and poisoning shared `.nbc` caches).
+
+    Rebinds the live `__main__` module in-place (zero double-import): sets
+    `mod.__name__ = canonical_name`, registers `sys.modules[canonical_name] = mod`
+    (keeping `sys.modules['__main__'] = mod`), and updates `__module__` on
+    dispatchers, functions, and classes defined in the script's own file.
+
+    Returns the canonical module name when promoted or already canonical, or
+    `None` if canonicalization could not be safely applied (e.g., name collision
+    with a different loaded module, invalid identifier, or non-module dict).
+    """
+    cur_name = module_globals.get('__name__')
+    if cur_name not in _EPHEMERAL_MAIN_MODNAMES:
+        return cur_name
+
+    module_file = module_globals.get('__file__')
+    if not module_file:
+        return None
+    own_file = os.path.realpath(module_file)
+
+    mod = sys.modules.get(cur_name)
+    if mod is None or mod.__dict__ is not module_globals:
+        return None
+
+    if module_name is None:
+        spec = getattr(mod, '__spec__', None)
+        spec_name = getattr(spec, 'name', None) if spec is not None else None
+        if _is_valid_module_name(spec_name):
+            canonical_name = spec_name
+        else:
+            canonical_name = os.path.splitext(os.path.basename(own_file))[0]
+    else:
+        canonical_name = module_name
+
+    if not _is_valid_module_name(canonical_name):
+        return None
+
+    existing = sys.modules.get(canonical_name)
+    if existing is not None and existing is not mod:
+        return None
+
+    mod.__name__ = canonical_name
+    sys.modules[canonical_name] = mod
+
+    for obj in list(module_globals.values()):
+        if _is_dispatcher(obj):
+            cfile = getattr(getattr(obj.py_func, '__code__', None), 'co_filename', None)
+            if cfile and os.path.realpath(cfile) == own_file:
+                if getattr(obj.py_func, '__module__', None) in _EPHEMERAL_MAIN_MODNAMES:
+                    obj.py_func.__module__ = canonical_name
+                if getattr(obj, '__module__', None) in _EPHEMERAL_MAIN_MODNAMES:
+                    try:
+                        obj.__module__ = canonical_name
+                    except (AttributeError, TypeError):
+                        pass
+        elif isinstance(obj, types.FunctionType):
+            cfile = getattr(getattr(obj, '__code__', None), 'co_filename', None)
+            if (
+                cfile
+                and os.path.realpath(cfile) == own_file
+                and obj.__module__ in _EPHEMERAL_MAIN_MODNAMES
+            ):
+                obj.__module__ = canonical_name
+        elif isinstance(obj, type):
+            if getattr(obj, '__module__', None) in _EPHEMERAL_MAIN_MODNAMES:
+                try:
+                    obj.__module__ = canonical_name
+                except (AttributeError, TypeError):
+                    pass
+
+    return canonical_name
+
+
 def bind_dispatcher_cache(dispatcher, dep_files=None, *, extra_deps=(), digest_cache=None):
-    """Augment `dispatcher`'s Numba cache stamp with SHA-256 digests of its dependencies.
+    """Guard `dispatcher`'s Numba cache against `__main__`/`__mp_main__` poisoning
+    and augment its cache stamp with SHA-256 digests of cross-module dependencies.
 
     Returns the tuple of dependency file paths stamped onto `dispatcher`, or `()`
     if caching is disabled or the dispatcher has no cross-module dependencies.
@@ -244,6 +457,8 @@ def bind_dispatcher_cache(dispatcher, dep_files=None, *, extra_deps=(), digest_c
     cache = getattr(dispatcher, '_cache', None)
     if cache is None or getattr(cache, 'cache_path', None) is None:
         return ()
+
+    _guard_dispatcher_cache(cache)
 
     if dep_files is None:
         dep_files = discover_dependency_files(dispatcher, extra_deps=extra_deps)
@@ -283,7 +498,7 @@ def bind_dispatcher_cache(dispatcher, dep_files=None, *, extra_deps=(), digest_c
 
 
 def bind_module_caches(module_globals, *, extra_deps=()):
-    """Bind cross-module dependency stamps for all `@njit(cache=True)` kernels in a module.
+    """Guard and bind dependency stamps for all `@njit(cache=True)` kernels in a module.
 
     Only dispatchers defined in `module_globals['__file__']` are updated; imported
     dispatcher aliases (e.g. `_los_multi_exact = vprofile._los_multi_exact`) keep

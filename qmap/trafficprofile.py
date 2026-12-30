@@ -22,6 +22,7 @@ from scipy.sparse.csgraph import connected_components, dijkstra
 import bsp as bspfile
 import games
 import itemprofile
+import numba_cache
 import vprofile
 
 
@@ -680,5 +681,9 @@ def main(argv=None):
     return 0
 
 
+numba_cache.bind_module_caches(globals())
+
+
 if __name__ == '__main__':
+    numba_cache.canonicalize_main_module(globals())
     raise SystemExit(main())
