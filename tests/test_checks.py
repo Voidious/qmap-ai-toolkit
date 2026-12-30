@@ -2723,6 +2723,39 @@ class TestThinTeleporterOverlapFallback(unittest.TestCase):
                 self.assertEqual(d0[dst_neg], d1[dst_pos])
                 self.assertEqual(d0[dst_pos], d1[dst_neg])
 
+    def test_thin_uneven_3u_5u_straddling_trigger_picks_only_max_overlap_cell(self):
+        # 8u x 8u trigger [125, 13, 133, 21] splits 3u/5u across x=128 and y=16:
+        # 3u in [112,128) vs 5u in [128,144), and 3u in [0,16) vs 5u in [16,32).
+        # Fallback must register ONLY the 5u cell on each axis (never the 3u cell).
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((125, 13, 133, 21), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_128 = int((128 - XMIN) // C)
+                i_m144 = int((-144 - XMIN) // C)
+                j_16 = int((16 - YMIN) // C)
+                j_m32 = int((-32 - YMIN) // C)
+                self.assertEqual(pos_cells, {(i_128, j_16, 0)})
+                expected_neg_j = j_16 if sym == 'mirror' else j_m32
+                self.assertEqual(neg_cells, {(i_m144, expected_neg_j, 0)})
+                # Symmetric spawn-to-alcove walk distances
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertIn(dst_pos, d0)
+                self.assertIn(dst_neg, d0)
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
     def test_wide_trigger_still_excludes_sub_half_cell_sliver(self):
         # 32u-wide trigger [12, 0, 44, 32] has 4u sliver in [0,16), 16u in [16,32), 12u in [32,48).
         # Existing >= C/2 rule must still exclude the 4u sliver cell [0,16).
