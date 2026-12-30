@@ -1111,8 +1111,9 @@ def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MA
 
 
 def _buttress_synthetic_floor_tops(d):
-    """Return {(i, j, z)} of synthetic stand-in tops produced by solid steep-sloped
-    `buttress()` primitives in `cols` that do not correspond to any standable surface.
+    """Return `{(i, j, z): ((di, dj), ...)}` for synthetic stand-in tops produced by solid
+    steep-sloped `buttress()` primitives in `cols` that do not correspond to any standable
+    surface, mapped to their downhill unit step direction(s) away from the buttress wall.
 
     `template/_core.py:buttress(..., solid=True)` writes conservative 16u staircase
     stand-ins (`'diag'` or `'ceil_slope'`) up to each cell's conservative height `zb`.
@@ -1123,16 +1124,17 @@ def _buttress_synthetic_floor_tops(d):
     compiled BSP. Excluding those synthetic tops from `nodes` (unless backed by a real
     non-stand-in solid, prism top, clip top, or another buttress's real top) prevents
     false `unreached floor cells` warnings while keeping solid blocking in
-    `AIR`/`PLAYER_AIR` intact.
+    `AIR`/`PLAYER_AIR` intact, and the downhill direction lets `_neighbours_walk()`
+    model one-way slides down steep buttressed ledges.
     """
     buttresses = d.get('buttresses') or ()
     if not buttresses:
-        return set()
+        return {}
     C = d['C']
     XMIN, YMIN, NX, NY = d['XMIN'], d['YMIN'], d['NX'], d['NY']
     cols = d['cols']
     real_tops = set()
-    cand_tops = set()
+    cand_tops = {}
     for bt in buttresses:
         if len(bt) < 4:
             continue
@@ -1186,10 +1188,14 @@ def _buttress_synthetic_floor_tops(d):
                 if slope_standable or c_near < d_top - 1e-6:
                     real_tops.add((i, j, zb))
                 else:
-                    cand_tops.add((i, j, zb))
-    cand_tops -= real_tops
+                    downhill = (sg, 0) if axis == 'x' else (0, sg)
+                    dirs = cand_tops.setdefault((i, j, zb), [])
+                    if downhill not in dirs:
+                        dirs.append(downhill)
+    for k in real_tops:
+        cand_tops.pop(k, None)
     if not cand_tops:
-        return set()
+        return {}
 
     # Keep any cell top that also coincides with a prism top or a player-solid clip top.
     prism_boxes = []
@@ -1269,8 +1275,8 @@ def _buttress_synthetic_floor_tops(d):
                     return True
         return False
 
-    synthetic = set()
-    for i, j, zb in cand_tops:
+    synthetic = {}
+    for (i, j, zb), dirs in cand_tops.items():
         col = cols[i][j]
         has_standin = False
         has_real = False
@@ -1294,7 +1300,7 @@ def _buttress_synthetic_floor_tops(d):
                 continue
         if _clip_top_matches(i, j, zb):
             continue
-        synthetic.add((i, j, zb))
+        synthetic[(i, j, zb)] = tuple(dirs)
     return synthetic
 
 
@@ -6151,6 +6157,39 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
         return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
 
+    def _slide_down_buttress(si, sj, sz, origin):
+        """Follow steep buttress stand-in tops one-way downhill from (si, sj, sz) to
+        the first real floor cell(s) in `nodes` with clear headroom along the slide."""
+        seen_s = {(si, sj, sz)}
+        q_s = deque([(si, sj, sz, origin[2])])
+        landed = []
+        landed_set = set()
+        while q_s:
+            ci, cj, cz, prev_z = q_s.popleft()
+            for ox, oy in buttress_fake_tops.get((ci, cj, cz), ()):
+                ni, nj = ci + ox, cj + oy
+                if not (0 <= ni < NX and 0 <= nj < NY):
+                    continue
+                span = next(
+                    ((lo, hi) for lo, hi in PLAYER_AIR[ni][nj] if lo <= cz and hi > prev_z + head_h),
+                    None,
+                )
+                if span is None:
+                    continue
+                nz = span[0]
+                if nz <= BOT:
+                    continue
+                cand = (ni, nj, nz)
+                if cand in buttress_fake_tops:
+                    if cand not in seen_s:
+                        seen_s.add(cand)
+                        q_s.append((ni, nj, nz, cz))
+                elif cand in nodes and cand != origin and cand not in landed_set:
+                    if _clear_band(ni + ox, nj + oy, nz, nz + head_h):
+                        landed_set.add(cand)
+                        landed.append(cand)
+        return landed
+
     def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
         i, j, z = n
         top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
@@ -6158,6 +6197,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return
         g_eff = float(gravity) if gravity is not None else DEFAULT_SP_GRAVITY
         custom_g = abs(g_eff - DEFAULT_SP_GRAVITY) > 1e-6
+        direct_yielded = None
+        slide_yielded = None
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
@@ -6183,7 +6224,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)):
                         continue
                 if (a2, b2, a) in nodes:
+                    if slide_yielded is not None and (a2, b2, a) in slide_yielded:
+                        continue
+                    if buttress_fake_tops:
+                        if direct_yielded is None:
+                            direct_yielded = set()
+                        direct_yielded.add((a2, b2, a))
                     yield (a2, b2, a)
+                elif a <= z and buttress_fake_tops and (a2, b2, a) in buttress_fake_tops:
+                    for m_slide in _slide_down_buttress(a2, b2, a, n):
+                        if direct_yielded is not None and m_slide in direct_yielded:
+                            continue
+                        if slide_yielded is None:
+                            slide_yielded = set()
+                        if m_slide not in slide_yielded:
+                            slide_yielded.add(m_slide)
+                            yield m_slide
         if custom_g and max_gap is None:
             jump_h_g = _sp_jump_height(g_eff)
             if jump_h_g > 0.0:

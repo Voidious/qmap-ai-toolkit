@@ -5407,6 +5407,170 @@ spawn(128, 128, 0, 225, 's2', sym=False)
         self.assertEqual(unrp, [])
         self.assertEqual(resp['prism_separation'], [])
 
+    def test_solid_tapered_buttress_one_way_slide_drops(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, game='q1'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            res = check.check_map(d, quiet=True, game=game)
+            unr = sorted(res['env']['nodes'] - set(res['env']['r0']))
+            return d, res, unr
+
+        # 1. Fully buttressed ledge over a pit (heights 96/128/240, depths 32/48, top_depth 0/8/16):
+        #    players slide one-way down the steep face into the pit; teleporter returns up.
+        for h, depth, td in ((96, 32, 0), (128, 32, 0), (128, 32, 8), (128, 32, 16), (128, 48, 0), (240, 48, 8)):
+            layout_pit = f"""
+carve((-256, -256, 0, 256), {h}, {h + 128}, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, {h + 128}, 'pit', sym=False)
+buttress((0, -256, {depth}, 256), '-x', 0, {h}, top_depth={td}, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, {h}, 180, sym=False)
+spawn(-128, -128, {h}, 0, 's1', sym=False)
+spawn(-128, 128, {h}, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+            _, res, unr = _check(layout_pit, game='q1')
+            self.assertEqual(unr, [], f'h={h} depth={depth} td={td}: {unr[:5]}')
+            self.assertEqual(res['problems'], [], f'h={h} depth={depth} td={td}: {res["problems"]}')
+            self.assertEqual(res['traps'], [], f'h={h} depth={depth} td={td}: {res["traps"]}')
+            # Synthetic slope heights remain excluded from nodes
+            self.assertEqual({n[2] for n in res['env']['nodes']}, {0, h})
+
+        # Q2 parity on buttressed pit
+        layout_q2_pit = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+tele_pad(160, 0, 0, -128, 0, 128, 180, sym=False)
+player_start(-128, 0, 128, 0)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+        _, res_q2, unr_q2 = _check(layout_q2_pit, game='q2')
+        self.assertEqual(unr_q2, [])
+        self.assertEqual(res_q2['problems'], [])
+        self.assertEqual(res_q2['traps'], [])
+
+        # 2. Both spawns in pit, teleporter up to platform, buttressed edge back down -> no TRAP.
+        layout_no_trap = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_nt, unr_nt = _check(layout_no_trap)
+        self.assertEqual(unr_nt, [])
+        self.assertEqual(res_nt['problems'], [])
+        self.assertEqual(res_nt['traps'], [])
+
+        # 3. One-way only: climbing UP a steep buttress stays forbidden (even when front cell zb=18 <= STEP).
+        layout_no_climb = """
+carve((-256, -256, 0, 256), 36, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 36, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, _, unr_nc = _check(layout_no_climb)
+        self.assertGreater(len(unr_nc), 0)
+        self.assertEqual({n[2] for n in unr_nc}, {36})
+
+        # 4. All 4 sides + overlapping corners around a recessed central pit.
+        layout_4sides = """
+carve((-256, -256, 256, 256), 128, 256, 'rim', sym=False)
+carve((-128, -128, 128, 128), 0, 256, 'pit', sym=False)
+buttress((-128, -128, -96, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((96, -128, 128, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, -128, 128, -96), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 96, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((-32, -32, 32, 32), 0, -192, 0, 128, 0, sym=False)
+spawn(-192, -192, 128, 0, 's1', sym=False)
+spawn(192, 192, 128, 0, 's2', sym=False)
+spawn(0, -64, 0, 0, 's3', sym=False)
+"""
+        _, res_4s, unr_4s = _check(layout_4sides)
+        self.assertEqual(unr_4s, [])
+        self.assertEqual(res_4s['problems'], [])
+        self.assertEqual(res_4s['traps'], [])
+
+        # 5. Low ceiling z=160 starting at x=32 blocks 32u hull leaving z=128 ledge (head=184 > 160),
+        #    while starting 16u further out at x=48 clears once feet have slid to z=64 (head=120 < 160).
+        layout_ceil_blocked = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 32, 256), 0, 256, 'slope', sym=False)
+carve((32, -256, 256, 256), 0, 160, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_cb, unr_cb = _check(layout_ceil_blocked)
+        self.assertGreater(len(unr_cb), 0)
+        self.assertTrue(any('cannot walk to' in p for p in res_cb['problems']), res_cb['problems'])
+
+        layout_ceil_clear = layout_ceil_blocked.replace(
+            "carve((0, -256, 32, 256), 0, 256, 'slope', sym=False)\ncarve((32, -256, 256, 256), 0, 160, 'pit', sym=False)",
+            "carve((0, -256, 48, 256), 0, 256, 'slope', sym=False)\ncarve((48, -256, 256, 256), 0, 160, 'pit', sym=False)",
+        )
+        _, res_cc, unr_cc = _check(layout_ceil_clear)
+        self.assertEqual(unr_cc, [])
+        self.assertEqual(res_cc['problems'], [])
+
+        # 6. 16u-wide trench between buttress foot and opposite wall is impassable to a 32u hull.
+        layout_trench = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 48, 256), 0, 256, 'trench', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_tr = _check(layout_trench)
+        self.assertEqual(len(unr_tr), 32)
+        self.assertEqual({n[2] for n in unr_tr}, {0})
+
+        # 7. Opposing buttresses meeting in a V-trench terminate cleanly without looping,
+        #    and lava at the foot of a buttress is never yielded or slid across.
+        layout_v = """
+carve((-256, -256, 0, 256), 128, 256, 'platL', sym=False)
+carve((0, -256, 64, 256), 0, 256, 'vpit', sym=False)
+carve((64, -256, 256, 256), 128, 256, 'platR', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((32, -256, 64, 256), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_v = _check(layout_v)
+        self.assertEqual(len(unr_v), 384)  # opposite platform remains unreachable across V-trench
+
+        layout_lava = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((32, -256, 128, 256), 0, 32, '*lava1', sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_lv = _check(layout_lava)
+        self.assertGreater(len(unr_lv), 0)  # dry floor past lava stays unreachable
+
+        # 8. Elevated buttress (z0=64, z1=128) on z=128 ledge slides to z=0 and keeps floor underneath.
+        layout_elev = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 64, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+        _, res_el, unr_el = _check(layout_elev)
+        self.assertEqual(unr_el, [])
+        self.assertEqual(res_el['problems'], [])
+        self.assertEqual(res_el['traps'], [])
+
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
         # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
