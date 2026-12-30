@@ -6087,6 +6087,26 @@ trigger_changelevel(({x1 - depth - 48}, 80, {x1 - depth - 16}, 120), 0, 96, 'e1m
 """, mode='sp')
             self.assertEqual(res['sp_problems'], [], f'wall h={h} d={depth} pit={pit} speed={speed}')
 
+        # When a push hits a steep buttress whose foot is blocked (e.g. an impassable 16u-wide
+        # trench between two buttresses within 96u below), _push_land_near must return None rather
+        # than falling back to the adjacent lower floor cell.
+        res_trench = _check("""
+carve((-256, -128, 384, 128), 0, 384, 'room', sym=False)
+carve((128, -128, 384, 128), -128, 384, 'pit', sym=False)
+liquid((128, -128, 320, 128), -128, 32, '*lava1', sym=False)
+fill((320, -128, 384, 128), -128, 16, 'base', sym=False)
+buttress((320, -128, 336, 128), '-x', 16, 96, top_depth=0, solid=True, sym=False)
+buttress((352, -128, 384, 128), '+x', 16, 176, top_depth=0, solid=True, sym=False)
+carve((336, 128, 384, 256), 16, 256, 'exit_room', sym=False)
+push_volume((64, -64, 128, 64), 0, 64, (-45, 0), 550, sym=False)
+player_start(-200, 0, 0, 0)
+trigger_changelevel((336, 160, 384, 224), 16, 112, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_trench['sp_problems']),
+            res_trench['sp_problems'],
+        )
+
     def test_solid_tapered_buttress_race_teleporters_on_slide_and_swim(self):
         from _helpers import _dump_template_data, _load_template
 

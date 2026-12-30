@@ -5937,13 +5937,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         def _push_land_near(px, py, pz):
             """Floor cell a launch landing at (px, py, pz) ends up on: the nearest real floor, or the
             foot of the slope when the hull came down on a steep buttress stand-in top."""
-            best = _push_node_near(px, py, pz)
-            fake = _push_node_near(px, py, pz, push_fakes_by_col) if push_fakes_by_col else None
-            if fake is None or (best is not None and best[2] >= fake[2]):
+            best, best_key = _push_node_near(px, py, pz, with_key=True)
+            fake, fake_key = (
+                _push_node_near(px, py, pz, push_fakes_by_col, with_key=True)
+                if push_fakes_by_col else (None, None)
+            )
+            if fake is None or (best is not None and (best[2] >= fake[2] or best_key <= fake_key)):
                 return best
-            return next(iter(_slide_down_buttress(*fake, fake)), best)
+            return next(iter(_slide_down_buttress(*fake, fake)), None)
 
-        def _push_node_near(px, py, pz, by_col=None):
+        def _push_node_near(px, py, pz, by_col=None, *, with_key=False):
             feet = pz - hull_z
             ci, cj = int((px - XMIN) // C), int((py - YMIN) // C)
             best = None
@@ -5963,7 +5966,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if best_key is None or key < best_key:
                         best_key = key
                         best = (ci + di, cj + dj, cand_f)
-            return best
+            return (best, best_key) if with_key else best
 
         def _push_src_nodes(bx0_, by0_, bz0_, bx1_, by1_, bz1_):
             def _scan(pad_xy):
