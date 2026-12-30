@@ -1562,6 +1562,104 @@ class TestPrismSeparation(unittest.TestCase):
 
         self.assertEqual(_run(_angled_landing), [])
 
+    def test_16_unit_slot_false_warning_on_angled_prism_corner_and_real_slots_kept(self):
+        def _new_env(name, game='q1'):
+            env = {'__name__': name, 'GAME': game}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            return env
+
+        def _dump(env):
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'out.json'
+                env['dump'](str(jpath))
+                return json.loads(jpath.read_text())
+
+        # Spillway repro: drum + 14-step curved_stairs inside rotunda previously triggered a false
+        # 16-unit slot at (544, -768, -96) where two 'diag' stand-ins pinched a 60u-wide 97.5 deg
+        # corner between the drum and the last solid step. Both Q1 and Q2 must give 0 warnings.
+        for game in ('q1', 'q2'):
+            env = _new_env(f'spill_slot_{game}', game=game)
+            cx, cy, r = 672, -672, 416
+            env['carve']((960, -992, 1184, -352), 128, 256, 'rim', sym=False, strip=10 ** 6)
+            env['carve']((416, -224, 832, 160), 32, 160, 'valve', sym=False, strip=10 ** 6)
+            env['carve']((-96, -768, 256, -576), -32, 96, 'link', sym=False, strip=10 ** 6)
+            env['rotunda'](cx, cy, r, -96, 384, 'rot', sides=12, sym=False, openings=(
+                (0.0, 640, 128, 256), (90.0, 192, -96, 160), (180.0, 192, -96, 96),
+            ))
+            env['carve']((576, -256, 768, 0), -96, 160, 'valve', sym=False, strip=10 ** 6)
+            env['stairs'](576, -256, 768, 0, 'y', -96, 32, sym=False)
+            env['carve']((128, -768, 256, -576), -96, 96, 'link', sym=False, strip=10 ** 6)
+            env['stairs'](128, -768, 256, -576, 'x', -96, -32, rev=True, sym=False)
+            env['cylinder'](cx, cy, 128, -96, 384, sides=24, kind=None, angle0=0.0, sym=False)
+            env['curved_stairs'](cx, cy, 128, 288, 135, 345, -96, 128, sym=False)
+            def _pt(rad, ang):
+                return (round(cx + rad * math.cos(math.radians(ang)), 2),
+                        round(cy + rad * math.sin(math.radians(ang)), 2))
+            env['prism'](
+                [_pt(128, 345), _pt(288, 345), (960, -746.5), (960, -597.5), _pt(288, 15), _pt(128, 15)],
+                112, 128, 'bridge', sym=False,
+            )
+            env['fill']((960, -992, 1088, -352), 112, 128, 'bridge', sym=False)
+            env['spawn'](928, -400, -96, 225, 'pit', sym=False)
+            env['spawn'](1136, -900, 128, 180, 'rim', sym=False)
+            env['spawn'](640, 64, 32, 270, 'valve', sym=False)
+            env['spawn'](0, -672, -32, 0, 'link', sym=False)
+            res = check.check_map(_dump(env), game=game, quiet=True)
+            self.assertEqual(res['slots'], [], (game, res['slots']))
+            self.assertEqual(res['prism_separation'], [], (game, res['prism_separation']))
+            self.assertEqual(res['vertical_openings'], [], (game, res['vertical_openings']))
+            self.assertEqual(res['problems'], [], (game, res['problems']))
+            self.assertEqual(res['traps'], [], (game, res['traps']))
+
+        # Positive controls: real < 32u slots stay flagged (axial, prism-vs-prism, prism-vs-wall)
+        env_ax = _new_env('slot_ax')
+        env_ax['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        env_ax['fill']((-32, -64, 0, 64), 0, 128, 'crate', sym=False)
+        env_ax['fill']((16, -64, 48, 64), 0, 128, 'crate', sym=False)
+        env_ax['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_ax['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_ax = check.check_map(_dump(env_ax), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_ax['slots']), res_ax['slots'])
+
+        env_pp = _new_env('slot_pp')
+        env_pp['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        # Two prisms leaving a genuine 24u slot (x = -4..20, straddling cell [0, 16])
+        env_pp['prism']([(-36, -64), (-4, -64), (-4, 64), (-36, 64)], 0, 128, 'crate', sym=False)
+        env_pp['prism']([(20, -64), (52, -64), (52, 64), (20, 64)], 0, 128, 'crate', sym=False)
+        env_pp['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_pp['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_pp = check.check_map(_dump(env_pp), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_pp['slots']), res_pp['slots'])
+
+        env_pw = _new_env('slot_pw')
+        env_pw['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        # Axial wall at x<=0 and prism starting at x=24 -> genuine 24u slot
+        env_pw['fill']((-32, -64, 0, 64), 0, 128, 'crate', sym=False)
+        env_pw['prism']([(24, -64), (56, -64), (56, 64), (24, 64)], 0, 128, 'crate', sym=False)
+        env_pw['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_pw['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_pw = check.check_map(_dump(env_pw), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_pw['slots']), res_pw['slots'])
+
+        # Narrow 45-degree corridors (< 32*sqrt(2) ~= 45.25u) span >= 32u along x/y individually
+        # yet still block an axis-aligned 32x32 player hull; a 52u diagonal corridor clears it.
+        for width, expect_slots in ((28, True), (40, True), (52, False)):
+            env_dg = _new_env(f'slot_dg_{width}')
+            env_dg['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+            off = width * math.sqrt(2) / 2
+            env_dg['prism']([(-90 + off, -90), (-10 + off, -90), (90 + off, 10), (90 + off, 90)], 0, 128, 'crate', sym=False)
+            env_dg['prism']([(-90 - off, -90), (90 - off, 90), (10 - off, 90), (-90 - off, -10)], 0, 128, 'crate', sym=False)
+            env_dg['spawn'](-160, 160, 0, 0, 's1', sym=False)
+            env_dg['spawn'](160, -160, 0, 180, 's2', sym=False)
+            res_dg = check.check_map(_dump(env_dg), quiet=True)
+            if expect_slots:
+                self.assertGreaterEqual(len(res_dg['slots']), 4, (width, res_dg['slots']))
+            else:
+                self.assertEqual(res_dg['slots'], [], (width, res_dg['slots']))
+
 
 class TestTriggerPushReachability(unittest.TestCase):
     def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
@@ -1794,6 +1892,71 @@ class TestTriggerPushReachability(unittest.TestCase):
         res_q2 = check.check_map(d_q2, game='q2', quiet=True)
         self.assertEqual(res_q2['problems'], [])
         self.assertEqual(res_q2['item_problems'], [])
+
+    def test_push_volume_tall_shaft_drop_in_step_offs_and_weak_push(self):
+        def _new_env(name, game='q1'):
+            env = {'__name__': name, 'GAME': game}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            return env
+
+        def _dump(env):
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'out.json'
+                env['dump'](str(jpath))
+                return json.loads(jpath.read_text())
+
+        # Tall push_volume shaft from -64 to +240: catches a player dropping in from a mid-height
+        # ledge (+64), finds step-offs to both +64 and +256, and reports weak pushes even when dest=
+        # is provided. Works with walkable floor or lava at -64, and on Q1 and Q2.
+        for game in ('q1', 'q2'):
+            for lava_bottom in (False, True):
+                env = _new_env(f'pv_shaft_{game}_{lava_bottom}', game=game)
+                env['carve']((-256, -192, 256, 192), -64, 448, 'shaft', sym=False, strip=10 ** 6)
+                env['fill']((-256, -192, -32, 192), -64, 64, None, sym=False)
+                env['fill']((32, -192, 256, 192), -64, 256, None, sym=False)
+                # One-way drop shelf (+256 -> +160 -> +64) on north side so top returns to mid
+                # even when shaft bottom is lava, while mid -> top requires the -64..240 shaft
+                env['fill']((-32, 96, 32, 192), -64, 160, None, sym=False)
+                if lava_bottom:
+                    env['liquid']((-32, -192, 32, 96), -64, -32, '*lava_bk', sym=False)
+                env['push_volume']((-32, -32, 32, 32), -64, 240, -1, 500, dest=(96, 0, 256), sym=False)
+                env['spawn'](-144, 0, 64, 0, 'mid', sym=False)
+                env['spawn'](144, 0, 256, 180, 'top', sym=False)
+                d_s = _dump(env)
+                if lava_bottom and game == 'q2':
+                    d_s['liquid_contents'] = {'bktex/lava_bk': 'LAVA'}
+                res = check.check_map(d_s, game=game, quiet=True)
+                self.assertEqual(res['problems'], [], (game, lava_bottom, res['problems']))
+                self.assertEqual(res['traps'], [], (game, lava_bottom, res['traps']))
+
+            # Weak push_volume (speed=150 -> apex ~254u < 256u) with dest= is NOT bypassed in check.py
+            env_w = _new_env(f'pv_shaft_weak_{game}', game=game)
+            env_w['carve']((-256, -192, 256, 192), -64, 448, 'shaft', sym=False, strip=10 ** 6)
+            env_w['fill']((-256, -192, -32, 192), -64, 64, None, sym=False)
+            env_w['fill']((32, -192, 256, 192), -64, 256, None, sym=False)
+            env_w['push_volume']((-32, -32, 32, 32), -64, 240, -1, 150, dest=(96, 0, 256), sym=False)
+            env_w['spawn'](-144, 0, 64, 0, 'mid', sym=False)
+            env_w['spawn'](144, 0, 256, 180, 'top', sym=False)
+            res_w = check.check_map(_dump(env_w), game=game, quiet=True)
+            self.assertTrue(any('cannot walk to' in p for p in res_w['problems']), (game, res_w['problems']))
+
+            # Angled redirect into a ledge face slides laterally along the face as well as up:
+            # (-30, 30) @ 300 slips off the brush before clearing z=192, (-60, 30) @ 300 makes it.
+            for ang_r, should_reach in (((-30, 30), False), ((-60, 30), True)):
+                env_a = _new_env(f'pv_angled_{game}_{should_reach}', game=game)
+                env_a['carve']((-256, -192, 384, 192), 0, 448, 'shaft', sym=False, strip=10 ** 6)
+                env_a['fill']((32, -192, 384, 192), 0, 192, None, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 0, 160, -1, 600, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 160, 208, ang_r, 300,
+                                     dest=(136, 88, 192), sym=False)
+                env_a['spawn'](-128, 0, 0, 0, 'lo', sym=False)
+                env_a['spawn'](272, 0, 192, 180, 'hi', sym=False)
+                res_a = check.check_map(_dump(env_a), game=game, quiet=True)
+                has_unreach = any('cannot walk to' in p for p in res_a['problems'])
+                self.assertEqual(has_unreach, not should_reach, (game, ang_r, res_a['problems']))
 
 
 class TestBlindPockets(unittest.TestCase):
@@ -3500,6 +3663,324 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertIn('note: PUSH PAD at (96, 96, 128): skipped in non-SP mode (NOT_DEATHMATCH)', out_mix)
             self.assertIn('every spawn reaches every other', out_mix)
             self.assertIn('push pads on target', out_mix)
+
+    def test_push_volume_tall_shaft_drop_in_and_chain_validation_q1(self):
+        # Tall push_volume shaft (-64..240) between a mid-height drop-in ledge (+64) and an upper
+        # ledge (+256): finds both step-offs, validates dest in triggers, reports weak push even
+        # when another route exists, and validates a 2-brush chain with dest only on the top brush.
+        bounds = (-256, -192, -64, 256, 192, 448)
+        west_mid = (-256, -192, -64, -32, 192, 64)
+        east_top = (32, -192, -64, 256, 192, 256)
+        shaft_box = (-32, -32, -64, 32, 32, 240)
+        spawns = [(-144, 0, 88), (144, 0, 280)]
+        trig_meta = {'triggers': [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': -64,
+            'z1': 240,
+            'keys': {'angles': '-90 0 0', 'speed': 50},
+            'dest': [96, 0, 256],
+            'simulate': True,
+        }]}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Strong -64..240 shaft: reaches both +64 and +256 step-offs, 0 pad_misses
+            bsp_ok = pathlib.Path(td) / 'pv_shaft_ok.bsp'
+            meta_ok = pathlib.Path(td) / 'pv_shaft_ok.json'
+            meta_ok.write_text(json.dumps(trig_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ok, bounds=bounds, solid_boxes=[west_mid, east_top], spawns=spawns,
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'}],
+                submodel_boxes=[shaft_box],
+            )
+            G_ok = vprofile.build_floor_graph(str(bsp_ok))
+            self.assertEqual(G_ok['pad_specs'][0]['status'], 'vertical_lift')
+            step_zs = {round(p[2]) for p in G_ok['pad_specs'][0]['step_off_positions']}
+            self.assertTrue({64, 256}.issubset(step_zs), step_zs)
+            res_ok, _ = self._run_check(bsp_ok, map_json=str(meta_ok))
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ok['_check']['trapped'], [])
+            self.assertEqual(res_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_ok['_check']['pads_checked'], 1)
+
+            # 2. Weak -64..240 shaft (speed=15 -> apex ~254 < 256): reported in pad_misses & cut spawns
+            bsp_wk = pathlib.Path(td) / 'pv_shaft_weak.bsp'
+            meta_wk = pathlib.Path(td) / 'pv_shaft_weak.json'
+            meta_wk.write_text(json.dumps(trig_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_wk, bounds=bounds, solid_boxes=[west_mid, east_top], spawns=spawns,
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'}],
+                submodel_boxes=[shaft_box],
+            )
+            res_wk, _ = self._run_check(bsp_wk, map_json=str(meta_wk))
+            self.assertTrue(res_wk['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_wk['_check']['pad_misses']), 1)
+
+            # 3. 2-brush chain: lower vertical lift (dest=None) + upper east kick (dest on top brush)
+            c_bounds = (-256, -192, 0, 384, 192, 448)
+            c_ledge = (160, -192, 0, 384, 192, 128)
+            c_spawns = [(-128, 0, 24), (272, 0, 152)]
+            c_lower = (-32, -32, 0, 32, 32, 208)
+            c_upper = (-32, -32, 208, 32, 32, 256)
+            c_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 208, 'z1': 256,
+                 'keys': {'angles': '0 360 0', 'speed': 50}, 'dest': [224, 0, 128], 'simulate': True},
+            ]}
+            bsp_ch_ok = pathlib.Path(td) / 'pv_chain_ok.bsp'
+            meta_ch_ok = pathlib.Path(td) / 'pv_chain_ok.json'
+            meta_ch_ok.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_ok, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                ],
+                submodel_boxes=[c_lower, c_upper],
+            )
+            res_ch_ok, _ = self._run_check(bsp_ch_ok, map_json=str(meta_ch_ok))
+            self.assertEqual(res_ch_ok['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ch_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_ch_ok['_check']['pads_checked'], 1)
+
+            # Weak upper kick in chain -> pad_misses reported on upper brush's dest
+            bsp_ch_wk = pathlib.Path(td) / 'pv_chain_wk.bsp'
+            meta_ch_wk = pathlib.Path(td) / 'pv_chain_wk.json'
+            meta_ch_wk.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_wk, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '15'},
+                ],
+                submodel_boxes=[c_lower, c_upper],
+            )
+            res_ch_wk, _ = self._run_check(bsp_ch_wk, map_json=str(meta_ch_wk))
+            self.assertTrue(res_ch_wk['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_ch_wk['_check']['pad_misses']), 1)
+
+            # Weak lower lift in chain (never reaches upper kick brush) -> pad_misses reported
+            bsp_ch_wl = pathlib.Path(td) / 'pv_chain_wl.bsp'
+            meta_ch_wl = pathlib.Path(td) / 'pv_chain_wl.json'
+            meta_ch_wl.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_wl, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                ],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 48), c_upper],
+            )
+            res_ch_wl, _ = self._run_check(bsp_ch_wl, map_json=str(meta_ch_wl))
+            self.assertTrue(res_ch_wl['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_ch_wl['_check']['pad_misses']), 1)
+
+            # Same weak lower lift with the target ledge flush beside the upper brush: standing on
+            # the destination touches the brush, which must not count as the chain delivering the
+            # player (both near dest x=80 and deeper on the flush ledge x=128).
+            flush_ledge = (32, -192, 0, 384, 192, 192)
+            for tag_fl, dest_fl in (('near', [80, 0, 192]), ('far', [128, 0, 192])):
+                f_meta = json.loads(json.dumps(c_meta))
+                f_meta['triggers'][1]['dest'] = dest_fl
+                bsp_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.bsp'
+                meta_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.json'
+                meta_fl.write_text(json.dumps(f_meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp_fl, bounds=c_bounds, solid_boxes=[flush_ledge],
+                    spawns=[(-128, 0, 24), (272, 0, 216)],
+                    extra_ents=[
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'},
+                        {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                    ],
+                    submodel_boxes=[(-32, -32, 0, 32, 32, 48), c_upper],
+                )
+                res_fl, _ = self._run_check(bsp_fl, map_json=str(meta_fl))
+                self.assertEqual(len(res_fl['_check']['pad_misses']), 1, (tag_fl, res_fl['_check']['pad_misses']))
+                self.assertIn('own destination floor', res_fl['_check']['pad_misses'][0]['reason'])
+
+            # Working chain onto the same flush ledge passes via fed_by (lower brush delivers
+            # player into an upward-east redirect brush that clears the flush z=192 lip)
+            f_ok_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 224,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 224, 'z1': 272,
+                 'keys': {'angles': '-60 360 0', 'speed': 40}, 'dest': [248, 0, 192], 'simulate': True},
+            ]}
+            bsp_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.bsp'
+            meta_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.json'
+            meta_fl_ok.write_text(json.dumps(f_ok_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_fl_ok, bounds=c_bounds, solid_boxes=[flush_ledge],
+                spawns=[(-128, 0, 24), (272, 0, 216)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-60 360 0', 'speed': '40'},
+                ],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 224), (-32, -32, 224, 32, 32, 272)],
+            )
+            res_fl_ok, _ = self._run_check(bsp_fl_ok, map_json=str(meta_fl_ok))
+            self.assertEqual(res_fl_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_fl_ok['_check']['pads_checked'], 1)
+
+            # Standalone flat-floor push_volume with a short dest (96u from center, within 64u of
+            # the pad's +x edge at x=40) has source floor inside/upstream of the brush and must NOT
+            # be falsely rejected as dest_only_source.
+            flat_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 48,
+                 'keys': {'angles': '-20 360 0', 'speed': 20}, 'dest': [96, 0, 0], 'simulate': True},
+            ]}
+            bsp_flat = pathlib.Path(td) / 'pv_flat_boost.bsp'
+            meta_flat = pathlib.Path(td) / 'pv_flat_boost.json'
+            meta_flat.write_text(json.dumps(flat_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_flat, bounds=c_bounds, solid_boxes=[],
+                spawns=[(-128, 0, 24), (256, 0, 24)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-20 360 0', 'speed': '20'}],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 48)],
+            )
+            res_flat, _ = self._run_check(bsp_flat, map_json=str(meta_flat))
+            self.assertEqual(res_flat['_check']['pad_misses'], [])
+            self.assertEqual(res_flat['_check']['pads_checked'], 1)
+
+            def _pads(tag, solids, brushes, spawns):
+                meta = {'triggers': []}
+                for (x0, y0, z0, x1, y1, z1), ang, spd, dst, *flags in brushes:
+                    tr = {'classname': 'trigger_push', 'rect': [x0, y0, x1, y1], 'z0': z0, 'z1': z1,
+                          'keys': {'angles': ang, 'speed': spd}}
+                    if dst is not None:
+                        tr.update(dest=dst, simulate=True)
+                    meta['triggers'].append(tr)
+                bsp = pathlib.Path(td) / f'pv_{tag}.bsp'
+                mj = pathlib.Path(td) / f'pv_{tag}.json'
+                mj.write_text(json.dumps(meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp, bounds=c_bounds, solid_boxes=solids, spawns=spawns,
+                    extra_ents=[{'classname': 'trigger_push', 'model': f'*{k + 1}', 'angles': b[1], 'speed': str(b[2]),
+                                 'spawnflags': str(b[4] if len(b) > 4 else 0)}
+                                for k, b in enumerate(brushes)],
+                    submodel_boxes=[b[0] for b in brushes],
+                )
+                return self._run_check(bsp, map_json=str(mj))[0]['_check']
+
+            # Standalone wall vents (flush 16/24/32u deep) and fans sunk 16u into a wall can only
+            # be entered from their front, which is also their destination side. With no active
+            # push brush below them, their direct launch counts.
+            wall_west = [(-256, -192, 0, 0, 192, 448)]
+            vent_spawns = [(60, -150, 24), (340, 150, 24)]
+            for tag_v, x0_v, x1_v in (('vent16', 0, 16), ('vent24', 0, 24), ('vent32', 0, 32), ('sunk16', -16, 16)):
+                chk_v = _pads(tag_v, wall_west,
+                              [((x0_v, -32, 0, x1_v, 32, 64), '-30 360 0', 40, [216, 0, 0])],
+                              vent_spawns)
+                self.assertEqual((chk_v['pads_checked'], chk_v['pad_misses']), (1, []), tag_v)
+
+            # Three-brush chain: a dead lower lift is a miss even though the middle brush, itself
+            # only entered from the destination ledge, feeds the top one (both when the top brush
+            # touches the flush ledge at z=224..272 and when the top brush sits higher with
+            # no_source_floor at z=256..304 and relies on chained_from); a strong lift passes.
+            for tag_hi, mid_z1, top_z0, top_z1, top_ang, dst_hi in (
+                ('flush_top', 224, 224, 272, '-60 360 0', [248, 0, 192]),
+                ('elev_top', 256, 256, 304, '-45 360 0', [264, 0, 192]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (50, 160, 0)):
+                    chk3 = _pads(f'chain3_{tag_hi}_{spd_lo}', [flush_ledge], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 160, 32, 32, mid_z1), '-90 0 0', 50, None),
+                        ((-32, -32, top_z0, 32, 32, top_z1), top_ang, 40, dst_hi),
+                    ], [(-128, 0, 24), (272, 0, 216)])
+                    self.assertEqual(len(chk3['pad_misses']), n_miss, (tag_hi, spd_lo, chk3['pad_misses']))
+                    if n_miss:
+                        self.assertIn('own destination floor', chk3['pad_misses'][0]['reason'])
+
+            # A redirect that pushes up and sideways into the ledge slides the player up its face.
+            chk_face = _pads('ledge_face', [flush_ledge], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 25, [148, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_face['pads_checked'], chk_face['pad_misses']), (1, []))
+            self.assertEqual(chk_face['spawn_pairs_cut'], [])
+
+            # A vent (or jump pad) on the storey below is separated by the floor slab and is not
+            # part of the upper vent's chain.
+            storey_solids = wall_west + [(-256, -192, 208, 384, 192, 224)]
+            storey_spawns = [(60, -150, 24), (340, 150, 24), (60, -150, 248), (340, 150, 248)]
+            chk_storey = _pads('storeys', storey_solids, [
+                ((0, -32, z_s, 32, 32, z_s + 64), '-30 360 0', 40, [216, 0, z_s]) for z_s in (0, 224)
+            ], storey_spawns)
+            self.assertEqual((chk_storey['pads_checked'], chk_storey['pad_misses']), (2, []))
+
+            chk_pad_below = _pads('storey_pad_below', storey_solids, [
+                ((0, -32, 0, 64, 32, 48), '-45 360 0', 40, [312, 0, 0]),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_pad_below['pads_checked'], chk_pad_below['pad_misses']), (2, []))
+
+            # A narrow 24u wall-hugging lift chain has its geometric center inside the west wall's
+            # hull expansion; shaft_below still detects the lower brush via overlap edge probes.
+            north_ledge = (0, 32, 0, 384, 192, 192)
+            chk_wall_dead = _pads('wall_lift_dead', wall_west + [north_ledge], [
+                ((0, -32, 0, 24, 32, 48), '-90 0 0', 15, None),
+                ((0, -32, 192, 24, 32, 240), '-60 90 0', 40, [16, 148, 192]),
+            ], [(128, -128, 24), (128, 128, 216)])
+            self.assertEqual(len(chk_wall_dead['pad_misses']), 1, chk_wall_dead['pad_misses'])
+            self.assertIn('own destination floor', chk_wall_dead['pad_misses'][0]['reason'])
+
+            # A chain whose lift is PUSH_ONCE / NOT_DEATHMATCH is dead outside SP, while an
+            # inactive brush on a separated lower storey still does not interfere with an upper vent.
+            for sf_lo, n_miss in ((0, 0), (1, 1), (2048, 1)):
+                chk_once = _pads(f'chain_once_{sf_lo}', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 224), '-90 0 0', 50, None, sf_lo),
+                    ((-32, -32, 224, 32, 32, 272), '-60 360 0', 40, [248, 0, 192]),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(len(chk_once['pad_misses']), n_miss, (sf_lo, chk_once['pad_misses']))
+            chk_storey_once = _pads('storey_once_below', storey_solids, [
+                ((0, -32, 0, 32, 32, 64), '-30 360 0', 40, None, 1),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_storey_once['pads_checked'], chk_storey_once['pad_misses']), (1, []))
+
+            # A push that presses the player onto the floor (level or downward wind tunnel) or a low
+            # ceiling still carries them along it.
+            for ang_t in ('0 360 0', '10 360 0'):
+                chk_t = _pads('floor_tunnel', [], [((-64, -32, 0, 64, 32, 64), ang_t, 40, [112, 0, 0])],
+                              [(-200, -100, 24), (300, -100, 24)])
+                self.assertEqual((chk_t['pads_checked'], chk_t['pad_misses']), (1, []), ang_t)
+            chk_ceil = _pads('low_ceiling', [flush_ledge, (-256, -192, 272, 384, 192, 448)], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-60 360 0', 40, [144, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_ceil['pads_checked'], chk_ceil['pad_misses']), (1, []))
+            self.assertEqual(chk_ceil['spawn_pairs_cut'], [])
+
+            # An angled redirect also slides the player sideways along the ledge face: too shallow a
+            # push slips off the end of the brush and back to the floor, a steeper one makes the ledge;
+            # an angled floor wind tunnel brushing a side wall also slides out cleanly.
+            for ang_s, dst_s, n_miss in (('-30 30 0', [136, 88, 192], 1), ('-60 30 0', [136, 88, 192], 0)):
+                chk_s = _pads('angled_face', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 160), '-90 0 0', 60, None),
+                    ((-32, -32, 160, 32, 32, 208), ang_s, 30, dst_s),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(bool(chk_s['spawn_pairs_cut']), bool(n_miss), (ang_s, chk_s['spawn_pairs_cut']))
+                self.assertEqual(len(chk_s['pad_misses']), n_miss, (ang_s, chk_s['pad_misses']))
+            north_sidewall = (-256, 32, 0, 384, 192, 448)
+            chk_t_wall = _pads('floor_tunnel_wall', [north_sidewall],
+                               [((-64, -32, 0, 64, 32, 64), '0 30 0', 40, [112, 16, 0])],
+                               [(-200, -100, 24), (300, -100, 24)])
+            self.assertEqual((chk_t_wall['pads_checked'], chk_t_wall['pad_misses']), (1, []))
+
+            # A dead lift under a 45-degree redirect onto an axial ledge (either X or Y) is a miss;
+            # a strong lift passes.
+            north_flush = (-256, 32, 0, 384, 192, 192)
+            for tag_l, ledge_l, spawns_l in (
+                ('x', flush_ledge, [(-128, 0, 24), (272, 0, 216)]),
+                ('y', north_flush, [(0, -128, 24), (160, 128, 216)]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (60, 208, 0)):
+                    chk_a = _pads(f'angled_{tag_l}_{spd_lo}', [ledge_l], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 208, 32, 32, 256), '-45 45 0', 30, [150, 150, 192]),
+                    ], spawns_l)
+                    self.assertEqual(len(chk_a['pad_misses']), n_miss, (tag_l, spd_lo, chk_a['pad_misses']))
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)

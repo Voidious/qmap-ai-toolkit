@@ -717,6 +717,192 @@ trigger_changelevel((256, -64, 352, 64), 160, 288, next_map='e1m2')
         sp_zero_sb, _, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=0)
         self.assertEqual(sp_zero_sb, 70)
 
+    def test_push_volume_arbitrary_height_no_pad_angles_speed_and_symmetry(self):
+        # 1. Arbitrary height (-64..240), no floor pad, u/s -> tenths, dest + simulate, Q1 and Q2
+        for game in ('q1', 'q2'):
+            layout = f"""
+GAME = {game!r}
+carve((-256, -192, 256, 192), -64, 448, 'hall', sym=False)
+push_volume((-32, -32, 32, 32), -64, 240, -1, 500, dest=(96, 0, 256), sym=False)
+push_volume((64, -32, 128, 32), 0, 128, (0, 0, 0), 400, push_once=True, sym=False)
+"""
+            ns = _load_template('none', layout_src=layout, items_src='')
+            data = _dump_template_data(ns)
+            self.assertEqual(data['pushes'], [])  # push_volume emits into triggers, not 48u pushes
+            # No 'pad' solid filled under the volume
+            self.assertFalse(
+                any(m == 'pad' for col in data['cols'] for cell in col for _, _, m in cell),
+                game,
+            )
+            trigs = [t for t in data['triggers'] if t['classname'] == 'trigger_push']
+            self.assertEqual(len(trigs), 2, game)
+            t0, t1 = trigs
+            self.assertEqual((t0['rect'], t0['z0'], t0['z1']), ([-32, -32, 32, 32], -64, 240))
+            self.assertEqual(t0['keys'], {'angles': '-90 0 0', 'speed': 50})
+            self.assertEqual(t0['dest'], [96, 0, 256])
+            self.assertTrue(t0.get('simulate'))
+            # Pure east (0, 0, 0) normalized to '0 360 0' so Q1/Q2 InitTrigger calls SetMovedir
+            self.assertEqual(t1['keys'], {'angles': '0 360 0', 'speed': 40, 'spawnflags': 1})
+            self.assertNotIn('dest', t1)
+            # Compiled .map contains exact z0=-64..z1=240 brush and angles/speed keys
+            with tempfile.TemporaryDirectory() as td:
+                mpath = Path(td) / f'pv_{game}.map'
+                ns['write_map'](str(mpath))
+                txt = mpath.read_text(encoding='utf-8')
+                self.assertIn('"classname" "trigger_push"', txt)
+                self.assertIn('"angles" "-90 0 0"', txt)
+                self.assertIn('"angles" "0 360 0"', txt)
+                self.assertIn('"speed" "50"', txt)
+                self.assertIn('240 )', txt)
+                self.assertIn('-64 )', txt)
+
+        # 2. All three symmetry modes: vertical stays '-90 0 0', west '0 180 0' flips to east '0 360 0',
+        #    and dest transforms via sym_pt
+        for sym_mode, exp_rect, exp_yaw_ang, exp_dest in (
+            ('none', None, None, None),
+            ('rotate', (-128, -96, -64, -32), '0 360 0', [-192, -64, 128]),
+            ('mirror', (-128, 32, -64, 96), '0 360 0', [-192, 64, 128]),
+        ):
+            layout = """
+carve((-256, -256, 256, 256), -64, 384, 'hall', sym=False)
+push_volume((64, 32, 128, 96), -64, 240, '-90 0 0', 550, dest=(192, 64, 128))
+push_volume((64, 32, 128, 96), 240, 288, '0 180 0', 450)
+"""
+            ns = _load_template(sym_mode, layout_src=layout, items_src='')
+            trigs = [t for t in ns['TRIGGERS'] if t['classname'] == 'trigger_push']
+            if sym_mode == 'none':
+                self.assertEqual(len(trigs), 2)
+                self.assertEqual(trigs[0]['keys']['angles'], '-90 0 0')
+                self.assertEqual(trigs[1]['keys']['angles'], '0 180 0')
+            else:
+                self.assertEqual(len(trigs), 4, sym_mode)
+                self.assertEqual(trigs[1]['rect'], exp_rect, sym_mode)
+                self.assertEqual(trigs[1]['keys']['angles'], '-90 0 0', sym_mode)
+                self.assertEqual(trigs[1]['dest'], exp_dest, sym_mode)
+                self.assertEqual(trigs[3]['rect'], exp_rect, sym_mode)
+                self.assertEqual(trigs[3]['keys']['angles'], exp_yaw_ang, sym_mode)
+
+        # 3. Angle forms (-2 down, scalar yaw, 2-tuple, 3-string) and input validation
+        ns_v = _load_template('none', layout_src='', items_src='')
+        pv = ns_v['push_volume']
+        pv((0, 0, 64, 64), 0, 64, -2, 300, sym=False)
+        pv((0, 0, 64, 64), 0, 64, 90, 300, sym=False)
+        pv((0, 0, 64, 64), 0, 64, (-70, 45), 600, sym=False)
+        pv((0, 0, 64, 64), 0, 64, '0 -1 0', 500, sym=False)
+        angs = [t['keys']['angles'] for t in ns_v['TRIGGERS']]
+        self.assertEqual(angs, ['90 0 0', '0 90 0', '-70 45 0', '-90 0 0'])
+        with self.assertRaisesRegex(ValueError, 'below 150 u/s'):
+            pv((0, 0, 64, 64), 0, 64, -1, 50, sym=False)
+        with self.assertRaises(ValueError):
+            pv((0, 0, 64, 64), 64, 64, -1, 500, sym=False)
+        with self.assertRaises(ValueError):
+            pv((0, 0, 64, 64), 0, 64, -1, 500, dest=(10, 20), sym=False)
+
+    def test_pick_spawns_avoids_push_volume(self):
+        import pick_spawns
+        ns = _load_template('none', layout_src="""
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+push_volume((-64, -64, 64, 64), 0, 200, -1, 500, dest=(224, 0, 192), sym=False)
+push_volume((-224, 160, -160, 224), 0, 128, -1, 500, spawnflags=2048, sym=False)
+""", items_src='')
+        data = _dump_template_data(ns)
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 0, 0, 0))
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 80, 80, 0))
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 80, 0, 192))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 160, 0, 0))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 0, 0, 256))
+        # Destination landing spot is avoided at its floor, not unrelated floors
+        self.assertTrue(pick_spawns._tele_push_too_close(data, 200, 0, 192))
+        self.assertFalse(pick_spawns._tele_push_too_close(data, 200, 0, 0))
+        # NOT_DEATHMATCH (2048) push triggers do not exclude MP spawns
+        self.assertFalse(pick_spawns._tele_push_too_close(data, -192, 192, 0))
+
+    def test_curved_stairs_solid_lower_open_upper_groups_and_symmetry(self):
+        # 1. 14-step spiral (like Spillway): solid lower steps up to clearance=64, open upper steps
+        #    thick=16, all sharing one prism_groups ID; works on Q1 and Q2.
+        for game in ('q1', 'q2'):
+            layout = f"""
+GAME = {game!r}
+carve((-512, -512, 512, 512), -96, 384, 'rot', sym=False)
+curved_stairs(0, 0, 128, 288, 135, 345, -96, 128, sym=False)
+"""
+            ns = _load_template('none', layout_src=layout, items_src='')
+            data = _dump_template_data(ns)
+            prisms = data['prisms']
+            self.assertEqual(len(prisms), 14, game)
+            self.assertTrue(all(p[3] == 'stair' for p in prisms), game)
+            # First 4 steps (-80, -64, -48, -32) have underside gap < 64u -> solid down to -96
+            for k in range(4):
+                self.assertEqual((prisms[k][1], prisms[k][2]), (-96, -96 + 16 * (k + 1)), (game, k))
+            # Remaining 10 steps (-16..128) have underside gap >= 64u -> open thick=16
+            for k in range(4, 14):
+                z_top = -96 + 16 * (k + 1)
+                self.assertEqual((prisms[k][1], prisms[k][2]), (z_top - 16, z_top), (game, k))
+            # All 14 steps share one group ID
+            groups = data['prism_groups']
+            self.assertEqual(len(set(groups)), 1, game)
+            self.assertIsNotNone(groups[0], game)
+
+        # 2. CW sweep (a1 < a0), thick=None (all solid), explicit steps= and base=
+        layout_cw = """
+carve((-512, -512, 512, 512), 0, 256, 'hall', sym=False)
+curved_stairs(0, 0, 96, 192, 90, 0, 0, 96, steps=8, thick=None, base=-16, sym=False)
+"""
+        ns_cw = _load_template('none', layout_src=layout_cw, items_src='')
+        self.assertEqual(len(ns_cw['PRISMS']), 8)
+        self.assertTrue(all(p[1] == -16 for p in ns_cw['PRISMS']))
+        self.assertEqual([p[2] for p in ns_cw['PRISMS']], [12, 24, 36, 48, 60, 72, 84, 96])
+
+        # 3. Symmetry modes ('none', 'rotate', 'mirror'): mirror flips CCW -> CW while preserving
+        #    bottom-to-top Z ordering and positive CCW polygon winding
+        for sym_mode in ('none', 'rotate', 'mirror'):
+            layout_s = """
+carve((-640, -640, 640, 640), 0, 384, 'hall', sym=False)
+curved_stairs(256, 64, 64, 160, 0, 90, 0, 128)
+"""
+            ns_s = _load_template(sym_mode, layout_src=layout_s, items_src='')
+            prisms = ns_s['PRISMS']
+            if sym_mode == 'none':
+                self.assertEqual(len(prisms), 8)
+            else:
+                self.assertEqual(len(prisms), 16, sym_mode)
+                # Separate group IDs for original and symmetric copy
+                g_orig = {m['group'] for m in ns_s['PRISM_META'][:8]}
+                g_copy = {m['group'] for m in ns_s['PRISM_META'][8:]}
+                self.assertEqual(len(g_orig), 1)
+                self.assertEqual(len(g_copy), 1)
+                self.assertNotEqual(g_orig, g_copy)
+                # Step 0 (lowest) and step 7 (highest) on copy are exact sym_pt of original steps
+                sym_pt = ns_s['sym_pt']
+                for k in (0, 7):
+                    self.assertEqual(prisms[k][1:3], prisms[8 + k][1:3], (sym_mode, k))
+                    orig_cx = sum(p[0] for p in prisms[k][0]) / 4.0
+                    orig_cy = sum(p[1] for p in prisms[k][0]) / 4.0
+                    copy_cx = sum(p[0] for p in prisms[8 + k][0]) / 4.0
+                    copy_cy = sum(p[1] for p in prisms[8 + k][0]) / 4.0
+                    exp_x, exp_y = sym_pt(orig_cx, orig_cy)
+                    self.assertAlmostEqual(copy_cx, exp_x, places=1, msg=(sym_mode, k))
+                    self.assertAlmostEqual(copy_cy, exp_y, places=1, msg=(sym_mode, k))
+
+        # 4. Input validation
+        ns_err = _load_template('none', layout_src='', items_src='')
+        cs = ns_err['curved_stairs']
+        with self.assertRaises(ValueError):
+            cs(0, 0, 128, 128, 0, 90, 0, 64, sym=False)     # r_in >= r_out
+        with self.assertRaises(ValueError):
+            cs(0, 0, 64, 128, 45, 45, 0, 64, sym=False)     # a0 == a1
+        with self.assertRaises(ValueError):
+            cs(0, 0, 64, 128, 0, 90, 64, 0, sym=False)      # z_to <= z_from
+        with self.assertRaises(ValueError):
+            cs(0, 0, 64, 128, 0, 90, 0, 128, steps=4, sym=False)  # 32u step rise > 18u
+        with self.assertRaises(ValueError):
+            cs(0, 0, 64, 128, 0, 90, 0, 128, thick=8, sym=False)  # thick < step_h
+        with self.assertRaisesRegex(ValueError, '360 deg'):
+            cs(0, 0, 64, 128, 0, 405, 0, 288, thick=None, sym=False)  # all-solid > 1 full turn
+        # Exact 360-degree solid turn and > 360-degree open-riser spiral remain allowed
+        cs(0, 0, 64, 128, 0, 360, 0, 256, thick=None, sym=False)
+        cs(0, 0, 64, 128, 0, 450, 0, 320, thick=16, sym=False)
+
     def test_teleporter_exit_runway_drop_repro_and_safe_angle(self):
         # Reproduce ca_splitlock_b1 tele_recess #2: exit 64u north of a 192u pit edge (48u from exit
         # bbox), aimed 315 deg toward the pit -> flagged for dropping >=48u within 96u along angle.

@@ -5412,19 +5412,42 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             v_push = np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -max_velocity, max_velocity)
         PUSH.append((M, v_push, sp_key, (p, yw)))
 
-    def in_push(pos):
-        hit = None
-        for M, v0, _sk, _ang in PUSH:
+    def in_push_idx(pos):
+        hit_i = None
+        hit_v = None
+        for p_i, (M, v0, _sk, _ang) in enumerate(PUSH):
             if (M['mn'][0] - hull_half <= pos[0] <= M['mx'][0] + hull_half and M['mn'][1] - hull_half <= pos[1] <= M['mx'][1] + hull_half
                     and M['mn'][2] - hull_top <= pos[2] <= M['mx'][2] + hull_z):
-                hit = v0
-        return hit
+                hit_i = p_i
+                hit_v = v0
+        return hit_i, hit_v
+
+    def in_push(pos):
+        return in_push_idx(pos)[1]
 
     pad_specs = []
-    for M, v0, sp_key, ang in PUSH:
+    pad_touched = []
+    for p_idx, (M, v0, sp_key, ang) in enumerate(PUSH):
         cx, cy = (M['mn'][0] + M['mx'][0]) / 2, (M['mn'][1] + M['mx'][1]) / 2
         src = [n for n, (i, j, f) in enumerate(nodes) if M['mn'][0] - 8 <= cxy(i, j)[0] <= M['mx'][0] + 8
                and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - head <= f <= M['mx'][2]]
+        if not src:
+            # Trace-verified drop-in fallback for tall shafts inset up to 16u from a bordering ledge
+            # (e.g. a push shaft over lava with no walkable bottom floor).
+            in_m = hull_half + xy_ofs
+            bx0_, by0_, bx1_, by1_ = float(M['mn'][0]), float(M['mn'][1]), float(M['mx'][0]), float(M['mx'][1])
+            for n, (i, j, f) in enumerate(nodes):
+                if not (M['mn'][2] - head <= f <= M['mx'][2]):
+                    continue
+                nx_, ny_ = cxy(i, j)
+                if not (bx0_ - hull_half - 8 <= nx_ <= bx1_ + hull_half + 8
+                        and by0_ - hull_half - 8 <= ny_ <= by1_ + hull_half + 8):
+                    continue
+                tx_ = max(bx0_ + in_m, min(bx1_ - in_m, nx_)) if (bx1_ - bx0_ >= 2.0 * in_m) else cx
+                ty_ = max(by0_ + in_m, min(by1_ - in_m, ny_)) if (by1_ - by0_ >= 2.0 * in_m) else cy
+                pz_ = float(f) + hull_z + 0.5
+                if not S1(tx_, ty_, pz_) and _trace_clear_box(nx_, ny_, pz_, tx_, ty_, pz_):
+                    src.append(n)
         if not src:
             pad_specs.append(dict(
                 mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
@@ -5437,6 +5460,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 land_pos=None,
                 status='no_source_floor',
             ))
+            pad_touched.append(set())
             continue
         f_start = float(min(F[s] for s in src))
         pos = np.array([cx, cy, f_start + hull_z + 1], float)
@@ -5468,9 +5492,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         hit_solid = False
         max_pz = start_z
         moved_xy = False
+        touched_pushes = {p_idx}
         for _ in range(600):
-            pv = in_push(pos)
+            pi_hit, pv = in_push_idx(pos)
             if pv is not None:
+                touched_pushes.add(pi_hit)
                 v = pv.copy()
             v[2] -= g_eff * 0.01
             if abs(v[0]) > 1e-3 or abs(v[1]) > 1e-3:
@@ -5483,8 +5509,40 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     break
                 if S1(pos[0], pos[1], nxt[2]):
                     v[2] = 0
+                    if pv is not None:
+                        if not S1(nxt[0], nxt[1], pos[2]):
+                            # A brush pressing the player onto the floor or a ceiling still carries
+                            # them along it (matching check.py); the push renews v each frame.
+                            pos[0], pos[1] = nxt[0], nxt[1]
+                        elif abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], pos[2]):
+                            v[1] = 0
+                            pos[0] = nxt[0]
+                        elif not S1(pos[0], nxt[1], pos[2]):
+                            v[0] = 0
+                            pos[1] = nxt[1]
+                        elif not S1(nxt[0], pos[1], pos[2]):
+                            v[1] = 0
+                            pos[0] = nxt[0]
+                        else:
+                            v[0] = v[1] = 0
+                elif pv is not None:
+                    # Slide along and up (or down) the face of a wall or ledge, as the engine's
+                    # move does; prefer the larger horizontal component on corner grazes.
+                    if abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], nxt[2]):
+                        v[1] = 0
+                        pos[0], pos[2] = nxt[0], nxt[2]
+                    elif not S1(pos[0], nxt[1], nxt[2]):
+                        v[0] = 0
+                        pos[1], pos[2] = nxt[1], nxt[2]
+                    elif not S1(nxt[0], pos[1], nxt[2]):
+                        v[1] = 0
+                        pos[0], pos[2] = nxt[0], nxt[2]
+                    else:
+                        v[0] = v[1] = 0
+                        pos[2] = nxt[2]
                 else:
                     v[0] = v[1] = 0
+                max_pz = max(max_pz, float(pos[2]))
                 continue
             pos = nxt
             if pos[2] > max_pz:
@@ -5654,13 +5712,84 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             land_pos=land_pos,
             status=status,
         )
+        pad_spec['start_positions'] = [
+            (*map(float, cxy(nodes[s_][0], nodes[s_][1])), float(F[s_])) for s_ in src if F[s_] <= f_start + 0.5
+        ]
         if apex_feet is not None:
             pad_spec['apex_feet'] = round(apex_feet, 1) + 0.0
         if step_off_positions:
             pad_spec['step_off_nodes'] = step_off_nodes
             pad_spec['step_off_positions'] = step_off_positions
         pad_specs.append(pad_spec)
+        pad_touched.append(touched_pushes)
+    # Propagate chained launch trajectories to downstream brushes that have no direct source floor
+    # (e.g. an elevated horizontal redirect brush entered from a lower vertical lift shaft).
+    for j_idx, spec_j in enumerate(pad_specs):
+        feeders = [
+            i_idx for i_idx, tset in enumerate(pad_touched)
+            if i_idx != j_idx and j_idx in tset and pad_specs[i_idx].get('status') != 'no_source_floor'
+        ]
+        spec_j['fed_by'] = feeders
+        if not feeders or spec_j.get('status') != 'no_source_floor':
+            continue
+        best_i = max(
+            feeders,
+            key=lambda i_: (
+                bool(pad_specs[i_].get('step_off_positions')) or pad_specs[i_].get('land_pos') is not None,
+                pad_specs[i_].get('src', 0),
+            ),
+        )
+        feeder = pad_specs[best_i]
+        spec_j['land'] = feeder['land']
+        spec_j['land_pos'] = feeder['land_pos']
+        spec_j['status'] = feeder['status']
+        spec_j['chained_from'] = best_i
+        if 'apex_feet' in feeder:
+            spec_j['apex_feet'] = feeder['apex_feet']
+        if 'step_off_nodes' in feeder:
+            spec_j['step_off_nodes'] = feeder['step_off_nodes']
+            spec_j['step_off_positions'] = feeder['step_off_positions']
     pad_specs.extend(skipped_pad_specs)
+    # Lower brushes of the same shaft: ones whose rising column can reach this brush with no solid
+    # floor or ceiling in between (a push on another storey does not count). Brushes that never
+    # fire outside SP still count, since a chain that starts on one is dead.
+    def _shaft_column_clear(spec_i, spec_j):
+        (ix0, iy0, iz0), (ix1, iy1, _) = spec_i['mn'], spec_i['mx']
+        (jx0, jy0, jz0), (jx1, jy1, _) = spec_j['mn'], spec_j['mx']
+        if spec_i is spec_j or iz0 >= jz0 - 1.0:
+            return False
+        ovx0, ovx1 = max(ix0, jx0), min(ix1, jx1)
+        ovy0, ovy1 = max(iy0, jy0), min(iy1, jy1)
+        if ovx0 > ovx1 + hull_half or ovy0 > ovy1 + hull_half:
+            return False
+        starts_i = spec_i.get('start_positions') or ()
+        f_i = min(p_[2] for p_ in starts_i) if starts_i else iz0
+        z_lo = f_i + hull_z + 1.0
+        z_enter_j = jz0 - hull_top + 1.0
+        z_segs = [(z_lo, max(z_lo, z_enter_j))]
+        if z_enter_j < z_lo - 1e-6:
+            z_segs.append((z_enter_j, z_enter_j))
+        cx_o, cy_o = (ovx0 + ovx1) * 0.5, (ovy0 + ovy1) * 0.5
+        xs = [cx_o]
+        ys = [cy_o]
+        if xy_ofs > 0.0:
+            xs.extend((cx_o + xy_ofs, cx_o - xy_ofs))
+            ys.extend((cy_o + xy_ofs, cy_o - xy_ofs))
+        if ovx0 <= ovx1 and ovy0 <= ovy1:
+            xs.extend((ovx0 - xy_ofs, ovx1 + xy_ofs))
+            ys.extend((ovy0 - xy_ofs, ovy1 + xy_ofs))
+        for px_ in xs:
+            for py_ in ys:
+                for za_, zb_ in z_segs:
+                    if _trace_clear_box(px_, py_, za_, px_, py_, zb_):
+                        return True
+        return False
+
+    for spec_j in pad_specs:
+        spec_j['shaft_below'] = [
+            i_idx for i_idx, spec_i in enumerate(pad_specs)
+            if _shaft_column_clear(spec_i, spec_j)
+        ]
 
     def _box_nodes(bx0_, by0_, bx1_, by1_, pad_xy):
         i0 = max(0, int(math.floor((bx0_ - pad_xy - x0) / C)))
@@ -7895,6 +8024,32 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
     """
     if not json_pushes:
         return [], 0
+
+    def _dest_only(spec, dx, dy, dz):
+        """True when an upper brush of a push chain can only be entered from its destination's side."""
+        starts = spec.get('start_positions') or ()
+        if not starts or abs(starts[0][2] - dz) > max_z:
+            return False
+        cx_s, cy_s = spec['center']
+        mn_s, mx_s = spec['mn'], spec['mx']
+        # Standalone fans, wall vents, and wind tunnels have no push brush below them in the same
+        # shaft: their direct launch counts.
+        if not spec.get('shaft_below'):
+            return False
+        dx_c, dy_c = dx - cx_s, dy - cy_s
+        if math.hypot(dx_c, dy_c) <= 1.0:
+            return all(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+        return (
+            all((sx_ - cx_s) * dx_c + (sy_ - cy_s) * dy_c > 1e-3 for sx_, sy_, _ in starts)
+            # An angled push onto a straight ledge: the ledge is still all on one side of the brush.
+            or (abs(dx_c) >= 0.5 * abs(dy_c) and all((sx_ - cx_s) * dx_c > 1e-3 for sx_, _, _ in starts))
+            or (abs(dy_c) >= 0.5 * abs(dx_c) and all((sy_ - cy_s) * dy_c > 1e-3 for _, sy_, _ in starts))
+            or (
+                all(not (mn_s[0] <= sx_ <= mx_s[0] and mn_s[1] <= sy_ <= mx_s[1]) for sx_, sy_, _ in starts)
+                and any(math.hypot(sx_ - dx, sy_ - dy) <= max_xy for sx_, sy_, _ in starts)
+            )
+        )
+
     misses = []
     used = set()
     checked = 0
@@ -7906,6 +8061,7 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
             continue
         checked += 1
         z = float(entry[1])
+        z1_opt = float(entry[6]) if (len(entry) >= 7 and entry[6] is not None) else None
         dx, dy, dz = float(entry[2]), float(entry[3]), float(entry[4])
         jcx = (float(r[0]) + float(r[2])) / 2.0
         jcy = (float(r[1]) + float(r[3])) / 2.0
@@ -7919,8 +8075,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 continue
             dxy = math.hypot(spec['center'][0] - jcx, spec['center'][1] - jcy)
             dz0 = abs(spec['mn'][2] - z)
-            if dxy <= 32.0 and dz0 <= 32.0:
-                key = (spec.get('status') == 'skipped_spawnflags', dxy, dz0)
+            dz1 = abs(spec['mx'][2] - z1_opt) if z1_opt is not None else 0.0
+            if dxy <= 32.0 and dz0 <= 32.0 and dz1 <= 32.0:
+                key = (spec.get('status') == 'skipped_spawnflags', dxy, dz0, dz1)
                 if best_key is None or key < best_key:
                     best_key = key
                     best_idx = idx
@@ -7939,6 +8096,16 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
+        if z1_opt is not None and (_dest_only(spec, dx, dy, dz) or spec.get('chained_from') is not None):
+            # Either this brush's own source floor is only on its destination side, or it has no
+            # direct source floor and relied on chained_from: judge it by lower chain feeders while
+            # ignoring any feeder that is itself only entered from the destination side.
+            def _fed_err(f_):
+                pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
+                return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
+            fed = [pad_specs[f_] for f_ in spec.get('fed_by', ()) if not _dest_only(pad_specs[f_], dx, dy, dz)]
+            spec = dict(min(fed, key=_fed_err)) if fed else dict(
+                spec, land_pos=None, step_off_positions=None, status='dest_only_source')
         step_off = spec.get('step_off_positions')
         if step_off:
             # Purely vertical lift: passes when any reachable bordering ledge cell covers the
@@ -7992,6 +8159,8 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 reason = f'skipped in non-SP mode ({flag_str})'
                 skipped = True
                 checked -= 1
+            elif status == 'dest_only_source':
+                reason = 'only entered from its own destination floor (no lower push delivers a player to it)'
             elif status == 'no_source_floor':
                 reason = 'no walkable floor on pad'
             elif status == 'no_landing_floor':
@@ -8199,7 +8368,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         monsters_clipped, monsters_checked = [], 0
     else:
         monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
-    json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
+    json_pushes = list(map_data.get('pushes')) if (map_data and isinstance(map_data.get('pushes'), list)) else []
+    if map_data and isinstance(map_data.get('triggers'), list):
+        for tr_ in map_data['triggers']:
+            if not isinstance(tr_, dict) or tr_.get('classname') != 'trigger_push':
+                continue
+            dst_ = tr_.get('dest') if tr_.get('dest') is not None else tr_.get('landing')
+            r_ = tr_.get('rect')
+            if (isinstance(r_, (list, tuple)) and len(r_) == 4
+                    and 'z0' in tr_ and isinstance(dst_, (list, tuple)) and len(dst_) >= 3):
+                json_pushes.append([r_, tr_['z0'], dst_[0], dst_[1], dst_[2], 0, tr_.get('z1')])
+    json_pushes = json_pushes or None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_ramps = map_data.get('ramps') if (map_data and isinstance(map_data.get('ramps'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None

@@ -828,6 +828,87 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertEqual(res_pit['_check']['trapped'], [])
             self.assertEqual(res_pit['_check']['spawn_pairs_cut'], [])
 
+    def test_q2_push_volume_tall_shaft_drop_in_and_chain_validation(self):
+        # Q2 BSP38: -64..240 push_volume shaft with mid-height drop-in ledge (+64) and upper ledge
+        # (+256), plus a 2-brush vertical+east chain with dest only on the upper brush.
+        base_brushes = _room_shell(-256, -192, -64, 256, 192, 448) + [
+            _solid(-256, -192, -64, -32, 192, 64),
+            _solid(32, -192, -64, 256, 192, 256),
+        ]
+        base_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '-144 0 88'},
+            {'classname': 'info_player_deathmatch', 'origin': '144 0 280'},
+        ]
+        shaft_sub = [_solid(-32, -32, -64, 32, 32, 240)]
+        trig_meta = {'triggers': [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': -64,
+            'z1': 240,
+            'keys': {'angles': '-90 0 0', 'speed': 50},
+            'dest': [96, 0, 256],
+            'simulate': True,
+        }]}
+
+        with tempfile.TemporaryDirectory() as td:
+            p_ok = _write_q2_bsp(
+                td, 'q2_pv_ok.bsp', base_brushes,
+                base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'}],
+                submodels=[shaft_sub],
+            )
+            m_ok = Path(td) / 'q2_pv_ok.json'
+            m_ok.write_text(json.dumps(trig_meta), encoding='utf-8')
+            G_ok = vprofile.build_floor_graph(str(p_ok))
+            self.assertEqual(G_ok['pad_specs'][0]['status'], 'vertical_lift')
+            step_zs = {round(p[2]) for p in G_ok['pad_specs'][0]['step_off_positions']}
+            self.assertTrue({64, 256}.issubset(step_zs), step_zs)
+            res_ok = vprofile.profile(str(p_ok), map_json=str(m_ok))
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ok['_check']['trapped'], [])
+            self.assertEqual(res_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_ok['_check']['pads_checked'], 1)
+
+            p_wk = _write_q2_bsp(
+                td, 'q2_pv_wk.bsp', base_brushes,
+                base_ents + [{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'}],
+                submodels=[shaft_sub],
+            )
+            m_wk = Path(td) / 'q2_pv_wk.json'
+            m_wk.write_text(json.dumps(trig_meta), encoding='utf-8')
+            res_wk = vprofile.profile(str(p_wk), map_json=str(m_wk))
+            self.assertTrue(res_wk['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_wk['_check']['pad_misses']), 1)
+
+            # 2-brush chain: dest only on upper brush
+            c_brushes = _room_shell(-256, -192, 0, 384, 192, 448) + [_solid(160, -192, 0, 384, 192, 128)]
+            c_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '-128 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '272 0 152'},
+            ]
+            c_subs = [[_solid(-32, -32, 0, 32, 32, 208)], [_solid(-32, -32, 208, 32, 32, 256)]]
+            c_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 208, 'z1': 256,
+                 'keys': {'angles': '0 360 0', 'speed': 50}, 'dest': [224, 0, 128], 'simulate': True},
+            ]}
+            p_ch = _write_q2_bsp(
+                td, 'q2_pv_chain.bsp', c_brushes,
+                c_ents + [
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                ],
+                submodels=c_subs,
+            )
+            m_ch = Path(td) / 'q2_pv_chain.json'
+            m_ch.write_text(json.dumps(c_meta), encoding='utf-8')
+            res_ch = vprofile.profile(str(p_ch), map_json=str(m_ch))
+            self.assertEqual(res_ch['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ch['_check']['pad_misses'], [])
+            self.assertEqual(res_ch['_check']['pads_checked'], 1)
+
     def test_q2_rj_uses_games_physics_and_trace_ceiling_checks(self):
         # Hall with a 192u high perch (unreachable on foot, reachable via Q2 --rj when open ceiling)
         open_brushes = _room_shell(0, 0, 0, 384, 256, 384) + [

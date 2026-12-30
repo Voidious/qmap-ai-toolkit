@@ -6,7 +6,7 @@
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
-  "vprofile.py": "02c24342a63be4d47c2bdb392d96604faadffab05d73005f396277ee870b0a60",
+  "vprofile.py": "b6e1060b5eca12c903049841502bf85b3e628fd3b3b29ffdeb4081c31ce2532f",
   "combatprofile.py": "9c79750f58bcea1d257f7f2e94d8b1d55b8a450a44104ba168ba2fa60f26af23",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133"
  },
@@ -57,7 +57,7 @@
     },
     "route_vert_per_1000": {
      "min": 60,
-     "max": 723,
+     "max": 738,
      "direction": "up",
      "description": "height changed per 1000 units, item to item"
     },
@@ -419,7 +419,7 @@
     "distinct_z": 37,
     "floor_cells": 5268
    },
-   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns, 1349k sq u floor, 881u travel median (space cap 4, space-limited).",
+   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns, 1349k sq u floor, 872u travel median (space cap 4, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 13,
@@ -459,14 +459,14 @@
     "teleporters": 4,
     "pads": 4,
     "plats": 0,
-    "route_vert_per_1000": 723,
+    "route_vert_per_1000": 738,
     "route_level_pairs": 0.87,
     "item_height_spread": 0.25,
     "key_items": 8,
     "skill_floor_share": 0.0,
     "unreached_share": 0.0,
-    "travel_median": 881,
-    "travel_p90": 1585,
+    "travel_median": 872,
+    "travel_p90": 1583,
     "game": "q2",
     "trains": 0
    },
@@ -717,7 +717,7 @@
        "est_walk_s": 3.6,
        "world_eye_los": true,
        "direct_3d": 512.5,
-       "relative_to_map_median": 1.226,
+       "relative_to_map_median": 1.238,
        "ascent": 0.0,
        "descent": 16.0,
        "edge_kinds": {
@@ -729,7 +729,7 @@
        "est_walk_s": 4.21,
        "world_eye_los": false,
        "direct_3d": 1081.04,
-       "relative_to_map_median": 1.435,
+       "relative_to_map_median": 1.45,
        "ascent": 164.02,
        "descent": 356.02,
        "edge_kinds": {
@@ -750,7 +750,7 @@
        "est_walk_s": 1.98,
        "world_eye_los": false,
        "direct_3d": 625.64,
-       "relative_to_map_median": 0.674,
+       "relative_to_map_median": 0.681,
        "ascent": 44.02,
        "descent": 332.02,
        "edge_kinds": {
@@ -764,7 +764,7 @@
        "est_walk_s": 1.96,
        "world_eye_los": false,
        "direct_3d": 430.52,
-       "relative_to_map_median": 0.669,
+       "relative_to_map_median": 0.676,
        "ascent": 0.0,
        "descent": 192.0,
        "edge_kinds": {
@@ -779,7 +779,7 @@
        "est_walk_s": 3.17,
        "world_eye_los": true,
        "direct_3d": 512.5,
-       "relative_to_map_median": 1.078,
+       "relative_to_map_median": 1.089,
        "ascent": 432.0,
        "descent": 416.0,
        "edge_kinds": {
@@ -794,7 +794,7 @@
        "est_walk_s": 1.23,
        "world_eye_los": false,
        "direct_3d": 761.81,
-       "relative_to_map_median": 0.418,
+       "relative_to_map_median": 0.422,
        "ascent": 0.0,
        "descent": 176.0,
        "edge_kinds": {
@@ -814,7 +814,7 @@
        "est_walk_s": 0.76,
        "world_eye_los": false,
        "direct_3d": 276.67,
-       "relative_to_map_median": 0.259,
+       "relative_to_map_median": 0.261,
        "ascent": 0.0,
        "descent": 272.0,
        "edge_kinds": {
@@ -827,7 +827,7 @@
        "est_walk_s": 1.96,
        "world_eye_los": false,
        "direct_3d": 844.52,
-       "relative_to_map_median": 0.668,
+       "relative_to_map_median": 0.675,
        "ascent": 432.0,
        "descent": 608.0,
        "edge_kinds": {
@@ -843,7 +843,7 @@
        "est_walk_s": 3.79,
        "world_eye_los": false,
        "direct_3d": 1081.04,
-       "relative_to_map_median": 1.29,
+       "relative_to_map_median": 1.304,
        "ascent": 608.0,
        "descent": 416.0,
        "edge_kinds": {
@@ -858,7 +858,7 @@
        "est_walk_s": 1.33,
        "world_eye_los": false,
        "direct_3d": 761.81,
-       "relative_to_map_median": 0.454,
+       "relative_to_map_median": 0.459,
        "ascent": 176.0,
        "descent": -0.0,
        "edge_kinds": {
@@ -878,7 +878,7 @@
        "est_walk_s": 1.65,
        "world_eye_los": false,
        "direct_3d": 705.45,
-       "relative_to_map_median": 0.561,
+       "relative_to_map_median": 0.567,
        "ascent": 176.0,
        "descent": 272.0,
        "edge_kinds": {
@@ -892,7 +892,7 @@
        "est_walk_s": 2.59,
        "world_eye_los": false,
        "direct_3d": 1446.83,
-       "relative_to_map_median": 0.881,
+       "relative_to_map_median": 0.89,
        "ascent": 608.0,
        "descent": 608.0,
        "edge_kinds": {
@@ -908,7 +908,7 @@
        "est_walk_s": 4.25,
        "world_eye_los": false,
        "direct_3d": 897.28,
-       "relative_to_map_median": 1.446,
+       "relative_to_map_median": 1.461,
        "ascent": 432.0,
        "descent": 432.0,
        "edge_kinds": {
@@ -923,7 +923,7 @@
        "est_walk_s": 1.83,
        "world_eye_los": false,
        "direct_3d": 675.23,
-       "relative_to_map_median": 0.622,
+       "relative_to_map_median": 0.628,
        "ascent": 176.0,
        "descent": 192.0,
        "edge_kinds": {
@@ -937,7 +937,7 @@
        "est_walk_s": 1.41,
        "world_eye_los": false,
        "direct_3d": 297.62,
-       "relative_to_map_median": 0.481,
+       "relative_to_map_median": 0.486,
        "ascent": 0.0,
        "descent": 192.0,
        "edge_kinds": {
@@ -950,7 +950,7 @@
        "est_walk_s": 2.14,
        "world_eye_los": false,
        "direct_3d": 705.09,
-       "relative_to_map_median": 0.729,
+       "relative_to_map_median": 0.737,
        "ascent": 176.0,
        "descent": 464.0,
        "edge_kinds": {
@@ -964,7 +964,7 @@
        "est_walk_s": 3.04,
        "world_eye_los": false,
        "direct_3d": 1296.79,
-       "relative_to_map_median": 1.036,
+       "relative_to_map_median": 1.047,
        "ascent": 432.0,
        "descent": 624.0,
        "edge_kinds": {
@@ -980,7 +980,7 @@
        "est_walk_s": 3.15,
        "world_eye_los": false,
        "direct_3d": 625.64,
-       "relative_to_map_median": 1.074,
+       "relative_to_map_median": 1.085,
        "ascent": 432.0,
        "descent": 144.0,
        "edge_kinds": {
@@ -995,7 +995,7 @@
        "est_walk_s": 2.72,
        "world_eye_los": false,
        "direct_3d": 276.67,
-       "relative_to_map_median": 0.928,
+       "relative_to_map_median": 0.937,
        "ascent": 272.0,
        "descent": -0.0,
        "edge_kinds": {
@@ -1008,7 +1008,7 @@
        "est_walk_s": 2.51,
        "world_eye_los": false,
        "direct_3d": 705.45,
-       "relative_to_map_median": 0.853,
+       "relative_to_map_median": 0.862,
        "ascent": 96.0,
        "descent": -0.0,
        "edge_kinds": {
@@ -1027,7 +1027,7 @@
        "est_walk_s": 1.95,
        "world_eye_los": false,
        "direct_3d": 880.58,
-       "relative_to_map_median": 0.664,
+       "relative_to_map_median": 0.671,
        "ascent": 432.0,
        "descent": 336.0,
        "edge_kinds": {
@@ -1043,7 +1043,7 @@
        "est_walk_s": 5.55,
        "world_eye_los": false,
        "direct_3d": 430.52,
-       "relative_to_map_median": 1.889,
+       "relative_to_map_median": 1.908,
        "ascent": 432.0,
        "descent": 240.0,
        "edge_kinds": {
@@ -1058,7 +1058,7 @@
        "est_walk_s": 4.63,
        "world_eye_los": false,
        "direct_3d": 844.52,
-       "relative_to_map_median": 1.576,
+       "relative_to_map_median": 1.593,
        "ascent": 192.0,
        "descent": 16.0,
        "edge_kinds": {
@@ -1070,7 +1070,7 @@
        "est_walk_s": 5.58,
        "world_eye_los": false,
        "direct_3d": 1446.83,
-       "relative_to_map_median": 1.9,
+       "relative_to_map_median": 1.919,
        "ascent": 196.02,
        "descent": 196.02,
        "edge_kinds": {
@@ -1090,7 +1090,7 @@
        "est_walk_s": 3.34,
        "world_eye_los": false,
        "direct_3d": 880.58,
-       "relative_to_map_median": 1.139,
+       "relative_to_map_median": 1.15,
        "ascent": 100.02,
        "descent": 196.02,
        "edge_kinds": {
@@ -1116,7 +1116,7 @@
       ],
       "cycle_cost": 2584.43,
       "cycle_walk_s": 8.61,
-      "visit_relative_to_map_median": 1.532,
+      "visit_relative_to_map_median": 1.548,
       "common_world_eye_samples": 4,
       "tested_samples": 256,
       "example_common_vantages": [
@@ -1152,7 +1152,7 @@
       ],
       "cycle_cost": null,
       "cycle_walk_s": null,
-      "visit_relative_to_map_median": 1.7,
+      "visit_relative_to_map_median": 1.717,
       "common_world_eye_samples": 0,
       "tested_samples": 256,
       "example_common_vantages": []
@@ -1172,7 +1172,7 @@
       ],
       "cycle_cost": 2253.44,
       "cycle_walk_s": 7.51,
-      "visit_relative_to_map_median": 1.332,
+      "visit_relative_to_map_median": 1.346,
       "common_world_eye_samples": 14,
       "tested_samples": 256,
       "example_common_vantages": [
@@ -1208,7 +1208,7 @@
       ],
       "cycle_cost": 2927.72,
       "cycle_walk_s": 9.76,
-      "visit_relative_to_map_median": 1.747,
+      "visit_relative_to_map_median": 1.765,
       "common_world_eye_samples": 6,
       "tested_samples": 256,
       "example_common_vantages": [

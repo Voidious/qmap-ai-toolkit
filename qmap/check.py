@@ -5580,7 +5580,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         trig_pushes.append((
             bx0, by0, bz0, bx1, by1, bz1,
             _parse_trigger_push_vel(pkeys),
-            _parse_trigger_push_landing(tr_p),
+            None if tr_p.get('simulate') else _parse_trigger_push_landing(tr_p),
         ))
 
     if trig_pushes:
@@ -5658,8 +5658,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 out_s.append((ci_, cj_, f_))
                 return out_s
 
+            def _scan_drop_in(pad_xy):
+                in_m = hull_half
+                cands = _scan(pad_xy)
+                out_d = []
+                for ci_, cj_, f_ in cands:
+                    cx_ = XMIN + ci_ * C + C / 2.0
+                    cy_ = YMIN + cj_ * C + C / 2.0
+                    if bx0_ - 1e-6 <= cx_ <= bx1_ + 1e-6 and by0_ - 1e-6 <= cy_ <= by1_ + 1e-6:
+                        out_d.append((ci_, cj_, f_))
+                        continue
+                    tx_ = (max(bx0_ + in_m, min(bx1_ - in_m, cx_))
+                           if (bx1_ - bx0_ >= 2.0 * in_m) else (bx0_ + bx1_) / 2.0)
+                    ty_ = (max(by0_ + in_m, min(by1_ - in_m, cy_))
+                           if (by1_ - by0_ >= 2.0 * in_m) else (by0_ + by1_) / 2.0)
+                    pz_ = float(f_) + hull_z + 0.5
+                    if not _push_hull_solid(tx_, ty_, pz_) and _push_horiz_clear(cx_, cy_, tx_, ty_, pz_):
+                        out_d.append((ci_, cj_, f_))
+                return out_d
+
             res_s = _scan(0.0)
-            return res_s if res_s else _scan(C / 2.0)
+            if res_s:
+                seen_s = set(res_s)
+                for node_ in _scan_drop_in(C / 2.0):
+                    if node_ not in seen_s:
+                        seen_s.add(node_)
+                        res_s.append(node_)
+                return res_s
+            res_b = _scan(C / 2.0)
+            if res_b:
+                return res_b
+            return _scan_drop_in(hull_half + C / 2.0)
 
         def _push_horiz_clear(x0_, y0_, x1_, y1_, pz_):
             dist_ = math.hypot(x1_ - x0_, y1_ - y0_)
@@ -5767,12 +5796,36 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         vz = 0.0
                         if not _push_hull_solid(nx_, ny_, pz):
                             px, py = nx_, ny_
+                        elif pv is not None:
+                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                vy = 0.0
+                                px = nx_
+                            elif not _push_hull_solid(px, ny_, pz):
+                                vx = 0.0
+                                py = ny_
+                            elif not _push_hull_solid(nx_, py, pz):
+                                vy = 0.0
+                                px = nx_
+                            else:
+                                vx = vy = 0.0
+                    elif pv is not None:
+                        if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
+                            vy = 0.0
+                            px, pz = nx_, nz_
+                        elif not _push_hull_solid(px, ny_, nz_):
+                            vx = 0.0
+                            py, pz = ny_, nz_
+                        elif not _push_hull_solid(nx_, py, nz_):
+                            vy = 0.0
+                            px, pz = nx_, nz_
+                        else:
+                            vx = vy = 0.0
+                            pz = nz_
                     else:
                         vx = vy = 0.0
-                        if not _push_hull_solid(px, py, nz_):
-                            pz = nz_
-                            if pz > max_pz:
-                                max_pz = pz
+                        pz = nz_
+                    if pz > max_pz:
+                        max_pz = pz
                     continue
                 px, py, pz = nx_, ny_, nz_
                 if pz > max_pz:
@@ -5813,8 +5866,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if d_out > reach_xy + 1e-6:
                                 continue
                             cand = (ci_, cj_, lf_)
-                            if cand in src_set:
-                                continue
                             pz_land = float(lf_) + hull_z + 0.1
                             # For cells flush against a doorway/shaft side wall (e.g. a 32u-wide
                             # opening), allow shifting the target origin up to 8u toward the shaft
@@ -5868,7 +5919,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         key=lambda n_: math.hypot((XMIN + n_[0] * C + C / 2.0) - sx, (YMIN + n_[1] * C + C / 2.0) - sy),
                     )
                     for s in src:
-                        _add_push_edge(s, rep)
+                        if s != rep:
+                            _add_push_edge(s, rep)
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
@@ -12516,9 +12568,102 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return True
         return not any(a <= z + step_h and b > z + head_h for a, b in PLAYER_AIR[i][j])
 
+    prisms_slot = []
+    for pr_ in (d.get('prisms') or ()):
+        pts_ = pr_[0]
+        if len(pts_) < 3:
+            continue
+        area2 = sum(
+            pts_[k_][0] * pts_[(k_ + 1) % len(pts_)][1] - pts_[(k_ + 1) % len(pts_)][0] * pts_[k_][1]
+            for k_ in range(len(pts_))
+        )
+        ccw = list(reversed(pts_)) if area2 < 0.0 else pts_
+        prisms_slot.append((
+            ccw, pr_[1], pr_[2],
+            min(p_[0] for p_ in ccw), max(p_[0] for p_ in ccw),
+            min(p_[1] for p_ in ccw), max(p_[1] for p_ in ccw),
+        ))
+    clips_slot = d.get('clips') or ()
+    buttresses_slot = [b for b in (d.get('buttresses') or ()) if len(b) >= 8 and b[7]]
+    _non_diag_air_cache = {}
+
+    def _non_diag_wall_at(ni, nj, z):
+        if not (0 <= ni < NX and 0 <= nj < NY):
+            return True
+        key = (ni, nj)
+        spans = _non_diag_air_cache.get(key)
+        if spans is None:
+            segs = sorted((a, b) for a, b, m in cols[ni][nj] if m != 'diag')
+            col_a, cur_z = [], BOT
+            for a, b in segs:
+                if a > cur_z:
+                    col_a.append((cur_z, a))
+                cur_z = max(cur_z, b)
+            if cur_z < TOP:
+                col_a.append((cur_z, TOP))
+            if clips_slot:
+                col_a = build_player_air([[col_a]], clips_slot, XMIN + ni * C, YMIN + nj * C, C, 1, 1)[0][0]
+            spans = col_a
+            _non_diag_air_cache[key] = spans
+        if not any(a <= z + step_h and b > z + head_h for a, b in spans):
+            return True
+        if buttresses_slot:
+            cx0_, cy0_ = XMIN + ni * C, YMIN + nj * C
+            cx1_, cy1_ = cx0_ + C, cy0_ + C
+            for b_ in buttresses_slot:
+                br_, _sd, bz0_, bz1_ = b_[0], b_[1], b_[2], b_[3]
+                if (bz0_ <= z + head_h and bz1_ > z + step_h
+                        and br_[0] < cx1_ - 1e-6 and br_[2] > cx0_ + 1e-6
+                        and br_[1] < cy1_ - 1e-6 and br_[3] > cy0_ + 1e-6):
+                    return True
+        return False
+
+    def _box_hits_poly(pts, minx, maxx, miny, maxy, x0, y0, x1, y1):
+        """True when a convex CCW polygon and an axis-aligned box overlap (touching is clear)."""
+        if maxx <= x0 + 0.05 or minx >= x1 - 0.05 or maxy <= y0 + 0.05 or miny >= y1 - 0.05:
+            return False
+        n_ = len(pts)
+        for k_ in range(n_):
+            (ax, ay), (bx, by) = pts[k_], pts[(k_ + 1) % n_]
+            ex, ey = bx - ax, by - ay
+            ln = math.hypot(ex, ey)
+            if ln and min((qx - ax) * ey - (qy - ay) * ex for qx in (x0, x1) for qy in (y0, y1)) >= -0.05 * ln:
+                return False
+        return True
+
+    def _slot_clear_by_prisms(i, j, z, di, dj):
+        if not prisms_slot:
+            return False
+        w_lo = _non_diag_wall_at(i - di, j - dj, z)
+        w_hi = _non_diag_wall_at(i + di, j + dj, z)
+        if w_lo and w_hi:
+            return False
+        # Axial width alone overstates a diagonal gap (a 24u-wide 45-degree corridor spans 34u along
+        # x), so ask whether the player's 32x32 box really fits somewhere over this cell's centre.
+        cx, cy = XMIN + i * C + C / 2.0, YMIN + j * C + C / 2.0
+        near = [pr_ for pr_ in prisms_slot
+                if pr_[1] <= z + head_h and pr_[2] > z + step_h
+                and pr_[3] < cx + 2 * C and pr_[4] > cx - 2 * C
+                and pr_[5] < cy + 2 * C and pr_[6] > cy - 2 * C]
+        walls = [(XMIN + a_ * C, YMIN + b_ * C) for a_ in range(i - 2, i + 3) for b_ in range(j - 2, j + 3)
+                 if _non_diag_wall_at(a_, b_, z)]
+        for ox in range(-C, C + 1, 2):
+            for oy in range(-C, C + 1, 2):
+                x0, y0, x1, y1 = cx + ox - C, cy + oy - C, cx + ox + C, cy + oy + C
+                if any(wx < x1 - 1e-6 and wx + C > x0 + 1e-6 and wy < y1 - 1e-6 and wy + C > y0 + 1e-6
+                       for wx, wy in walls):
+                    continue
+                if not any(_box_hits_poly(pr_[0], pr_[3], pr_[4], pr_[5], pr_[6], x0, y0, x1, y1) for pr_ in near):
+                    return True
+        return False
+
     slots = set()
     for (i, j, z) in nodes:
-        if any(wall_at(i + di, j + dj, z) and wall_at(i - di, j - dj, z) for di, dj in ((1, 0), (0, 1))):
+        if any(
+            wall_at(i + di, j + dj, z) and wall_at(i - di, j - dj, z)
+            and not _slot_clear_by_prisms(i, j, z, di, dj)
+            for di, dj in ((1, 0), (0, 1))
+        ):
             slots.add((XMIN + i * C, YMIN + j * C, z))
     n_feet = len(d.get('feet', [])) + len(diag_ramps)
     out('stair feet: ' + (f'{len(foot_bad)} PROBLEMS' if foot_bad else f'all {n_feet} clear'))

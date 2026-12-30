@@ -91,7 +91,7 @@ Measured across the 11 duel-tagged Q2 benchmark maps (`q2duel1`..`8`, `koldduel1
 
 | Map | Armor / MH | DM spawns | Mutual LOS | `intercept_min` med | `time_to_los` med | Max rec weap | Max rec CA/JA | Max weap+arm | Safe weap race | `CA <-> MH` cycle (sheltered) | `CA<->MH / BA<->CA` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| `q2duel1` (Aerowalk) | `BA`, `2 JA`, `MH` | 6 | 0 | 1.66s | 0.43s | 1.83s | 3.17s | 3.69s | 5/6 (83%) | n/a *(no CA)* | n/a |
+| `q2duel1` (Aerowalk) | `BA`, `2 JA`, `MH` | 6 | 0 | 1.66s | 0.43s | 1.83s | 3.17s | 3.69s | 4/6 (67%) | n/a *(no CA)* | n/a |
 | `q2duel2` (GRIND) | `3 CA`, `MH` | 6 | 1 | 3.84s | 2.78s | 2.22s | 4.36s | 4.69s | 6/6 (100%) | 4.63s *(4.63s)* | n/a *(no BA)* |
 | `q2duel3` (Brutal Force) | `CA`, `2 JA`, `MH` | 6 | 0 | 3.83s | 1.51s | 1.91s | 2.35s | 3.26s | 5/6 (83%) | 4.34s *(4.34s)* | n/a *(no BA)* |
 | `q2duel4` (Out the Window) | `BA`, `CA`, `2 JA`, `MH`* | 6 | 1 | 6.40s | 3.44s | 2.72s | 3.83s | 5.05s | 6/6 (100%) | n/a *(MH1 unresolved)* | n/a |
