@@ -1338,13 +1338,15 @@ class TestQ2Renderer(unittest.TestCase):
             corrupt_bsp = render.BSP(part_bsp_path)
         self.assertEqual(set(corrupt_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
 
-        # Damaged PNGs that trigger Pillow ValueError (truncated pHYs) or SyntaxError
-        # (broken post-IDAT chunk) warn and fall back cleanly in both load_q2_skybox()
-        # and load_q2_png_texture().
+        # Damaged PNGs that trigger Pillow ValueError (truncated pHYs), SyntaxError
+        # (broken post-IDAT chunk), IndexError (empty post-IDAT iCCP chunk), or
+        # DecompressionBombError (oversized 20000x20000 IHDR) warn and fall back
+        # cleanly in both load_q2_skybox() and load_q2_png_texture().
         def _png_chunk(tag, body):
             return struct.pack('>I4s', len(body), tag) + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
 
         ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        huge_ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 20000, 20000, 8, 2, 0, 0, 0))
         z_pixels = zlib.compress(b'\x00' + b'\x80\x80\x80' * 2 + b'\x00' + b'\x80\x80\x80' * 2)
         damaged_pngs = {
             'value_error': b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'pHYs', b'\x00\x00'),
@@ -1352,6 +1354,11 @@ class TestQ2Renderer(unittest.TestCase):
                 b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels[:4])
                 + struct.pack('>I4s', 1, b'\x01\x02\x03\x04') + b'\x00' * 5
             ),
+            'index_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels)
+                + _png_chunk(b'iCCP', b'') + _png_chunk(b'IEND', b'')
+            ),
+            'decompression_bomb': b'\x89PNG\r\n\x1a\n' + huge_ihdr + _png_chunk(b'IEND', b''),
         }
         (part_root / 'env' / 'part_up.tga').unlink()
         bad_wall_root = self.root / 'damaged_wall_png'

@@ -6072,6 +6072,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 return float(fx['height'])
         return 72.0
 
+    def _tele_axis_cells(lo, hi, origin, n_cells):
+        c0 = max(0, int(math.floor((lo - origin) / C)))
+        c1 = min(n_cells, int(math.ceil((hi - origin) / C)))
+        overlaps = []
+        qual = []
+        for idx in range(c0, c1):
+            p0 = origin + idx * C
+            ov = min(p0 + C, hi) - max(p0, lo)
+            if ov > 1e-6:
+                overlaps.append((idx, ov))
+                if ov >= C / 2.0 - 1e-6:
+                    qual.append(idx)
+        if qual or not overlaps:
+            return qual
+        max_ov = max(ov for _idx, ov in overlaps)
+        return [idx for idx, ov in overlaps if ov >= max_ov - 1e-6]
+
     for tidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('teleports', [])):
         tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
         di, dj = int((dx - XMIN) // C), int((dy - YMIN) // C)
@@ -6113,18 +6130,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         th = _tele_height(tidx)
         tz0, tz1 = float(z), float(z) + th
         TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
-        i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
-        i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
-        j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
-        j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
-        for i in range(i0, i1):
-            cx0 = XMIN + i * C
-            if min(cx0 + C, r[2]) - max(cx0, r[0]) < C / 2.0 - 1e-6:
-                continue
-            for j in range(j0, j1):
-                cy0 = YMIN + j * C
-                if min(cy0 + C, r[3]) - max(cy0, r[1]) < C / 2.0 - 1e-6:
-                    continue
+        xs = _tele_axis_cells(r[0], r[2], XMIN, NX)
+        ys = _tele_axis_cells(r[1], r[3], YMIN, NY)
+        for i in xs:
+            for j in ys:
                 TELEPORTS[(i, j, z)] = dest
                 TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
                 for a, _b in PLAYER_AIR[i][j]:

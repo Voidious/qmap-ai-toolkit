@@ -152,6 +152,18 @@ class TestCtfReferenceDataset(unittest.TestCase):
             int(bh, 16)
             self.assertTrue(row.get('source'), row['map'])
             self.assertEqual(row.get('vantage_grid'), 128, row['map'])
+            for sk in ('footprint_fill', 'headroom_p25', 'headroom_p50', 'headroom_p90', 'headroom_ratio'):
+                self.assertIn(sk, row, f"Missing {sk} in {row['map']}")
+                self.assertGreater(row[sk], 0, f"{row['map']} {sk}={row[sk]}")
+            self.assertLessEqual(row['footprint_fill'], 1.0, row['map'])
+            self.assertLessEqual(row['headroom_p25'], row['headroom_p50'], row['map'])
+            self.assertLessEqual(row['headroom_p50'], row['headroom_p90'], row['map'])
+            self.assertAlmostEqual(
+                row['headroom_ratio'],
+                round(row['headroom_p90'] / row['headroom_p25'], 2),
+                places=2,
+                msg=row['map'],
+            )
             self.assertGreater(row['spawns']['team1'], 0, row['map'])
             self.assertGreater(row['spawns']['team2'], 0, row['map'])
             self.assertGreater(row['spawns']['dm'], 0, row['map'])

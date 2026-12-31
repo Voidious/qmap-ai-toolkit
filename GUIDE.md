@@ -1931,7 +1931,9 @@ balance**.
   - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
     room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
     perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
-    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)`).
+    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)` or
+    `(side_or_angle, width, z_lo, z_top)`, where `z_top` and `z_lo` are **absolute world Z**, not
+    opening height above `z0`).
 * **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
   (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
   wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`

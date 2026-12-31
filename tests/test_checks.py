@@ -2618,6 +2618,158 @@ class TestBlindPockets(unittest.TestCase):
                 self.assertTrue(proc.stdout.strip(), f'{script} produced no output')
 
 
+class TestThinTeleporterOverlapFallback(unittest.TestCase):
+    """Thin (< C) teleporter triggers fall back to max-overlap cell(s) symmetrically."""
+
+    @staticmethod
+    def _symmetric_two_alcove_grid(trig_pos, sym='mirror'):
+        """Central room with two symmetric spawns and two isolated alcoves reached via
+        symmetric triggers (`trig_pos` and its mirror/rotate image), with wide return
+        teleporters so alcoves are not traps."""
+        g = MiniGrid(xmin=-512, xmax=512, ymin=-512, ymax=512, bot=-128, top=384, c=16)
+        # Main hall: x in [-256, 256], y in [-128, 128]
+        g.carve((-256, -128, 256, 128), 0, 256)
+        # Two isolated alcoves (no walk connection from main hall)
+        # Positive alcove: x in [288, 448], y in [-64, 64]
+        # Negative alcove: x in [-448, -288], y in [-64, 64]
+        g.carve((288, -64, 448, 64), 0, 256)
+        g.carve((-448, -64, -288, 64), 0, 256)
+        x0, y0, x1, y1 = trig_pos
+        if sym == 'mirror':
+            trig_neg = (-x1, y0, -x0, y1)
+            spawns = [(-200, 8, 0, 0, 'S1'), (200, 8, 0, 180, 'S2')]
+            dst_pos_xy, dst_neg_xy = (376, 8), (-376, 8)
+            ret_pos_xy, ret_neg_xy = (8, 8), (-8, 8)
+        else:
+            trig_neg = (-x1, -y1, -x0, -y0)
+            spawns = [(-200, -72, 0, 0, 'S1'), (200, 72, 0, 180, 'S2')]
+            dst_pos_xy, dst_neg_xy = (376, 8), (-376, -8)
+            ret_pos_xy, ret_neg_xy = (8, 8), (-8, -8)
+        g.spawns = spawns
+        # Forward thin triggers from main hall into each isolated alcove
+        g.teleports.append([list(trig_pos), 0, dst_pos_xy[0], dst_pos_xy[1], 0, 0])
+        g.teleports.append([list(trig_neg), 0, dst_neg_xy[0], dst_neg_xy[1], 0, 180])
+        # Wide return triggers from each alcove back to main hall center
+        g.teleports.append([[304, -32, 336, 32], 0, ret_pos_xy[0], ret_pos_xy[1], 0, 180])
+        g.teleports.append([[-336, -32, -304, 32], 0, ret_neg_xy[0], ret_neg_xy[1], 0, 0])
+        return g, dst_pos_xy, dst_neg_xy
+
+    def test_thin_8u_straddling_trigger_registers_tied_cells_symmetrically(self):
+        # 8u-wide trigger [124, -16, 132, 16] straddles x=128 evenly (4u in [112,128), 4u in [128,144))
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((124, -16, 132, 16), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                # Both isolated alcoves must be reachable from spawns
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                # Tied 4u/4u straddling cells on both sides must both be registered
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_112 = int((112 - XMIN) // C)
+                i_128 = int((128 - XMIN) // C)
+                i_m144 = int((-144 - XMIN) // C)
+                i_m128 = int((-128 - XMIN) // C)
+                j_m16 = int((-16 - YMIN) // C)
+                j_0 = int((0 - YMIN) // C)
+                self.assertEqual(
+                    pos_cells,
+                    {(i_112, j_m16, 0), (i_112, j_0, 0), (i_128, j_m16, 0), (i_128, j_0, 0)},
+                )
+                self.assertEqual(
+                    neg_cells,
+                    {(i_m144, j_m16, 0), (i_m144, j_0, 0), (i_m128, j_m16, 0), (i_m128, j_0, 0)},
+                )
+                # Walk-distance symmetry from mirrored/rotated spawns to each alcove
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertIn(dst_pos, d0)
+                self.assertIn(dst_neg, d0)
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_thin_under_8u_centered_trigger_registers_max_overlap_cell_symmetrically(self):
+        # 4u x 4u trigger [118, 6, 122, 10] centered inside single cell [112,128) x [0,16)
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((118, 6, 122, 10), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_112 = int((112 - XMIN) // C)
+                i_m128 = int((-128 - XMIN) // C)
+                j_0 = int((0 - YMIN) // C)
+                j_m16 = int((-16 - YMIN) // C)
+                self.assertEqual(pos_cells, {(i_112, j_0, 0)})
+                expected_neg_j = j_0 if sym == 'mirror' else j_m16
+                self.assertEqual(neg_cells, {(i_m128, expected_neg_j, 0)})
+                # Symmetric spawn-to-alcove walk distances
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_thin_uneven_3u_5u_straddling_trigger_picks_only_max_overlap_cell(self):
+        # 8u x 8u trigger [125, 13, 133, 21] splits 3u/5u across x=128 and y=16:
+        # 3u in [112,128) vs 5u in [128,144), and 3u in [0,16) vs 5u in [16,32).
+        # Fallback must register ONLY the 5u cell on each axis (never the 3u cell).
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((125, 13, 133, 21), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_128 = int((128 - XMIN) // C)
+                i_m144 = int((-144 - XMIN) // C)
+                j_16 = int((16 - YMIN) // C)
+                j_m32 = int((-32 - YMIN) // C)
+                self.assertEqual(pos_cells, {(i_128, j_16, 0)})
+                expected_neg_j = j_16 if sym == 'mirror' else j_m32
+                self.assertEqual(neg_cells, {(i_m144, expected_neg_j, 0)})
+                # Symmetric spawn-to-alcove walk distances
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertIn(dst_pos, d0)
+                self.assertIn(dst_neg, d0)
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_wide_trigger_still_excludes_sub_half_cell_sliver(self):
+        # 32u-wide trigger [12, 0, 44, 32] has 4u sliver in [0,16), 16u in [16,32), 12u in [32,48).
+        # Existing >= C/2 rule must still exclude the 4u sliver cell [0,16).
+        g = MiniGrid(xmin=-256, xmax=256, ymin=-256, ymax=256, bot=-128, top=384, c=16)
+        g.carve((-192, -192, 192, 192), 0, 256)
+        g.spawns = [(-128, 0, 0, 0, 'S1')]
+        g.teleports.append([[12, 0, 44, 32], 0, -128, 0, 0, 0])
+        res = check.check_map(g.to_dict(), quiet=True)
+        env = res['env']
+        C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+        xs = sorted({i for i, _j, _z in env['TELEPORTS']})
+        self.assertEqual(xs, [int((16 - XMIN) // C), int((32 - XMIN) // C)])
+
+
 # ------------------------------------------------------------------ synthetic clipnode tests for vprofile.py
 def _build_convex_room_clipnodes(planes):
     """Build a clipnode tree for a convex empty room bounded by inward-pointing half-spaces
@@ -2917,15 +3069,19 @@ class TestVprofilePassageWidth(unittest.TestCase):
                 for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
                     self.assertIn(sk, out)
 
-        # Backfilled advisory shape fields and reference tables across all 4 profile JSONs
+        # Backfilled advisory shape fields and reference tables across all 5 profile JSONs
         ctf_rows = json.loads(
             (REPO_ROOT / 'gallery' / 'profiles' / 'ctf_refs.json').read_text(encoding='utf-8')
         )
+        q2_ctf_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'q2_ctf_refs.json').read_text(encoding='utf-8')
+        )['maps']
         shape_keys = [k for k, _ in vprofile.ADVISORY_SHAPE_SPECS]
         for label, all_rows in (
             ('profiles.json', profiles),
             ('large_refs.json', large_rows),
             ('ctf_refs.json', ctf_rows),
+            ('q2_ctf_refs.json', q2_ctf_rows),
             ('q2_refs.json', q2duel_rows + q2dm_rows),
         ):
             for row in all_rows:

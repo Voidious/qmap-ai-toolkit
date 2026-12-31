@@ -1,14 +1,14 @@
 {
  "schema_version": 1,
  "game": "q2",
- "measured_date": "2026-12-22",
+ "measured_date": "2026-12-30",
  "reference_label": "five id Software Q2 CTF reference maps (q2ctf1..5)",
  "tool_sha256": {
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
-  "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
-  "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
-  "ctfprofile.py": "86ba8def6201be13bbb0c7e3b3c855aad8f2c5eb6e1d319dc718e3105439aa6a"
+  "trace.py": "638f6f2f396828cb4590ff48f6f2e75caa5c88cb2383bd536cde0eeb34780c26",
+  "vprofile.py": "3505a5511a2a9e71830f7c00b64382cc4fa95f91639dc63080efca8a318998dc",
+  "ctfprofile.py": "8eac590169aa4af0356bc6c540a8621e780c7fe2eede0e5b92b44699d3f2d664"
  },
  "notes": "Measured with ctfprofile.py (Q2 mode: 300 u/s walk, 150 u/s swim, 0.16 s teleporter hold, ThreeWave grapple 650 u/s straight-line flight to non-sky solid within 64 u of destination + 650 u/s pull, 128 u single-vantage grid) across the five id Software ThreeWave CTF maps (q2ctf1..q2ctf5). Stock q2ctf1..5 omit static item_tech1..4 entities because ThreeWave CTF spawns techs dynamically at deathmatch points when none are placed (60 s respawn).",
  "maps": [
@@ -135,7 +135,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.39,
+   "headroom_p25": 192,
+   "headroom_p50": 208,
+   "headroom_p90": 472,
+   "headroom_ratio": 2.46
   },
   {
    "map": "q2ctf2",
@@ -263,7 +268,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.31,
+   "headroom_p25": 176,
+   "headroom_p50": 240,
+   "headroom_p90": 456,
+   "headroom_ratio": 2.59
   },
   {
    "map": "q2ctf3",
@@ -388,7 +398,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.32,
+   "headroom_p25": 128,
+   "headroom_p50": 208,
+   "headroom_p90": 424,
+   "headroom_ratio": 3.31
   },
   {
    "map": "q2ctf4",
@@ -513,7 +528,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.21,
+   "headroom_p25": 247,
+   "headroom_p50": 438,
+   "headroom_p90": 1067,
+   "headroom_ratio": 4.32
   },
   {
    "map": "q2ctf5",
@@ -641,7 +661,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.49,
+   "headroom_p25": 188,
+   "headroom_p50": 424,
+   "headroom_p90": 544,
+   "headroom_ratio": 2.89
   }
  ]
 }
