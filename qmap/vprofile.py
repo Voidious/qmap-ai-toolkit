@@ -4308,7 +4308,7 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                     lo_w = mid_w
                 else:
                     hi_w = mid_w
-            z_top = lo_w
+            z_top = hi_w  # first dry sample (<= 1u above the surface), so exactly 32u below still climbs
         for di, dj in D8:
             fl = colof.get((i + di, j + dj))
             if fl:

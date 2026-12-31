@@ -2063,9 +2063,10 @@ class TestVprofileQ2(unittest.TestCase):
 
         water_flags = trace.CONTENTS_WATER | trace.CONTENTS_TRANSLUCENT
         with tempfile.TemporaryDirectory() as td:
-            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u below rim (z=80):
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u (z=80) or 32u
+            #    (z=64, the documented swim-out limit) below rim:
             #    submerged slope cells stay navigable and swim-up crosses emerged upper bank cells cleanly.
-            for wz, expect_trap in ((80, False), (48, True)):
+            for wz, expect_trap in ((80, False), (64, False), (48, True)):
                 with self.subTest(case='steep_pool_96_48', wz=wz):
                     brushes = _room_shell(-320, -128, 0, 320, 128, 288) + [
                         _solid(-320, -128, 0, -128, 128, 96),

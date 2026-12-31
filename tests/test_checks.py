@@ -8715,26 +8715,29 @@ class TestVprofileSteepSlopes(unittest.TestCase):
 
     def test_steep_banked_pool_water_below_rim_and_v_canal_q1(self):
         with tempfile.TemporaryDirectory() as td:
-            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u below the rim
-            #    (emerged upper bank cells above waterline): must swim out cleanly with 0 traps & 0 cuts.
-            p_sub16 = pathlib.Path(td) / 'pool_96_48_sub16.bsp'
-            _write_boxes_room_bsp(
-                p_sub16,
-                bounds=(-320, -128, 0, 320, 128, 288),
-                solid_boxes=[
-                    (-320, -128, 0, -128, 128, 96),
-                    (128, -128, 0, 320, 128, 96),
-                ],
-                solid_hulls=[
-                    self._wedge_hull(-80, -128, -128, 128, 0, 96),
-                    self._wedge_hull(80, 128, -128, 128, 0, 96),
-                ],
-                liquid_boxes=[((-128, -128, 0, 128, 128, 80), -3)],
-                spawns=[(-224, 0, 120), (224, 0, 120)],
-            )
-            res_sub16 = vprofile.profile(str(p_sub16), map_json=False, check_only=True)
-            self.assertEqual(res_sub16['_check']['trapped'], [])
-            self.assertEqual(res_sub16['_check']['spawn_pairs_cut'], [])
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u or 32u
+            #    below the rim (32u is the documented swim-out limit; upper bank cells dry):
+            #    must swim out cleanly with 0 traps & 0 cuts.
+            for wz in (80, 64):
+                with self.subTest(pool_water_z=wz):
+                    p_ok = pathlib.Path(td) / f'pool_96_48_{wz}.bsp'
+                    _write_boxes_room_bsp(
+                        p_ok,
+                        bounds=(-320, -128, 0, 320, 128, 288),
+                        solid_boxes=[
+                            (-320, -128, 0, -128, 128, 96),
+                            (128, -128, 0, 320, 128, 96),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(-80, -128, -128, 128, 0, 96),
+                            self._wedge_hull(80, 128, -128, 128, 0, 96),
+                        ],
+                        liquid_boxes=[((-128, -128, 0, 128, 128, wz), -3)],
+                        spawns=[(-224, 0, 120), (224, 0, 120)],
+                    )
+                    res_ok = vprofile.profile(str(p_ok), map_json=False, check_only=True)
+                    self.assertEqual(res_ok['_check']['trapped'], [])
+                    self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
 
             # Negative control: water 48u below rim (z=48) is too low to waterjump onto z=96 rim.
             p_sub48 = pathlib.Path(td) / 'pool_96_48_sub48.bsp'
