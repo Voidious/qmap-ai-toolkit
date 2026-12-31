@@ -4789,9 +4789,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 cx_, cy_, cz_ = x_ + ux_ * lo_, y_ + uy_ * lo_, f_ - lo_ * slope_
                 if not is_water(LC(cx_, cy_, cz_ + 24.0)) or is_hazard(LC(cx_, cy_, cz_ + 4.0)):
                     return False
-                # An opposing steep bank (>45 deg) or vertical wall rises >2u over 4u horizontally;
-                # a flat pool floor or shallow walkable floor remains clear at cz_ + 2u.
-                return bool(S1(cx_ + ux_ * 4.0, cy_ + uy_ * 4.0, cz_ + hull_z + 2.0))
+                # An opposing steep bank or wall climbs faster than 45 deg above the bisected
+                # contact plane (cz_ + 1.0); a flat or walkable (<= 45 deg) pool floor stays below
+                # cz_ + t_ + 1.25.
+                return any(S1(cx_ + ux_ * t_, cy_ + uy_ * t_, cz_ + hull_z + t_ + 1.25)
+                           for t_ in (4.0, 8.0))
         return False
 
     cols = defaultdict(list)

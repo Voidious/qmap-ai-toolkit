@@ -2224,6 +2224,25 @@ class TestVprofileQ2(unittest.TestCase):
                     if not expect_cut:
                         self.assertEqual(res_s['_check']['trapped'], [])
 
+            # 6) Same Q2 pool depth as case 4, but the pool floor rises away from the bank at 30 deg:
+            #    a walkable floor is not an opposing steep bank, so the trap must still be reported.
+            rise = 64 * math.tan(math.radians(30))
+            brushes_r = _room_shell(-192, -128, 0, 230, 128, 288) + [
+                _solid(38, -128, 0, 230, 128, 96),
+                _wedge_dir(14, 38, -128, 128, 0, 96),
+                _wedge_dir(14, -50, -128, 128, 0, rise),
+                _solid(-192, -128, 0, -50, 128, rise),
+                _solid(-192, -128, 0, 38, 128, 48, contents=water_flags),
+            ]
+            ents_r = [
+                {'classname': 'worldspawn', 'message': 'q2_rising_floor_pool'},
+                {'classname': 'info_player_deathmatch', 'origin': '134 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': '182 64 120'},
+            ]
+            p_r = _write_q2_bsp(td, 'q2_rising_floor_pool.bsp', brushes_r, ents_r)
+            res_r = vprofile.profile(str(p_r), map_json=False, check_only=True)
+            self.assertTrue(res_r['_check']['trapped'])
+
 
 if __name__ == '__main__':
     unittest.main()
