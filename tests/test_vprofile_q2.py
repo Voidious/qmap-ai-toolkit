@@ -1932,6 +1932,341 @@ class TestVprofileQ2(unittest.TestCase):
                     self.assertNotIn('LOW', line)
                     self.assertNotIn('HIGH', line)
 
+    def test_q2_steep_slopes_trap_walkable_45_and_low_jump_parity(self):
+        import math
+
+        def _wedge_brush(x_foot, x_top, y0, y1, z0, z1):
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            L = math.hypot(dx, dz)
+            nx, nz = -dz / L, dx / L
+            d = nx * float(x_foot) + nz * float(z0)
+            return {
+                'mins': (float(x_foot), float(y0), float(z0)),
+                'maxs': (float(x_top), float(y1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -float(x_foot), -1),
+                    ((1.0, 0.0, 0.0), float(x_top), 0),
+                    ((0.0, -1.0, 0.0), -float(y0), 0),
+                    ((0.0, 1.0, 0.0), float(y1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0),
+                    ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), d, 0),
+                ],
+            }
+
+        def _make_q2_pit(td, name, run, height, *, hurt_submodel=False, qbism=False):
+            z_ceil = height + 192
+            brushes = _room_shell(-256, -128, 0, 384, 128, z_ceil) + [
+                _wedge_brush(0, run, -128, 128, 0, height),
+                _solid(run, -128, 0, 384, 128, height),
+            ]
+            ents = [
+                {'classname': 'worldspawn', 'message': name},
+                {'classname': 'info_player_deathmatch', 'origin': f'{run + 96} 0 {height + 24}'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{run + 160} 0 {height + 24}'},
+            ]
+            submodels = None
+            if hurt_submodel:
+                submodels = [[_solid(-32, -128, 0, run, 128, height + 32)]]
+                ents.append({'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'})
+            return _write_q2_bsp(td, name, brushes, ents, submodels=submodels, qbism=qbism)
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 160u-high / 64u-deep steep buttress (~68.2 deg, normal.z = 0.371 < 0.7) -> 1 trap on IBSP38 & QBSP38
+            for qbism, fn in ((False, 'q2_buttress_ibsp.bsp'), (True, 'q2_buttress_qbsp.bsp')):
+                with self.subTest(case='buttress_160_64', qbism=qbism):
+                    p = _make_q2_pit(td, fn, 64, 160, qbism=qbism)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    G = vprofile.build_floor_graph(str(p))
+                    self.assertTrue(G['steep_cols'])
+                    self.assertTrue(any(G['R'][n] for n, (_i, _j, f) in enumerate(G['nodes']) if f < 4.0))
+                    self.assertEqual(len(res['_check']['trapped']), 1)
+
+            # 2) 160u-high / 150u-deep (~46.8 deg, normal.z = 0.684 < 0.7, dz <= 18u) -> 1 trap (no walk chain up)
+            p_47 = _make_q2_pit(td, 'q2_slope_47.bsp', 150, 160)
+            self.assertEqual(len(vprofile.profile(str(p_47), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+            # 3) 160u-high / 160u-deep (45.0 deg, normal.z = 0.707 >= 0.7) -> 0 traps, fully walkable
+            p_45 = _make_q2_pit(td, 'q2_ramp_45.bsp', 160, 160)
+            G_45 = vprofile.build_floor_graph(str(p_45))
+            self.assertEqual(len(G_45['steep_cols']), 0)
+            self.assertEqual(vprofile.profile(str(p_45), map_json=False, check_only=True)['_check']['trapped'], [])
+
+            # 4) Q2 jump_h = 56u: 52u steep buttress is single-jump reachable (0 traps); 64u steep buttress traps (1 trap)
+            p_52 = _make_q2_pit(td, 'q2_low_52.bsp', 24, 52)
+            self.assertEqual(vprofile.profile(str(p_52), map_json=False, check_only=True)['_check']['trapped'], [])
+            p_64 = _make_q2_pit(td, 'q2_high_64.bsp', 24, 64)
+            self.assertEqual(len(vprofile.profile(str(p_64), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+            # 4b) Q2 low shallow slope (56u high @ 46.5 deg, run ~= 53.14u) across grid offsets:
+            #     spans up to 4 steep cells (80u center-to-center at ofs=4,6,8) and must bridge cleanly,
+            #     while 60u high @ 46.5 deg (> Q2 jump_h = 56u) still traps.
+            run_56 = 56.0 / math.tan(math.radians(46.5))
+            for ofs in (0, 4, 6, 8, 12):
+                with self.subTest(case='q2_shallow_56', ofs=ofs):
+                    brushes_56 = _room_shell(-256, -128, 0, 384, 128, 256) + [
+                        _wedge_brush(ofs, ofs + run_56, -128, 128, 0, 56),
+                        _solid(ofs + run_56, -128, 0, 384, 128, 56),
+                    ]
+                    ents_56 = [
+                        {'classname': 'worldspawn', 'message': f'q2_shallow_56_{ofs}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 80'},
+                        {'classname': 'info_player_deathmatch', 'origin': '288 0 80'},
+                    ]
+                    p_s56 = _write_q2_bsp(td, f'q2_shallow_56_{ofs}.bsp', brushes_56, ents_56)
+                    self.assertEqual(vprofile.profile(str(p_s56), map_json=False, check_only=True)['_check']['trapped'], [])
+            run_60 = 60.0 / math.tan(math.radians(46.5))
+            brushes_60 = _room_shell(-256, -128, 0, 384, 128, 256) + [
+                _wedge_brush(4, 4 + run_60, -128, 128, 0, 60),
+                _solid(4 + run_60, -128, 0, 384, 128, 60),
+            ]
+            ents_60 = [
+                {'classname': 'worldspawn', 'message': 'q2_shallow_60'},
+                {'classname': 'info_player_deathmatch', 'origin': '224 0 84'},
+                {'classname': 'info_player_deathmatch', 'origin': '288 0 84'},
+            ]
+            p_s60 = _write_q2_bsp(td, 'q2_shallow_60.bsp', brushes_60, ents_60)
+            self.assertEqual(len(vprofile.profile(str(p_s60), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+            # 5) Lethal Q2 trigger_hurt spanning the steep slide blocks the slide cleanly without crashing
+            p_hurt = _make_q2_pit(td, 'q2_buttress_hurt.bsp', 64, 160, hurt_submodel=True)
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n, (_i, _j, f) in enumerate(G_hurt['nodes']) if f < 4.0),
+                'Lethal Q2 trigger_hurt across steep buttress must block downhill slide/drop into pit',
+            )
+
+    def test_q2_steep_banked_pool_water_below_rim_and_v_canal(self):
+        import math
+
+        def _wedge_dir(x_foot, x_top, y0, y1, z0, z1):
+            x_lo, x_hi = min(float(x_foot), float(x_top)), max(float(x_foot), float(x_top))
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            L = math.hypot(dx, dz)
+            nx, nz = (-dz / L, dx / L) if dx > 0.0 else (dz / L, -dx / L)
+            d = nx * float(x_foot) + nz * float(z0)
+            return {
+                'mins': (x_lo, float(y0), float(z0)),
+                'maxs': (x_hi, float(y1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -x_lo, -1),
+                    ((1.0, 0.0, 0.0), x_hi, 0),
+                    ((0.0, -1.0, 0.0), -float(y0), 0),
+                    ((0.0, 1.0, 0.0), float(y1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0),
+                    ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), d, 0),
+                ],
+            }
+
+        water_flags = trace.CONTENTS_WATER | trace.CONTENTS_TRANSLUCENT
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u (z=80) or 32u
+            #    (z=64, the documented swim-out limit) below rim:
+            #    submerged slope cells stay navigable and swim-up crosses emerged upper bank cells cleanly.
+            for wz, expect_trap in ((80, False), (64, False), (48, True)):
+                with self.subTest(case='steep_pool_96_48', wz=wz):
+                    brushes = _room_shell(-320, -128, 0, 320, 128, 288) + [
+                        _solid(-320, -128, 0, -128, 128, 96),
+                        _wedge_dir(-80, -128, -128, 128, 0, 96),
+                        _wedge_dir(80, 128, -128, 128, 0, 96),
+                        _solid(128, -128, 0, 320, 128, 96),
+                        _solid(-128, -128, 0, 128, 128, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_pool_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-224 0 120'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 120'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_pool_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+            # 2) Wide V-bottom canal (192u wide > 128u gap jump, depth=128, 53.1-deg banks meeting at x=0):
+            #    water 16u below rim (z=112) connects across the V; water 64u below rim (z=64) traps.
+            for wz, expect_trap in ((112, False), (64, True)):
+                with self.subTest(case='v_canal_128_96', wz=wz):
+                    brushes = _room_shell(-320, -128, 0, 320, 128, 320) + [
+                        _solid(-320, -128, 0, -96, 128, 128),
+                        _wedge_dir(0, -96, -128, 128, 0, 128),
+                        _wedge_dir(0, 96, -128, 128, 0, 128),
+                        _solid(96, -128, 0, 320, 128, 128),
+                        _solid(-96, -128, 0, 96, 128, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_vcanal_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-224 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 152'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_vcanal_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+            # 3) Narrow 64u-wide flooded V-bottom canal (76-deg banks meeting at x=0, depth=128):
+            #    water 16u below rim (z=112) is 48u deep over feet at the crease (must pass);
+            #    water 48u below rim (z=80) still traps.
+            for wz, expect_trap in ((112, False), (80, True)):
+                with self.subTest(case='narrow_v64', wz=wz):
+                    brushes = _room_shell(-192, -256, 0, 192, 256, 320) + [
+                        _solid(-192, -256, 0, 192, -96, 128),
+                        _solid(-192, 96, 0, 192, 256, 128),
+                        _solid(-192, -96, 0, -32, 96, 320),
+                        _solid(32, -96, 0, 192, 96, 320),
+                        _wedge_dir(0, -32, -96, 96, 0, 128),
+                        _wedge_dir(0, 32, -96, 96, 0, 128),
+                        _solid(-32, -96, 0, 32, 96, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_nv64_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '0 -176 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': '0 176 152'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_nv64_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+            # 4) Flat-bottomed steep-banked Q2 pool (depth=96, 24u/76-deg banks, shifted by ofs=6)
+            #    with water 48u below rim (z=48): flooded_v_bottom() must NOT mistake the flat
+            #    pool floor for an opposing V bank and allow a Q2 56u jump out of the trap.
+            o = 6
+            brushes_p48 = _room_shell(-320 + o, -128, 0, 320 + o, 128, 288) + [
+                _solid(-320 + o, -128, 0, -128 + o, 128, 96),
+                _wedge_dir(-104 + o, -128 + o, -128, 128, 0, 96),
+                _wedge_dir(104 + o, 128 + o, -128, 128, 0, 96),
+                _solid(128 + o, -128, 0, 320 + o, 128, 96),
+                _solid(-128 + o, -128, 0, 128 + o, 128, 48, contents=water_flags),
+            ]
+            ents_p48 = [
+                {'classname': 'worldspawn', 'message': 'q2_pool_96_24_sub48_ofs6'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{-224 + o} 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{224 + o} 0 120'},
+            ]
+            p48 = _write_q2_bsp(td, 'q2_pool_96_24_sub48_ofs6.bsp', brushes_p48, ents_p48)
+            res_p48 = vprofile.profile(str(p48), map_json=False, check_only=True)
+            self.assertTrue(res_p48['_check']['trapped'])
+            self.assertTrue(res_p48['_check']['spawn_pairs_cut'])
+
+            # 5) Equal-height submerged decks (z=48, water z=58) under a low ceiling (z=110)
+            #    separated by a 56u-wide steep-sided notch (47.0-deg banks dipping to z=18):
+            #    exercises _add_water_swim_edges()'s f - step_h <= g rule over steep_cols.
+            base_eq = _room_shell(-256, -128, 0, 256, 128, 110) + [
+                _solid(-256, -128, 0, -28, 128, 48),
+                _solid(28, -128, 0, 256, 128, 48),
+                _wedge_dir(0, -28, -128, 128, 18, 48),
+                _wedge_dir(0, 28, -128, 128, 18, 48),
+            ]
+            ents_eq = [
+                {'classname': 'worldspawn', 'message': 'q2_eq_steep_notch'},
+                {'classname': 'info_player_deathmatch', 'origin': '-160 0 72'},
+                {'classname': 'info_player_deathmatch', 'origin': '160 0 72'},
+            ]
+            p_eq_wet = _write_q2_bsp(
+                td, 'q2_eq_steep_notch_wet.bsp',
+                base_eq + [_solid(-256, -128, 0, 256, 128, 58, contents=water_flags)],
+                ents_eq,
+            )
+            res_eq_wet = vprofile.profile(str(p_eq_wet), map_json=False, check_only=True)
+            self.assertEqual(res_eq_wet['_check']['trapped'], [])
+            self.assertEqual(res_eq_wet['_check']['spawn_pairs_cut'], [])
+
+            p_eq_dry = _write_q2_bsp(td, 'q2_eq_steep_notch_dry.bsp', base_eq, ents_eq)
+            res_eq_dry = vprofile.profile(str(p_eq_dry), map_json=False, check_only=True)
+            # 24u wide in hull space: a running player crosses it dry without jumping.
+            self.assertEqual(res_eq_dry['_check']['spawn_pairs_cut'], [])
+
+            # 96u-wide, 112u-deep dry V-ditch under the same low ceiling remains a real barrier.
+            brushes_wide_dry = _room_shell(-256, -128, -64, 256, 128, 110) + [
+                _solid(-256, -128, -64, -48, 128, 48),
+                _solid(48, -128, -64, 256, 128, 48),
+                _wedge_dir(0, -48, -128, 128, -64, 48),
+                _wedge_dir(0, 48, -128, 128, -64, 48),
+            ]
+            p_wide_dry = _write_q2_bsp(td, 'q2_wide_steep_notch_dry.bsp', brushes_wide_dry, ents_eq)
+            res_wide_dry = vprofile.profile(str(p_wide_dry), map_json=False, check_only=True)
+            self.assertTrue(res_wide_dry['_check']['spawn_pairs_cut'])
+
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122:
+            # vprofile's dry run_over heuristic currently caps at lf <= f + 1 (a conservative tool
+            # limit — real Q2 players can step across this 56u dry notch), and dry jump is blocked
+            # by the low ceiling, so the dry half confirms wet (water z=66) strictly exercises
+            # _add_water_swim_edges()'s f - step_h <= g rule over steep_cols. If dry run_over is
+            # later expanded to uphill step-height ditches, widen this notch to keep isolating swim.
+            base_step = _room_shell(-256, -128, 0, 256, 128, 122) + [
+                _solid(-256, -128, 0, -28, 128, 48),
+                _solid(28, -128, 0, 256, 128, 64),
+                _wedge_dir(0, -28, -128, 128, 18, 48),
+                _wedge_dir(0, 28, -128, 128, 34, 64),
+            ]
+            ents_step = [
+                {'classname': 'worldspawn', 'message': 'q2_step_steep_notch'},
+                {'classname': 'info_player_deathmatch', 'origin': '-160 0 72'},
+                {'classname': 'info_player_deathmatch', 'origin': '160 0 88'},
+            ]
+            for wet, expect_cut in ((True, False), (False, True)):
+                with self.subTest(case='step_steep_notch', wet=wet):
+                    b_s = base_step + ([_solid(-256, -128, 0, 256, 128, 66, contents=water_flags)] if wet else [])
+                    p_s = _write_q2_bsp(td, f'q2_step_steep_notch_{wet}.bsp', b_s, ents_step)
+                    res_s = vprofile.profile(str(p_s), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_s['_check']['spawn_pairs_cut']), expect_cut)
+                    if not expect_cut:
+                        self.assertEqual(res_s['_check']['trapped'], [])
+
+            # 6) Same Q2 pool depth as case 4, but the pool floor rises away from the bank at 30 deg:
+            #    a walkable floor is not an opposing steep bank, so the trap must still be reported.
+            rise = 64 * math.tan(math.radians(30))
+            brushes_r = _room_shell(-192, -128, 0, 230, 128, 288) + [
+                _solid(38, -128, 0, 230, 128, 96),
+                _wedge_dir(14, 38, -128, 128, 0, 96),
+                _wedge_dir(14, -50, -128, 128, 0, rise),
+                _solid(-192, -128, 0, -50, 128, rise),
+                _solid(-192, -128, 0, 38, 128, 48, contents=water_flags),
+            ]
+            ents_r = [
+                {'classname': 'worldspawn', 'message': 'q2_rising_floor_pool'},
+                {'classname': 'info_player_deathmatch', 'origin': '134 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': '182 64 120'},
+            ]
+            p_r = _write_q2_bsp(td, 'q2_rising_floor_pool.bsp', brushes_r, ents_r)
+            res_r = vprofile.profile(str(p_r), map_json=False, check_only=True)
+            self.assertTrue(res_r['_check']['trapped'])
+
+            # 7) Narrow flat-bottomed Q2 pool (40u flat strip between 76-deg banks, depth=96,
+            #    ofs=10) with water 48u below rim (z=48): flooded_v_bottom() admits the submerged
+            #    bank cell as swim-only, so it must NOT allow a dry 56u standing jump onto the rim.
+            o_nf = 10
+            brushes_nf48 = _room_shell(-256 + o_nf, -128, 0, 256 + o_nf, 128, 288) + [
+                _solid(-256 + o_nf, -128, 0, -44 + o_nf, 128, 96),
+                _wedge_dir(-20 + o_nf, -44 + o_nf, -128, 128, 0, 96),
+                _wedge_dir(20 + o_nf, 44 + o_nf, -128, 128, 0, 96),
+                _solid(44 + o_nf, -128, 0, 256 + o_nf, 128, 96),
+                _solid(-44 + o_nf, -128, 0, 44 + o_nf, 128, 48, contents=water_flags),
+            ]
+            ents_nf48 = [
+                {'classname': 'worldspawn', 'message': 'q2_narrow_flat_pool_48'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{-160 + o_nf} 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{160 + o_nf} 0 120'},
+            ]
+            p_nf48 = _write_q2_bsp(td, 'q2_narrow_flat_pool_48.bsp', brushes_nf48, ents_nf48)
+            res_nf48 = vprofile.profile(str(p_nf48), map_json=False, check_only=True)
+            self.assertTrue(res_nf48['_check']['trapped'])
+
 
 if __name__ == '__main__':
     unittest.main()

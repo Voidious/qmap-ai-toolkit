@@ -238,8 +238,15 @@ def build_synthetic_q2_world(
                         first_lb = len(leafbrushes)
                         for bidx, _, _, _, _, _ in active:
                             leafbrushes.append(bidx)
+                        l_front_cont = 0
+                        for _, obmn, obmx, ocont, _, _ in active:
+                            if (not (ocont & 1)
+                                    and obmx[0] > cell_mins[0] + 1e-6 and obmn[0] < cell_maxs[0] - 1e-6
+                                    and obmx[1] > cell_mins[1] + 1e-6 and obmn[1] < cell_maxs[1] - 1e-6
+                                    and obmx[2] > cell_mins[2] + 1e-6 and obmn[2] < cell_maxs[2] - 1e-6):
+                                l_front_cont |= ocont
                         l_front = len(leaves)
-                        leaves.append((0, 0, 1, first_lb, len(active)))
+                        leaves.append((l_front_cont, 0, 1, first_lb, len(active)))
                         l_back_cont = bcont
                         l_back = len(leaves)
                         leaves.append((l_back_cont, -1 if (l_back_cont & 1) else 0, 0 if (l_back_cont & 1) else 1, first_lb, len(active)))
@@ -633,9 +640,11 @@ class TestTrace(unittest.TestCase):
             trace.q2_box_trace,
             trace.q2_box_trace_multi,
             trace.q2_scan_floors,
+            trace.q2_scan_floors_with_normals,
             trace.q1_point_contents,
             trace.q1_box_trace_multi,
             trace.q1_scan_floors,
+            trace.q1_scan_floors_with_normals,
         ):
             self.assertTrue(
                 hasattr(fn, 'signatures') and hasattr(fn, 'py_func'),
@@ -1270,6 +1279,44 @@ class TestTrace(unittest.TestCase):
                 self.assertEqual(len(low_by_col[(12, 7)]), 1)
                 self.assertAlmostEqual(low_by_col[(12, 7)][0], 56.0 + eps, places=5)
                 self.assertTrue(all(oz < 128.0 for _i, _j, oz in raw_low))
+
+    def test_scan_floors_filters_steep_slopes_below_floor_normal_z(self):
+        # Steep 68.2-deg wedge rising from (x=0, z=0) to (x=64, z=160) with normal.z = 64/hypot(64,160) ~= 0.371 (< 0.7),
+        # plus flat top deck x in [64, 192] at z=160 and flat pit floor z=0.
+        dx, dz = 64.0, 160.0
+        L = math.hypot(dx, dz)
+        snx, snz = -dz / L, dx / L
+        self.assertLess(snz, trace.FLOOR_NORMAL_Z)
+        steep_sides = [
+            ((-1.0, 0.0, 0.0), 0.0, -1),
+            ((1.0, 0.0, 0.0), 64.0, 0),
+            ((0.0, -1.0, 0.0), 64.0, 0),
+            ((0.0, 1.0, 0.0), 64.0, 0),
+            ((0.0, 0.0, -1.0), 0.0, 0),
+            ((0.0, 0.0, 1.0), 160.0, -1),
+            ((snx, 0.0, snz), 0.0, 0),
+        ]
+        brushes = [
+            {'mins': (-128.0, -64.0, -16.0), 'maxs': (192.0, 64.0, 0.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (0.0, -64.0, 0.0), 'maxs': (64.0, 64.0, 160.0), 'contents': trace.CONTENTS_SOLID, 'sides': steep_sides},
+            {'mins': (64.0, -64.0, 0.0), 'maxs': (192.0, 64.0, 160.0), 'contents': trace.CONTENTS_SOLID},
+        ]
+        tr = trace.BSPTracer.from_bsp(build_synthetic_q2_world(brushes))
+        # Scan x in [-64, 128) (12 columns, step 16u), single y row [-8, 8)
+        standable = tr.scan_floors(-64.0, -8.0, 12, 1, -16.0, 224.0, box='standing')
+        all_with_n = tr.scan_floors(
+            -64.0, -8.0, 12, 1, -16.0, 224.0, box='standing',
+            min_normal_z=0.0, include_normals=True,
+        )
+        # Steep slope occupies columns x = -8, 8, 24, 40 (indices 3, 4, 5, 6); flat pit is 0..2, flat top is 7..11.
+        stand_cols = {i for i, _j, _oz in standable}
+        self.assertEqual(stand_cols, {0, 1, 2, 7, 8, 9, 10, 11})
+        steep_rows = [row for row in all_with_n if row[5] < trace.FLOOR_NORMAL_Z]
+        self.assertEqual({row[0] for row in steep_rows}, {3, 4, 5, 6})
+        for _i, _j, _oz, nx_, ny_, nz_ in steep_rows:
+            self.assertAlmostEqual(nx_, snx, places=5)
+            self.assertAlmostEqual(ny_, 0.0, places=5)
+            self.assertAlmostEqual(nz_, snz, places=5)
 
 
 if __name__ == '__main__':
