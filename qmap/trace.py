@@ -34,6 +34,7 @@ import numba_cache
 # ------------------------------------------------------------------ constants
 DIST_EPSILON = 0.03125  # 1/32 unit (q2pro src/common/cmodel.c & QW world.c)
 Q2_SCAN_XY_OFFSET = DIST_EPSILON  # +1/32 XY sample offset for Q2 scan_floors (matches Q1 clipnode tie-breaking)
+FLOOR_NORMAL_Z = 0.7  # Q1 sv_phys.c / Q2 p_move.c MIN_STEP_NORMAL (max standable slope ~45.57 deg)
 
 # Native Q2 content bitmask flags (ericw-tools bspfile_q2.hh / q2pro inc/shared/shared.h).
 # Q1 leaf/clipnode contents (-1..-6) are mapped onto these same bit flags by the
@@ -1078,32 +1079,54 @@ def q2_box_trace_multi(
 
 
 @njit(cache=True)
-def _merge_z_intervals(iv_lo, iv_hi, n_iv, eps):
-    """Insertion-sort and merge `[lo, hi]` Z intervals in place; return merged count."""
+def _merge_z_intervals_with_normals(iv_lo, iv_hi, iv_nx, iv_ny, iv_nz, n_iv, eps):
+    """Insertion-sort and merge `[lo, hi]` Z intervals with top-surface normals in place."""
     for a in range(1, n_iv):
         lo_k = iv_lo[a]
         hi_k = iv_hi[a]
+        nx_k = iv_nx[a]
+        ny_k = iv_ny[a]
+        nz_k = iv_nz[a]
         b = a - 1
         while b >= 0 and iv_lo[b] > lo_k:
             iv_lo[b + 1] = iv_lo[b]
             iv_hi[b + 1] = iv_hi[b]
+            iv_nx[b + 1] = iv_nx[b]
+            iv_ny[b + 1] = iv_ny[b]
+            iv_nz[b + 1] = iv_nz[b]
             b -= 1
         iv_lo[b + 1] = lo_k
         iv_hi[b + 1] = hi_k
+        iv_nx[b + 1] = nx_k
+        iv_ny[b + 1] = ny_k
+        iv_nz[b + 1] = nz_k
 
     m = 0
     for a in range(n_iv):
         if m == 0 or iv_lo[a] > iv_hi[m - 1] + eps:
             iv_lo[m] = iv_lo[a]
             iv_hi[m] = iv_hi[a]
+            iv_nx[m] = iv_nx[a]
+            iv_ny[m] = iv_ny[a]
+            iv_nz[m] = iv_nz[a]
             m += 1
-        elif iv_hi[a] > iv_hi[m - 1]:
+        elif iv_hi[a] > iv_hi[m - 1] + 1e-6:
             iv_hi[m - 1] = iv_hi[a]
+            iv_nx[m - 1] = iv_nx[a]
+            iv_ny[m - 1] = iv_ny[a]
+            iv_nz[m - 1] = iv_nz[a]
+        elif iv_hi[a] >= iv_hi[m - 1] - 1e-6:
+            if iv_hi[a] > iv_hi[m - 1]:
+                iv_hi[m - 1] = iv_hi[a]
+            if iv_nz[a] > iv_nz[m - 1]:
+                iv_nx[m - 1] = iv_nx[a]
+                iv_ny[m - 1] = iv_ny[a]
+                iv_nz[m - 1] = iv_nz[a]
     return m
 
 
 @njit(cache=True)
-def q2_scan_floors(
+def q2_scan_floors_with_normals(
     headnodes,
     model_origins,
     node_planes,
@@ -1134,12 +1157,15 @@ def q2_scan_floors(
     contentmask,
     grid_step=16.0,
     xy_offset=Q2_SCAN_XY_OFFSET,
+    min_normal_z=FLOOR_NORMAL_Z,
 ):
-    """Find all standable player origins `(i, j, oz)` per grid column on a Q2 BSP.
+    """Find floor origins `(i, j, oz, nx, ny, nz)` per grid column on a Q2 BSP.
 
     Uses a single BSP column traversal per `(i, j)` cell and exact analytical 1D
-    Z-interval clipping against each solid brush overlapping the column, avoiding
-    4-unit Z stepping and 5-step bisection while matching `vprofile._scan` semantics.
+    Z-interval clipping against each solid brush overlapping the column, tracking
+    the outward plane normal of each merged interval's top surface and filtering
+    to `normal.z >= min_normal_z` (default `FLOOR_NORMAL_Z = 0.7`, matching Q2
+    `p_move.c` `MIN_STEP_NORMAL`; pass `0.0` to retain steep unstandable slopes).
 
     Samples `(x, y)` at cell center `+ xy_offset` (default `Q2_SCAN_XY_OFFSET = 1/32`)
     so Q2's closed brush boundary breaks ties in the `(+X, +Y)` direction like Q1
@@ -1171,6 +1197,9 @@ def q2_scan_floors(
     CAP = 512
     iv_lo = np.empty(CAP, np.float64)
     iv_hi = np.empty(CAP, np.float64)
+    iv_nx = np.empty(CAP, np.float64)
+    iv_ny = np.empty(CAP, np.float64)
+    iv_nz = np.empty(CAP, np.float64)
 
     out = []
     half_cell = 0.5 * grid_step
@@ -1245,6 +1274,9 @@ def q2_scan_floors(
                                 # Intersect 1D vertical line (cx, cy, cz) with expanded brush half-spaces
                                 b_lo = lcz_lo - 1.0
                                 b_hi = lcz_hi + 1.0
+                                b_hi_nx = 0.0
+                                b_hi_ny = 0.0
+                                b_hi_nz = 0.0
                                 valid = True
                                 for s in range(fs, fs + ns):
                                     p = brushside_planes[s]
@@ -1257,8 +1289,18 @@ def q2_scan_floors(
                                     rhs = dist - (pnx * cx + pny * cy)
                                     if pnz > 1e-12:
                                         lim = rhs / pnz
-                                        if lim < b_hi:
+                                        if lim < b_hi - 1e-6:
                                             b_hi = lim
+                                            b_hi_nx = pnx
+                                            b_hi_ny = pny
+                                            b_hi_nz = pnz
+                                        elif lim <= b_hi + 1e-6:
+                                            if lim < b_hi:
+                                                b_hi = lim
+                                            if pnz > b_hi_nz:
+                                                b_hi_nx = pnx
+                                                b_hi_ny = pny
+                                                b_hi_nz = pnz
                                     elif pnz < -1e-12:
                                         lim = rhs / pnz
                                         if lim > b_lo:
@@ -1275,10 +1317,15 @@ def q2_scan_floors(
                                     w_hi = b_hi + moz - oz_ofs
                                     if w_hi >= zlo and w_lo <= zhi:
                                         if n_iv >= CAP:
-                                            n_iv = _merge_z_intervals(iv_lo, iv_hi, n_iv, eps)
+                                            n_iv = _merge_z_intervals_with_normals(
+                                                iv_lo, iv_hi, iv_nx, iv_ny, iv_nz, n_iv, eps
+                                            )
                                         if n_iv < CAP:
                                             iv_lo[n_iv] = w_lo
                                             iv_hi[n_iv] = w_hi
+                                            iv_nx[n_iv] = b_hi_nx
+                                            iv_ny[n_iv] = b_hi_ny
+                                            iv_nz[n_iv] = b_hi_nz
                                             n_iv += 1
 
                     if sp == 0:
@@ -1288,13 +1335,15 @@ def q2_scan_floors(
 
             if n_iv == 0:
                 continue
-            m = _merge_z_intervals(iv_lo, iv_hi, n_iv, eps)
+            m = _merge_z_intervals_with_normals(iv_lo, iv_hi, iv_nx, iv_ny, iv_nz, n_iv, eps)
             for k in range(m):
                 oz = iv_hi[k]
                 if oz < zlo or oz >= zhi:
                     continue
                 oz_clear = oz + eps
                 if oz_clear >= zhi:
+                    continue
+                if min_normal_z > 0.0 and iv_nz[k] < min_normal_z:
                     continue
                 # Reject tops of outer world shell whose open space above is qbsp outside-fill void.
                 # Do NOT test against full `contentmask`: in Q2 BSP38, non-splitting detail brushes
@@ -1319,8 +1368,83 @@ def q2_scan_floors(
                 )
                 if (pc & CONTENTS_SOLID) != 0:
                     continue
-                out.append((i, j, oz_clear))
+                out.append((i, j, oz_clear, iv_nx[k], iv_ny[k], iv_nz[k]))
 
+    return out
+
+
+@njit(cache=True)
+def q2_scan_floors(
+    headnodes,
+    model_origins,
+    node_planes,
+    node_children,
+    leaf_contents,
+    leaf_firstbrush,
+    leaf_numbrushes,
+    leafbrushes,
+    brush_firstside,
+    brush_numsides,
+    brush_contents,
+    brushside_planes,
+    plane_normals,
+    plane_dists,
+    plane_types,
+    x0,
+    y0,
+    nx,
+    ny,
+    zlo,
+    zhi,
+    minx,
+    miny,
+    minz,
+    maxx,
+    maxy,
+    maxz,
+    contentmask,
+    grid_step=16.0,
+    xy_offset=Q2_SCAN_XY_OFFSET,
+    min_normal_z=FLOOR_NORMAL_Z,
+):
+    """Find all standable player origins `(i, j, oz)` per grid column on a Q2 BSP (`normal.z >= min_normal_z`)."""
+    rows = q2_scan_floors_with_normals(
+        headnodes,
+        model_origins,
+        node_planes,
+        node_children,
+        leaf_contents,
+        leaf_firstbrush,
+        leaf_numbrushes,
+        leafbrushes,
+        brush_firstside,
+        brush_numsides,
+        brush_contents,
+        brushside_planes,
+        plane_normals,
+        plane_dists,
+        plane_types,
+        x0,
+        y0,
+        nx,
+        ny,
+        zlo,
+        zhi,
+        minx,
+        miny,
+        minz,
+        maxx,
+        maxy,
+        maxz,
+        contentmask,
+        grid_step,
+        xy_offset,
+        min_normal_z,
+    )
+    out = []
+    for k in range(len(rows)):
+        i, j, oz, _, _, _ = rows[k]
+        out.append((i, j, oz))
     return out
 
 
@@ -1709,7 +1833,96 @@ def q1_box_trace_multi(
 
 
 @njit(cache=True)
-def q1_scan_floors(
+def _q1_floor_normal(
+    headnodes,
+    model_origins,
+    clipnode_planes,
+    clipnode_children,
+    plane_normals,
+    plane_dists,
+    empty_leaf,
+    x,
+    y,
+    a,
+    b,
+    contentmask,
+):
+    """Find the outward surface normal `(nx, ny, nz)` of a Q1 clipnode floor transition `(a solid -> b empty)`."""
+    sz = b + 0.0625
+    if q1_box_solid_clipnodes_multi(
+        headnodes,
+        model_origins,
+        clipnode_planes,
+        clipnode_children,
+        plane_normals,
+        plane_dists,
+        x,
+        y,
+        sz,
+        contentmask,
+    ):
+        sz = b
+    ez = a
+    best_frac = 2.0
+    best_nx = 0.0
+    best_ny = 0.0
+    best_nz = 0.0
+    for k in range(len(headnodes)):
+        mox = model_origins[k, 0]
+        moy = model_origins[k, 1]
+        moz = model_origins[k, 2]
+        raw_a = q1_clip_contents_raw(
+            headnodes[k],
+            clipnode_planes,
+            clipnode_children,
+            plane_normals,
+            plane_dists,
+            x - mox,
+            y - moy,
+            ez - moz,
+        )
+        if (q1_contents_to_mask(raw_a) & contentmask) == 0:
+            continue
+        (
+            allsolid, _startsolid, frac,
+            _ex, _ey, _ez,
+            nx, ny, nz, _dist, pidx, _sflags, _cont,
+        ) = _q1_trace_tree(
+            headnodes[k],
+            clipnode_planes,
+            clipnode_children,
+            empty_leaf,
+            False,
+            plane_normals,
+            plane_dists,
+            x - mox,
+            y - moy,
+            sz - moz,
+            x - mox,
+            y - moy,
+            ez - moz,
+            contentmask,
+        )
+        if allsolid or pidx < 0 or frac >= 1.0:
+            continue
+        if frac < best_frac - 1e-6:
+            best_frac = frac
+            best_nx = nx
+            best_ny = ny
+            best_nz = nz
+        elif frac <= best_frac + 1e-6 and nz > best_nz:
+            if frac < best_frac:
+                best_frac = frac
+            best_nx = nx
+            best_ny = ny
+            best_nz = nz
+    if best_frac > 1.0:
+        return 0.0, 0.0, 1.0
+    return best_nx, best_ny, best_nz
+
+
+@njit(cache=True)
+def q1_scan_floors_with_normals(
     headnodes,
     model_origins,
     clipnode_planes,
@@ -1724,9 +1937,15 @@ def q1_scan_floors(
     zhi,
     contentmask,
     grid_step=16.0,
+    min_normal_z=FLOOR_NORMAL_Z,
 ):
-    """Find standable player origins `(i, j, oz)` per grid column on Q1 clipnodes (matching `vprofile._scan`)."""
+    """Find floor origins `(i, j, oz, nx, ny, nz)` per grid column on Q1 clipnodes.
+
+    Filters to `normal.z >= min_normal_z` (default `FLOOR_NORMAL_Z = 0.7`, matching Q1
+    `sv_phys.c` / `pmove.c`; pass `0.0` to retain steep unstandable slopes).
+    """
     out = []
+    empty_leaf = np.zeros(1, np.int64)
     K = int((zhi - zlo) / 4.0) + 2
     half_cell = 0.5 * grid_step
     for i in range(nx):
@@ -1767,8 +1986,66 @@ def q1_scan_floors(
                             a = m
                         else:
                             b = m
-                    out.append((i, j, b))
+                    fnx, fny, fnz = _q1_floor_normal(
+                        headnodes,
+                        model_origins,
+                        clipnode_planes,
+                        clipnode_children,
+                        plane_normals,
+                        plane_dists,
+                        empty_leaf,
+                        x,
+                        y,
+                        a,
+                        b,
+                        contentmask,
+                    )
+                    if min_normal_z <= 0.0 or fnz >= min_normal_z:
+                        out.append((i, j, b, fnx, fny, fnz))
                 prev = s
+    return out
+
+
+@njit(cache=True)
+def q1_scan_floors(
+    headnodes,
+    model_origins,
+    clipnode_planes,
+    clipnode_children,
+    plane_normals,
+    plane_dists,
+    x0,
+    y0,
+    nx,
+    ny,
+    zlo,
+    zhi,
+    contentmask,
+    grid_step=16.0,
+    min_normal_z=FLOOR_NORMAL_Z,
+):
+    """Find standable player origins `(i, j, oz)` per grid column on Q1 clipnodes (`normal.z >= min_normal_z`)."""
+    rows = q1_scan_floors_with_normals(
+        headnodes,
+        model_origins,
+        clipnode_planes,
+        clipnode_children,
+        plane_normals,
+        plane_dists,
+        x0,
+        y0,
+        nx,
+        ny,
+        zlo,
+        zhi,
+        contentmask,
+        grid_step,
+        min_normal_z,
+    )
+    out = []
+    for k in range(len(rows)):
+        i, j, b, _, _, _ = rows[k]
+        out.append((i, j, b))
     return out
 
 
@@ -2223,8 +2500,15 @@ class BSPTracer:
         close_areaportals: bool = False,
         include_submodels: bool = True,
         grid_step: float = 16.0,
+        min_normal_z: float = FLOOR_NORMAL_Z,
+        include_normals: bool = False,
     ):
         """Scan `(nx, ny)` grid columns for standable player origins `(i, j, oz)`.
+
+        Filters transitions to `normal.z >= min_normal_z` (default `FLOOR_NORMAL_Z = 0.7`,
+        matching Q1 `sv_phys.c` / Q2 `p_move.c`; pass `min_normal_z=0.0` to include steep
+        unstandable slopes). When `include_normals=True`, returns `(i, j, oz, nx, ny, nz)`
+        6-tuples instead of `(i, j, oz)` 3-tuples.
 
         On Q2, each column is sampled at `(cell_center_x + Q2_SCAN_XY_OFFSET,
         cell_center_y + Q2_SCAN_XY_OFFSET)` (`+1/32`) so half-grid walls match Q1
@@ -2236,7 +2520,8 @@ class BSPTracer:
         if self.is_q2:
             heads = self.headnodes if include_submodels else self._world_headnode
             orgs = self.model_origins if include_submodels else self._world_origin
-            return q2_scan_floors(
+            fn = q2_scan_floors_with_normals if include_normals else q2_scan_floors
+            return fn(
                 heads,
                 orgs,
                 c.node_planes,
@@ -2258,6 +2543,7 @@ class BSPTracer:
                 eff_mask,
                 float(grid_step),
                 Q2_SCAN_XY_OFFSET,
+                float(min_normal_z),
             )
         hull = _q1_hull_for_box(bbox)
         if hull == 0:
@@ -2265,7 +2551,8 @@ class BSPTracer:
         _validate_q1_hull_mask(hull, int(eff_mask))
         heads = self.headnodes_by_hull[hull] if include_submodels else self._world_headnodes_by_hull[hull]
         orgs = self.model_origins if include_submodels else self._world_origin
-        return q1_scan_floors(
+        fn = q1_scan_floors_with_normals if include_normals else q1_scan_floors
+        return fn(
             heads,
             orgs,
             c.clipnode_planes,
@@ -2275,6 +2562,7 @@ class BSPTracer:
             float(x0), float(y0), int(nx), int(ny), float(zlo), float(zhi),
             eff_mask,
             float(grid_step),
+            float(min_normal_z),
         )
 
 

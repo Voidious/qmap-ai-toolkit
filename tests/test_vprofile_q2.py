@@ -1932,6 +1932,81 @@ class TestVprofileQ2(unittest.TestCase):
                     self.assertNotIn('LOW', line)
                     self.assertNotIn('HIGH', line)
 
+    def test_q2_steep_slopes_trap_walkable_45_and_low_jump_parity(self):
+        import math
+
+        def _wedge_brush(x_foot, x_top, y0, y1, z0, z1):
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            L = math.hypot(dx, dz)
+            nx, nz = -dz / L, dx / L
+            d = nx * float(x_foot) + nz * float(z0)
+            return {
+                'mins': (float(x_foot), float(y0), float(z0)),
+                'maxs': (float(x_top), float(y1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -float(x_foot), -1),
+                    ((1.0, 0.0, 0.0), float(x_top), 0),
+                    ((0.0, -1.0, 0.0), -float(y0), 0),
+                    ((0.0, 1.0, 0.0), float(y1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0),
+                    ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), d, 0),
+                ],
+            }
+
+        def _make_q2_pit(td, name, run, height, *, hurt_submodel=False, qbism=False):
+            z_ceil = height + 192
+            brushes = _room_shell(-256, -128, 0, 384, 128, z_ceil) + [
+                _wedge_brush(0, run, -128, 128, 0, height),
+                _solid(run, -128, 0, 384, 128, height),
+            ]
+            ents = [
+                {'classname': 'worldspawn', 'message': name},
+                {'classname': 'info_player_deathmatch', 'origin': f'{run + 96} 0 {height + 24}'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{run + 160} 0 {height + 24}'},
+            ]
+            submodels = None
+            if hurt_submodel:
+                submodels = [[_solid(-32, -128, 0, run, 128, height + 32)]]
+                ents.append({'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'})
+            return _write_q2_bsp(td, name, brushes, ents, submodels=submodels, qbism=qbism)
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 160u-high / 64u-deep steep buttress (~68.2 deg, normal.z = 0.371 < 0.7) -> 1 trap on IBSP38 & QBSP38
+            for qbism, fn in ((False, 'q2_buttress_ibsp.bsp'), (True, 'q2_buttress_qbsp.bsp')):
+                with self.subTest(case='buttress_160_64', qbism=qbism):
+                    p = _make_q2_pit(td, fn, 64, 160, qbism=qbism)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    G = vprofile.build_floor_graph(str(p))
+                    self.assertTrue(G['steep_cols'])
+                    self.assertTrue(any(G['R'][n] for n, (_i, _j, f) in enumerate(G['nodes']) if f < 4.0))
+                    self.assertEqual(len(res['_check']['trapped']), 1)
+
+            # 2) 160u-high / 150u-deep (~46.8 deg, normal.z = 0.684 < 0.7, dz <= 18u) -> 1 trap (no walk chain up)
+            p_47 = _make_q2_pit(td, 'q2_slope_47.bsp', 150, 160)
+            self.assertEqual(len(vprofile.profile(str(p_47), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+            # 3) 160u-high / 160u-deep (45.0 deg, normal.z = 0.707 >= 0.7) -> 0 traps, fully walkable
+            p_45 = _make_q2_pit(td, 'q2_ramp_45.bsp', 160, 160)
+            G_45 = vprofile.build_floor_graph(str(p_45))
+            self.assertEqual(len(G_45['steep_cols']), 0)
+            self.assertEqual(vprofile.profile(str(p_45), map_json=False, check_only=True)['_check']['trapped'], [])
+
+            # 4) Q2 jump_h = 56u: 52u steep buttress is single-jump reachable (0 traps); 64u steep buttress traps (1 trap)
+            p_52 = _make_q2_pit(td, 'q2_low_52.bsp', 24, 52)
+            self.assertEqual(vprofile.profile(str(p_52), map_json=False, check_only=True)['_check']['trapped'], [])
+            p_64 = _make_q2_pit(td, 'q2_high_64.bsp', 24, 64)
+            self.assertEqual(len(vprofile.profile(str(p_64), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+            # 5) Lethal Q2 trigger_hurt spanning the steep slide blocks the slide cleanly without crashing
+            p_hurt = _make_q2_pit(td, 'q2_buttress_hurt.bsp', 64, 160, hurt_submodel=True)
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n, (_i, _j, f) in enumerate(G_hurt['nodes']) if f < 4.0),
+                'Lethal Q2 trigger_hurt across steep buttress must block downhill slide/drop into pit',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
