@@ -2162,6 +2162,33 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertTrue(res_p48['_check']['trapped'])
             self.assertTrue(res_p48['_check']['spawn_pairs_cut'])
 
+            # 5) Equal-height submerged decks (z=48, water z=58) under a low ceiling (z=110)
+            #    separated by a 56u-wide steep-sided notch (47.0-deg banks dipping to z=18):
+            #    exercises _add_water_swim_edges()'s f - step_h <= g rule over steep_cols.
+            base_eq = _room_shell(-256, -128, 0, 256, 128, 110) + [
+                _solid(-256, -128, 0, -28, 128, 48),
+                _solid(28, -128, 0, 256, 128, 48),
+                _wedge_dir(0, -28, -128, 128, 18, 48),
+                _wedge_dir(0, 28, -128, 128, 18, 48),
+            ]
+            ents_eq = [
+                {'classname': 'worldspawn', 'message': 'q2_eq_steep_notch'},
+                {'classname': 'info_player_deathmatch', 'origin': '-160 0 72'},
+                {'classname': 'info_player_deathmatch', 'origin': '160 0 72'},
+            ]
+            p_eq_wet = _write_q2_bsp(
+                td, 'q2_eq_steep_notch_wet.bsp',
+                base_eq + [_solid(-256, -128, 0, 256, 128, 58, contents=water_flags)],
+                ents_eq,
+            )
+            res_eq_wet = vprofile.profile(str(p_eq_wet), map_json=False, check_only=True)
+            self.assertEqual(res_eq_wet['_check']['trapped'], [])
+            self.assertEqual(res_eq_wet['_check']['spawn_pairs_cut'], [])
+
+            p_eq_dry = _write_q2_bsp(td, 'q2_eq_steep_notch_dry.bsp', base_eq, ents_eq)
+            res_eq_dry = vprofile.profile(str(p_eq_dry), map_json=False, check_only=True)
+            self.assertTrue(res_eq_dry['_check']['spawn_pairs_cut'])
+
 
 if __name__ == '__main__':
     unittest.main()
