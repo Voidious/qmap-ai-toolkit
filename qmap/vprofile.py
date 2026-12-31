@@ -14524,8 +14524,8 @@ REFERENCE = {
     'stacked_share':       (0.19, 0.21, 'up',   'floor with another floor directly over or under it'),
     'eff_levels':          (3.88, 5.15, 'up',   'effective number of levels (64-unit bands)'),
     'dominant_level':      (0.28, 0.41, 'down', 'share of floor on the single biggest level'),
-    'overlook_share':      (0.46, 0.62, 'up',   'floor that can see floor >= 64 below it'),
-    'cross_level_sight':   (0.31, 0.42, 'up',   'of what you can see, share >= 64 above or below'),
+    'overlook_share':      (0.47, 0.63, 'up',   'floor that can see floor >= 64 below it'),
+    'cross_level_sight':   (0.32, 0.42, 'up',   'of what you can see, share >= 64 above or below'),
     'route_vert_per_1000': (252, 552,   'up',   'height changed per 1000 units, item to item'),
     'route_level_pairs':   (0.89, 0.96, 'up',   'item pairs whose route changes level'),
     'angled_walls':        (0.03, 0.22, 'up',   'wall area that is not axis-aligned'),
@@ -14534,14 +14534,14 @@ REFERENCE = {
 
 # The range of ten well-regarded larger QW maps: six custom multi-player classics (skull, bravado,
 # spinev2, ultrav, schloss, cmt4) plus four canonical 4v4 TDM classics (dm3, e2m2tdm, cmt3, e1m2),
-# measured with this tool in Nov 2026 (see gallery/profiles/large_refs.json).
+# measured with this tool (see gallery/profiles/large_refs.json).
 REFERENCE_LARGE = {
-    'stacked_share':       (0.07, 0.26, 'up',   'floor with another floor directly over or under it'),
-    'eff_levels':          (4.30, 8.97, 'up',   'effective number of levels (64-unit bands)'),
-    'dominant_level':      (0.22, 0.37, 'down', 'share of floor on the single biggest level'),
-    'overlook_share':      (0.25, 0.66, 'up',   'floor that can see floor >= 64 below it'),
-    'cross_level_sight':   (0.17, 0.50, 'up',   'of what you can see, share >= 64 above or below'),
-    'route_vert_per_1000': (116, 253,   'up',   'height changed per 1000 units, item to item'),
+    'stacked_share':       (0.07, 0.25, 'up',   'floor with another floor directly over or under it'),
+    'eff_levels':          (4.30, 8.77, 'up',   'effective number of levels (64-unit bands)'),
+    'dominant_level':      (0.22, 0.44, 'down', 'share of floor on the single biggest level'),
+    'overlook_share':      (0.24, 0.66, 'up',   'floor that can see floor >= 64 below it'),
+    'cross_level_sight':   (0.16, 0.50, 'up',   'of what you can see, share >= 64 above or below'),
+    'route_vert_per_1000': (113, 253,   'up',   'height changed per 1000 units, item to item'),
     'route_level_pairs':   (0.75, 0.98, 'up',   'item pairs whose route changes level'),
     'angled_walls':        (0.03, 0.30, 'up',   'wall area that is not axis-aligned'),
     'teleporters':         (2, 7,       'up',   'teleporters'),

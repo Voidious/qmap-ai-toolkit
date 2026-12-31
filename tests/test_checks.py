@@ -183,7 +183,7 @@ class TestCheckDocstring(unittest.TestCase):
             {'skull', 'bravado', 'spinev2', 'ultrav', 'schloss', 'cmt4', 'dm3', 'e2m2tdm', 'cmt3', 'e1m2'},
         )
         for r in rows:
-            self.assertLessEqual(r['dominant_level'], 0.37)
+            self.assertLessEqual(r['dominant_level'], 0.44)
             self.assertGreaterEqual(r['eff_levels'], 4.3)
             self.assertGreaterEqual(r['teleporters'], 2)
 

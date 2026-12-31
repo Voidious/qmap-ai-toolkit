@@ -137,7 +137,7 @@ The iterative human + AI loop (detailed in [`GUIDE.md` Section 2](GUIDE.md#2-wor
 
 ### 1. Quantitative Verticality & Sizing by Travel (`vprofile.py`, `section.py`, `iso.py`)
 
-After nine maps, playtesters felt the layouts still played too flat. Profiling all nine compiled BSPs against five beloved QuakeWorld classics (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`) revealed why: in the classics, **item-to-item routes change height 251–551 units per 1,000 units travelled**, versus **61–229** in our nine maps.
+After nine maps, playtesters felt the layouts still played too flat. Profiling all nine compiled BSPs against five beloved QuakeWorld classics (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`) revealed why: in the classics, **item-to-item routes change height 252–552 units per 1,000 units travelled**, versus **61–229** in our nine maps.
 
 Crucially, **stacked is not vertical**: `ctf_strata` stacks 32% of its footprint (more than any classic), yet scored just **61** on route height change because players mostly ran flat along two stacked slabs. Inspecting maps in section and isometric cutaway exposed the slab structure immediately — and measuring **travel distance** (`travel_median`, `travel_p90`) replaced floor area for sizing maps after stacked/teleporter-rich layouts proved far quicker to traverse than their square footage implied.
 
@@ -193,7 +193,7 @@ The [`demos/`](demos) folder provides a minimal QuakeWorld MVD parser ([`demos/m
 
 - **What you get**: top-down heatmaps of player positions, kill lines by weapon, round lengths, time to first contact, 1vX endgame share, flag-carry paths, carrier pace and capture conversion, death zones, and in-play floor height change per 1,000 units (`floor_change_per_1000` and `airborne` share).
 - **Best way to use them**: `ca_run.py` and `ctf_run.py` are **reference scripts** written around the original group's KTX demo filenames and directory layout rather than turn-key CLIs (and `mvd.py` expects standard short/8 coordinates). Drop a folder of your group's `.mvd` recordings into your workspace and ask your AI agent to run or adapt the scripts for your filenames, server mod, and questions — both on classic maps before designing and on your own custom maps after playtest nights.
-- **Comparing apples to apples**: In-play verticality from `demos/vert.py` (~90–165 height units per 1,000 travelled in the original demos) is naturally lower than geometric item-route verticality from `vprofile.py` (251–551) because players linger and fight on a level. Always compare demo numbers to demo numbers and BSP numbers to BSP numbers.
+- **Comparing apples to apples**: In-play verticality from `demos/vert.py` (~90–165 height units per 1,000 travelled in the original demos) is naturally lower than geometric item-route verticality from `vprofile.py` (252–552) because players linger and fight on a level. Always compare demo numbers to demo numbers and BSP numbers to BSP numbers.
 
 ```text
 # Example prompt for analyzing your own references and playtest demos
