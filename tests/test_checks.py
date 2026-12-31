@@ -8879,9 +8879,12 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                     res_dry = vprofile.profile(str(p_dry), map_json=False, check_only=True)
                     self.assertEqual(bool(res_dry['_check']['spawn_pairs_cut']), expect_cut)
 
-            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122: dry cannot
-            # run-over uphill (lf > f + 1) or jump (needs 124u headroom), so wet (water z=66)
-            # strictly exercises _add_water_swim_edges()'s f - step_h <= g rule across steep_cols.
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122:
+            # vprofile's dry run_over heuristic currently caps at lf <= f + 1 (a conservative tool
+            # limit — real QW/Q2 players can step across this 56u dry notch), and dry jump needs
+            # 124u headroom, so the dry half confirms wet (water z=66) strictly exercises
+            # _add_water_swim_edges()'s f - step_h <= g rule across steep_cols. If dry run_over is
+            # later expanded to uphill step-height ditches, widen this notch to keep isolating swim.
             for wet, expect_cut in ((True, False), (False, True)):
                 with self.subTest(step_notch_wet=wet):
                     p_step = pathlib.Path(td) / f'step_steep_notch_q1_{wet}.bsp'

@@ -2202,9 +2202,12 @@ class TestVprofileQ2(unittest.TestCase):
             res_wide_dry = vprofile.profile(str(p_wide_dry), map_json=False, check_only=True)
             self.assertTrue(res_wide_dry['_check']['spawn_pairs_cut'])
 
-            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122: dry cannot
-            # run-over uphill or jump, so wet (water z=66) strictly tests _add_water_swim_edges()'s
-            # f - step_h <= g rule over steep_cols even with dry V-ditch run_over enabled.
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122:
+            # vprofile's dry run_over heuristic currently caps at lf <= f + 1 (a conservative tool
+            # limit — real Q2 players can step across this 56u dry notch), and dry jump is blocked
+            # by the low ceiling, so the dry half confirms wet (water z=66) strictly exercises
+            # _add_water_swim_edges()'s f - step_h <= g rule over steep_cols. If dry run_over is
+            # later expanded to uphill step-height ditches, widen this notch to keep isolating swim.
             base_step = _room_shell(-256, -128, 0, 256, 128, 122) + [
                 _solid(-256, -128, 0, -28, 128, 48),
                 _solid(28, -128, 0, 256, 128, 64),
