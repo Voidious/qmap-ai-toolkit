@@ -4270,7 +4270,7 @@ def origin(e):
 
 def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                           xy_ofs=0.0, is_water=None, step=None, hull_z=None,
-                          steep_cols=None):
+                          steep_cols=None, steep_swim_nodes=None):
     """Connect water-submerged floor nodes to adjacent ledges reachable by swimming up."""
     if is_water is None:
         is_water = lambda c: c == -3
@@ -4279,7 +4279,8 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
     in_water = []
     for n, (i, j, f) in enumerate(nodes):
         x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
-        if is_water(LC(x, y, f + 8)) or is_water(LC(x, y, f + 32)):
+        if (is_water(LC(x, y, f + 8)) or is_water(LC(x, y, f + 32))
+                or (steep_swim_nodes and n in steep_swim_nodes and is_water(LC(x, y, f + 4)))):
             in_water.append(n)
     if not in_water:
         return 0
@@ -4288,9 +4289,26 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
     for n in in_water:
         i, j, f = nodes[n]
         x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
-        z_top = f + 8.0 if is_water(LC(x, y, f + 8)) else f + 32.0
+        is_st_swim = bool(steep_swim_nodes and n in steep_swim_nodes)
+        if is_st_swim and is_water(LC(x, y, f + 4.0)):
+            z_top = f + 4.0
+        else:
+            z_top = f + 8.0 if is_water(LC(x, y, f + 8)) else f + 32.0
+        z_prev = z_top
         while z_top < f + 512.0 and is_water(LC(x, y, z_top)) and not S1(x, y, z_top + hz):
+            z_prev = z_top
             z_top += 16.0
+        if is_st_swim and z_top > z_prev:
+            # Refine true waterline (~1u) so unstandable submerged bank cells cannot overshoot
+            # the +32u waterjump ceiling by up to 16u and mask a 48u-below-rim pool trap.
+            lo_w, hi_w = z_prev, z_top
+            for _ in range(4):
+                mid_w = 0.5 * (lo_w + hi_w)
+                if is_water(LC(x, y, mid_w)) and not S1(x, y, mid_w + hz):
+                    lo_w = mid_w
+                else:
+                    hi_w = mid_w
+            z_top = lo_w
         for di, dj in D8:
             fl = colof.get((i + di, j + dj))
             if fl:
@@ -4789,14 +4807,15 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 cx_, cy_, cz_ = x_ + ux_ * lo_, y_ + uy_ * lo_, f_ - lo_ * slope_
                 if not is_water(LC(cx_, cy_, cz_ + 24.0)) or is_hazard(LC(cx_, cy_, cz_ + 4.0)):
                     return False
-                # An opposing steep bank or wall climbs faster than 45 deg above the bisected
-                # contact plane (cz_ + 1.0); a flat or walkable (<= 45 deg) pool floor stays below
-                # cz_ + t_ + 1.25.
+                # An opposing steep bank or wall climbs faster than 45 deg within 20u, even across a
+                # flat strip too narrow (< 16u in hull space) to hold a cell center of its own; a
+                # flat or walkable (<= 45 deg) pool floor stays below cz_ + t_ + 1.25.
                 return any(S1(cx_ + ux_ * t_, cy_ + uy_ * t_, cz_ + hull_z + t_ + 1.25)
-                           for t_ in (4.0, 8.0))
+                           for t_ in (4.0, 8.0, 12.0, 16.0, 20.0))
         return False
 
     cols = defaultdict(list)
+    steep_swim_keys = set()
     steep_cols = defaultdict(list)
     haz_cols = defaultdict(list)
     haz_raw = []
@@ -4812,11 +4831,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             continue
         # Unstandable steep slope (normal.z < 0.7): slide/low-jump only, never a dry floor node.
         # Keep waist-deep submerged slopes (waterlevel >= 2, >= 24u water above feet) as navigable
-        # floor nodes so players can swim freely along submerged banks and V-bottom canals.
-        if (snz < trace.FLOOR_NORMAL_Z and not is_water(LC(x, y, fz + 24.0))
-                and not flooded_v_bottom(x, y, fz, snx, sny, snz)):
-            steep_cols[(i, j)].append((fz, float(snx), float(sny), float(snz)))
-            continue
+        # swim-only nodes so players can swim freely along submerged banks and V-bottom canals
+        # without gaining dry standing-jump reach off an unstandable slope.
+        if snz < trace.FLOOR_NORMAL_Z:
+            if not is_water(LC(x, y, fz + 24.0)) and not flooded_v_bottom(x, y, fz, snx, sny, snz):
+                steep_cols[(i, j)].append((fz, float(snx), float(sny), float(snz)))
+                continue
+            steep_swim_keys.add((i, j, fz))
         cols[(i, j)].append(fz)
     for k_st in steep_cols:
         steep_cols[k_st].sort(key=lambda item: item[0])
@@ -4838,11 +4859,14 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     nodes = []
     nid = {}
     colof = {}
+    steep_swim_nodes = set()
     for (i, j), fl in cols.items():
         sfl = sorted(fl)
         colof[(i, j)] = sfl
         for k, f in enumerate(sfl):
             nid[(i, j, k)] = len(nodes)
+            if (i, j, f) in steep_swim_keys:
+                steep_swim_nodes.add(len(nodes))
             nodes.append((i, j, f))
     N = len(nodes)
     F = np.array([n[2] for n in nodes], np.float64)
@@ -5026,7 +5050,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     adj[n].append((m, h, 'walk'))
                     if 2 <= abs(dz):
                         graded.add(n)
-                elif step < dz <= jump_h:
+                elif step < dz <= jump_h and n not in steep_swim_nodes:
                     if not custom_g:
                         can_jump_up = (not S1(x, y, f + hull_z + dz + 4) and not S1(nx_, ny_, g + hull_z))
                     else:
@@ -5178,7 +5202,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             # 2) Single-jump / step-up onto a low steep-sloped ledge (total rise <= jump_h):
             #    bridges steep cells from a standable floor directly onto a standable top cap,
             #    without ever chaining jumps from unstandable slope surfaces.
-            if not (exclusive_tele and n in race_tele_nodes):
+            if not (exclusive_tele and n in race_tele_nodes) and n not in steep_swim_nodes:
                 for di, dj in D8:
                     fl1 = colof.get((i + di, j + dj))
                     if fl1 and any(f < g1 <= f + jump_h for g1 in fl1):
@@ -6578,7 +6602,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     swim_edges = _add_water_swim_edges(
         adj, nodes, x0, y0, colof, nid, S1, LC,
         xy_ofs=xy_ofs, is_water=is_water, step=step, hull_z=hull_z,
-        steep_cols=steep_cols,
+        steep_cols=steep_cols, steep_swim_nodes=steep_swim_nodes,
     )
     # Opt-in Q2 double-jump edges: velocity[2] += 270 on a step or crate touch (pmove/template.c:566,690),
     # reached via mid-air step-up from a takeoff floor 25.3..63.5u below. Off by default and always

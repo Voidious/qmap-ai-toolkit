@@ -2243,6 +2243,26 @@ class TestVprofileQ2(unittest.TestCase):
             res_r = vprofile.profile(str(p_r), map_json=False, check_only=True)
             self.assertTrue(res_r['_check']['trapped'])
 
+            # 7) Narrow flat-bottomed Q2 pool (40u flat strip between 76-deg banks, depth=96,
+            #    ofs=10) with water 48u below rim (z=48): flooded_v_bottom() admits the submerged
+            #    bank cell as swim-only, so it must NOT allow a dry 56u standing jump onto the rim.
+            o_nf = 10
+            brushes_nf48 = _room_shell(-256 + o_nf, -128, 0, 256 + o_nf, 128, 288) + [
+                _solid(-256 + o_nf, -128, 0, -44 + o_nf, 128, 96),
+                _wedge_dir(-20 + o_nf, -44 + o_nf, -128, 128, 0, 96),
+                _wedge_dir(20 + o_nf, 44 + o_nf, -128, 128, 0, 96),
+                _solid(44 + o_nf, -128, 0, 256 + o_nf, 128, 96),
+                _solid(-44 + o_nf, -128, 0, 44 + o_nf, 128, 48, contents=water_flags),
+            ]
+            ents_nf48 = [
+                {'classname': 'worldspawn', 'message': 'q2_narrow_flat_pool_48'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{-160 + o_nf} 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{160 + o_nf} 0 120'},
+            ]
+            p_nf48 = _write_q2_bsp(td, 'q2_narrow_flat_pool_48.bsp', brushes_nf48, ents_nf48)
+            res_nf48 = vprofile.profile(str(p_nf48), map_json=False, check_only=True)
+            self.assertTrue(res_nf48['_check']['trapped'])
+
 
 if __name__ == '__main__':
     unittest.main()

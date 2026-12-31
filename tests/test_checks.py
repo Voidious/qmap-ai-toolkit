@@ -8901,6 +8901,31 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                     if not expect_cut:
                         self.assertEqual(res_step['_check']['trapped'], [])
 
+    def test_flooded_canal_with_narrow_flat_bottom_q1(self):
+        # 76-deg banks either side of a 40u-wide flat strip: the strip is only 8u wide in hull
+        # space (x=-4..4), so no cell center lands on it and flooded_v_bottom() must look past it.
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'narrow_flat_bottom_canal_q1.bsp'
+            _write_boxes_room_bsp(
+                p,
+                bounds=(-192, -256, 0, 192, 256, 256),
+                solid_boxes=[
+                    (-192, -256, 0, 192, -96, 48),
+                    (-192, 96, 0, 192, 256, 48),
+                    (-192, -96, 0, -32, 96, 256),
+                    (32, -96, 0, 192, 96, 256),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(20, 32, -96, 96, 0, 48),
+                    self._wedge_hull(-20, -32, -96, 96, 0, 48),
+                ],
+                liquid_boxes=[((-32, -96, 0, 32, 96, 32), -3)],
+                spawns=[(0, -176, 72), (0, 176, 72)],
+            )
+            res = vprofile.profile(str(p), map_json=False, check_only=True)
+            self.assertEqual(res['_check']['trapped'], [])
+            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
     def test_overhanging_steep_buttress_does_not_drop_through_solid_q1(self):
         # Upper deck z=160 at x>=64, overhanging steep buttress z=96..160 at x=32..64
         # directly above a sealed lower room z=0..80 at x in [32, 384] (walled off at x=32).
