@@ -8549,16 +8549,23 @@ class TestVprofileSteepSlopes(unittest.TestCase):
     @staticmethod
     def _wedge_hull(x_foot, x_top, y0, y1, z0, z1):
         """Return (h0_faces, h1_faces) for a solid sloped wedge rising from (x_foot, z0) to (x_top, z1)."""
+        x_lo, x_hi = min(float(x_foot), float(x_top)), max(float(x_foot), float(x_top))
         dx = float(x_top - x_foot)
         dz = float(z1 - z0)
+        # Normal pointing out of the sloped face (+Z upward, toward x_foot):
+        # dx > 0 -> (-dz, 0, +dx); dx < 0 -> (+dz, 0, -dx)
+        if dx > 0.0:
+            snx, snz = -dz, dx
+        else:
+            snx, snz = dz, -dx
         h0 = [
-            (-1.0, 0.0, 0.0, -float(x_foot)),
-            (1.0, 0.0, 0.0, float(x_top)),
+            (-1.0, 0.0, 0.0, -x_lo),
+            (1.0, 0.0, 0.0, x_hi),
             (0.0, -1.0, 0.0, -float(y0)),
             (0.0, 1.0, 0.0, float(y1)),
             (0.0, 0.0, -1.0, -float(z0)),
             (0.0, 0.0, 1.0, float(z1)),
-            (-dz, 0.0, dx, -dz * float(x_foot) + dx * float(z0)),
+            (snx, 0.0, snz, snx * float(x_foot) + snz * float(z0)),
         ]
         return h0, _expand_inward_planes_hull1(h0)
 
@@ -8677,6 +8684,90 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             )
             res_pool = vprofile.profile(str(p_pool), map_json=False, check_only=True)
             self.assertEqual(res_pool['_check']['trapped'], [])
+
+    def test_steep_banked_pool_water_below_rim_and_v_canal_q1(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u below the rim
+            #    (emerged upper bank cells above waterline): must swim out cleanly with 0 traps & 0 cuts.
+            p_sub16 = pathlib.Path(td) / 'pool_96_48_sub16.bsp'
+            _write_boxes_room_bsp(
+                p_sub16,
+                bounds=(-320, -128, 0, 320, 128, 288),
+                solid_boxes=[
+                    (-320, -128, 0, -128, 128, 96),
+                    (128, -128, 0, 320, 128, 96),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(-80, -128, -128, 128, 0, 96),
+                    self._wedge_hull(80, 128, -128, 128, 0, 96),
+                ],
+                liquid_boxes=[((-128, -128, 0, 128, 128, 80), -3)],
+                spawns=[(-224, 0, 120), (224, 0, 120)],
+            )
+            res_sub16 = vprofile.profile(str(p_sub16), map_json=False, check_only=True)
+            self.assertEqual(res_sub16['_check']['trapped'], [])
+            self.assertEqual(res_sub16['_check']['spawn_pairs_cut'], [])
+
+            # Negative control: water 48u below rim (z=48) is too low to waterjump onto z=96 rim.
+            p_sub48 = pathlib.Path(td) / 'pool_96_48_sub48.bsp'
+            _write_boxes_room_bsp(
+                p_sub48,
+                bounds=(-320, -128, 0, 320, 128, 288),
+                solid_boxes=[
+                    (-320, -128, 0, -128, 128, 96),
+                    (128, -128, 0, 320, 128, 96),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(-80, -128, -128, 128, 0, 96),
+                    self._wedge_hull(80, 128, -128, 128, 0, 96),
+                ],
+                liquid_boxes=[((-128, -128, 0, 128, 128, 48), -3)],
+                spawns=[(-224, 0, 120), (224, 0, 120)],
+            )
+            res_sub48 = vprofile.profile(str(p_sub48), map_json=False, check_only=True)
+            self.assertTrue(res_sub48['_check']['trapped'])
+            self.assertTrue(res_sub48['_check']['spawn_pairs_cut'])
+
+            # 2) Wide V-bottom canal (192u wide > 128u gap jump, depth=128, 53.1-deg banks meeting at x=0):
+            #    water 16u below rim (z=112) must let player swim across the V to the far side cleanly.
+            p_v_ok = pathlib.Path(td) / 'v_canal_ok.bsp'
+            _write_boxes_room_bsp(
+                p_v_ok,
+                bounds=(-320, -128, 0, 320, 128, 320),
+                solid_boxes=[
+                    (-320, -128, 0, -96, 128, 128),
+                    (96, -128, 0, 320, 128, 128),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(0, -96, -128, 128, 0, 128),
+                    self._wedge_hull(0, 96, -128, 128, 0, 128),
+                ],
+                liquid_boxes=[((-96, -128, 0, 96, 128, 112), -3)],
+                spawns=[(-224, 0, 152), (224, 0, 152)],
+            )
+            res_v_ok = vprofile.profile(str(p_v_ok), map_json=False, check_only=True)
+            self.assertEqual(res_v_ok['_check']['trapped'], [])
+            self.assertEqual(res_v_ok['_check']['spawn_pairs_cut'], [])
+
+            # Negative control: V-bottom canal with water 64u below rim traps players in the canal.
+            p_v_trap = pathlib.Path(td) / 'v_canal_trap.bsp'
+            _write_boxes_room_bsp(
+                p_v_trap,
+                bounds=(-320, -128, 0, 320, 128, 320),
+                solid_boxes=[
+                    (-320, -128, 0, -96, 128, 128),
+                    (96, -128, 0, 320, 128, 128),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(0, -96, -128, 128, 0, 128),
+                    self._wedge_hull(0, 96, -128, 128, 0, 128),
+                ],
+                liquid_boxes=[((-96, -128, 0, 96, 128, 64), -3)],
+                spawns=[(-224, 0, 152), (224, 0, 152)],
+            )
+            res_v_trap = vprofile.profile(str(p_v_trap), map_json=False, check_only=True)
+            self.assertTrue(res_v_trap['_check']['trapped'])
+            self.assertTrue(res_v_trap['_check']['spawn_pairs_cut'])
 
     def test_overhanging_steep_buttress_does_not_drop_through_solid_q1(self):
         # Upper deck z=160 at x>=64, overhanging steep buttress z=96..160 at x=32..64

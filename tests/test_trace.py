@@ -238,8 +238,15 @@ def build_synthetic_q2_world(
                         first_lb = len(leafbrushes)
                         for bidx, _, _, _, _, _ in active:
                             leafbrushes.append(bidx)
+                        l_front_cont = 0
+                        for _, obmn, obmx, ocont, _, _ in active:
+                            if (not (ocont & 1)
+                                    and obmx[0] > cell_mins[0] + 1e-6 and obmn[0] < cell_maxs[0] - 1e-6
+                                    and obmx[1] > cell_mins[1] + 1e-6 and obmn[1] < cell_maxs[1] - 1e-6
+                                    and obmx[2] > cell_mins[2] + 1e-6 and obmn[2] < cell_maxs[2] - 1e-6):
+                                l_front_cont |= ocont
                         l_front = len(leaves)
-                        leaves.append((0, 0, 1, first_lb, len(active)))
+                        leaves.append((l_front_cont, 0, 1, first_lb, len(active)))
                         l_back_cont = bcont
                         l_back = len(leaves)
                         leaves.append((l_back_cont, -1 if (l_back_cont & 1) else 0, 0 if (l_back_cont & 1) else 1, first_lb, len(active)))

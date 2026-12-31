@@ -2007,6 +2007,82 @@ class TestVprofileQ2(unittest.TestCase):
                 'Lethal Q2 trigger_hurt across steep buttress must block downhill slide/drop into pit',
             )
 
+    def test_q2_steep_banked_pool_water_below_rim_and_v_canal(self):
+        import math
+
+        def _wedge_dir(x_foot, x_top, y0, y1, z0, z1):
+            x_lo, x_hi = min(float(x_foot), float(x_top)), max(float(x_foot), float(x_top))
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            L = math.hypot(dx, dz)
+            nx, nz = (-dz / L, dx / L) if dx > 0.0 else (dz / L, -dx / L)
+            d = nx * float(x_foot) + nz * float(z0)
+            return {
+                'mins': (x_lo, float(y0), float(z0)),
+                'maxs': (x_hi, float(y1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -x_lo, -1),
+                    ((1.0, 0.0, 0.0), x_hi, 0),
+                    ((0.0, -1.0, 0.0), -float(y0), 0),
+                    ((0.0, 1.0, 0.0), float(y1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0),
+                    ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), d, 0),
+                ],
+            }
+
+        water_flags = trace.CONTENTS_WATER | trace.CONTENTS_TRANSLUCENT
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u below rim (z=80):
+            #    submerged slope cells stay navigable and swim-up crosses emerged upper bank cells cleanly.
+            for wz, expect_trap in ((80, False), (48, True)):
+                with self.subTest(case='steep_pool_96_48', wz=wz):
+                    brushes = _room_shell(-320, -128, 0, 320, 128, 288) + [
+                        _solid(-320, -128, 0, -128, 128, 96),
+                        _wedge_dir(-80, -128, -128, 128, 0, 96),
+                        _wedge_dir(80, 128, -128, 128, 0, 96),
+                        _solid(128, -128, 0, 320, 128, 96),
+                        _solid(-128, -128, 0, 128, 128, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_pool_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-224 0 120'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 120'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_pool_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+            # 2) Wide V-bottom canal (192u wide > 128u gap jump, depth=128, 53.1-deg banks meeting at x=0):
+            #    water 16u below rim (z=112) connects across the V; water 64u below rim (z=64) traps.
+            for wz, expect_trap in ((112, False), (64, True)):
+                with self.subTest(case='v_canal_128_96', wz=wz):
+                    brushes = _room_shell(-320, -128, 0, 320, 128, 320) + [
+                        _solid(-320, -128, 0, -96, 128, 128),
+                        _wedge_dir(0, -96, -128, 128, 0, 128),
+                        _wedge_dir(0, 96, -128, 128, 0, 128),
+                        _solid(96, -128, 0, 320, 128, 128),
+                        _solid(-96, -128, 0, 96, 128, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_vcanal_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-224 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 152'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_vcanal_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

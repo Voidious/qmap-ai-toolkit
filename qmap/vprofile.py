@@ -4319,19 +4319,27 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
             px1_s = x0 + (i + di) * C + 8 + xy_ofs
             py1_s = y0 + (j + dj) * C + 8 + xy_ofs
             st1 = steep_cols.get((i + di, j + dj))
-            if not st1 or not any(sf <= z_top + 16.0 and is_water(LC(px1_s, py1_s, sf + 4.0)) for sf, _, _, _ in st1):
+            bank = lambda st, px_b, py_b: [
+                is_water(LC(px_b, py_b, sf + 4.0))
+                for sf, _, _, _ in (st or ())
+                if f - step_h <= sf <= z_top + 32.0
+            ]
+            wet1 = bank(st1, px1_s, py1_s)
+            dry_run = 0 if any(wet1) else 1
+            if not wet1:
                 continue
-            # Swim up over a submerged steep sloped bank (e.g. a buttress inside a water pool)
-            # to a real standable ledge along (di, dj).
+            # Swim up over a submerged or partially emerged steep sloped bank (e.g. a buttress
+            # inside a water pool whose water sits below the rim) to a real standable ledge
+            # along (di, dj).
             for s in range(2, 17):
                 if s > 2:
                     pi_m, pj_m = i + di * (s - 1), j + dj * (s - 1)
                     px_m = x0 + pi_m * C + 8 + xy_ofs
                     py_m = y0 + pj_m * C + 8 + xy_ofs
                     st_mid = steep_cols.get((pi_m, pj_m))
-                    if not st_mid or not any(
-                        sf <= z_top + 16.0 and is_water(LC(px_m, py_m, sf + 4.0)) for sf, _, _, _ in st_mid
-                    ):
+                    wet_m = bank(st_mid, px_m, py_m)
+                    dry_run = 0 if any(wet_m) else dry_run + 1
+                    if not wet_m or dry_run > 3:  # emerged bank: at most 32u of rise at >45 deg
                         break
                 tfl = colof.get((i + di * s, j + dj * s))
                 if not tfl:
@@ -4340,9 +4348,9 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                 ly = y0 + (j + dj * s) * C + 8 + xy_ofs
                 hit_ledge = False
                 for k, g in enumerate(tfl):
-                    if not (f + step_h < g <= z_top + 32.0):
+                    if not (f - step_h <= g <= z_top + 32.0):
                         continue
-                    z_chk = g + hz + 1.0
+                    z_chk = max(f, g) + hz + 1.0
                     dry_lip = not is_water(LC(x, y, g + 1.0))
                     wj_z = g + hz + WATERJUMP_HEADROOM_EXTRA - 0.5 if dry_lip else z_chk
                     if S1(x, y, z_chk) or S1(lx, ly, z_chk):
@@ -4367,10 +4375,11 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                                 break
                     if path_ok:
                         m = nid[(i + di * s, j + dj * s, k)]
-                        cost = C * math.hypot(di, dj) * s + (g - f) * 1.2
-                        adj[n].append((m, cost, 'swim'))
-                        added += 1
-                        hit_ledge = True
+                        if m != n:
+                            cost = C * math.hypot(di, dj) * s + max(0.0, g - f) * 1.2
+                            adj[n].append((m, cost, 'swim'))
+                            added += 1
+                            hit_ledge = True
                 if hit_ledge:
                     break
     return added
@@ -4768,7 +4777,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         if is_hazard(c):                          # slime, lava: not floor, but a real solid slab underneath blocks drops
             haz_raw.append((i, j, x, y, fz))
             continue
-        if snz < trace.FLOOR_NORMAL_Z:            # unstandable steep slope (normal.z < 0.7): slide/low-jump only, never a floor node
+        # Unstandable steep slope (normal.z < 0.7): slide/low-jump only, never a dry floor node.
+        # Keep waist-deep submerged slopes (waterlevel >= 2, >= 24u water above feet) as navigable
+        # floor nodes so players can swim freely along submerged banks and V-bottom canals.
+        if snz < trace.FLOOR_NORMAL_Z and not is_water(LC(x, y, fz + 24.0)):
             steep_cols[(i, j)].append((fz, float(snx), float(sny), float(snz)))
             continue
         cols[(i, j)].append(fz)
