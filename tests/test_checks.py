@@ -8797,6 +8797,39 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             self.assertTrue(res_v_trap['_check']['trapped'])
             self.assertTrue(res_v_trap['_check']['spawn_pairs_cut'])
 
+    def test_narrow_flooded_v_canal_64u_q1(self):
+        # 64u-wide longitudinal V-bottom canal (76-deg banks meeting at x=0, depth=128) is the
+        # only route between south and north decks at z=128. Cell centers x=-8/+8 sit 32u above
+        # the crease (f=96 vs crease f=64), so water at z=112..120 is 48-56u deep over the
+        # player's feet at the crease even though f+24 >= waterline at the cell center.
+        with tempfile.TemporaryDirectory() as td:
+            for wz, expect_trap in ((120, False), (112, False), (80, True)):
+                with self.subTest(wz=wz):
+                    p = pathlib.Path(td) / f'narrow_v64_q1_{wz}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=(-192, -256, 0, 192, 256, 320),
+                        solid_boxes=[
+                            (-192, -256, 0, 192, -96, 128),  # south deck
+                            (-192, 96, 0, 192, 256, 128),    # north deck
+                            (-192, -96, 0, -32, 96, 320),    # west flanking wall
+                            (32, -96, 0, 192, 96, 320),      # east flanking wall
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -32, -96, 96, 0, 128),
+                            self._wedge_hull(0, 32, -96, 96, 0, 128),
+                        ],
+                        liquid_boxes=[((-32, -96, 0, 32, 96, wz), -3)],
+                        spawns=[(0, -176, 152), (0, 176, 152)],
+                    )
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
     def test_overhanging_steep_buttress_does_not_drop_through_solid_q1(self):
         # Upper deck z=160 at x>=64, overhanging steep buttress z=96..160 at x=32..64
         # directly above a sealed lower room z=0..80 at x in [32, 384] (walled off at x=32).

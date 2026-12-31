@@ -4763,6 +4763,37 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
             ))
 
+    def flooded_v_bottom(x_, y_, f_, nx_, ny_, nz_):
+        """True if a steep cell beside the crease of a narrow flooded V is waist-deep at the crease.
+
+        On a steep (~76-deg) bank the 16u cell center can sit 32u above the crease 8u away, so
+        the center sample alone reads a 56u-deep, 64u-wide V channel as too shallow to swim.
+        Bisect the downhill contact and require an opposing rising steep bank (not a flat pool
+        floor) so open flat-bottomed pools with low water still trap accurately.
+        """
+        nh_ = math.hypot(nx_, ny_)
+        if nh_ < 1e-6 or nz_ < 1e-6 or not is_water(LC(x_, y_, f_ + 4.0)):
+            return False
+        ux_, uy_ = nx_ / nh_, ny_ / nh_
+        slope_ = nh_ / nz_
+        for d_ in range(2, 15, 2):
+            px_, py_, pz_ = x_ + ux_ * d_, y_ + uy_ * d_, f_ - d_ * slope_
+            if S1(px_, py_, pz_ + hull_z + 1.0):
+                lo_, hi_ = float(d_ - 2), float(d_)
+                for _ in range(4):
+                    mid_ = 0.5 * (lo_ + hi_)
+                    if S1(x_ + ux_ * mid_, y_ + uy_ * mid_, f_ - mid_ * slope_ + hull_z + 1.0):
+                        hi_ = mid_
+                    else:
+                        lo_ = mid_
+                cx_, cy_, cz_ = x_ + ux_ * lo_, y_ + uy_ * lo_, f_ - lo_ * slope_
+                if not is_water(LC(cx_, cy_, cz_ + 24.0)) or is_hazard(LC(cx_, cy_, cz_ + 4.0)):
+                    return False
+                # An opposing steep bank (>45 deg) or vertical wall rises >2u over 4u horizontally;
+                # a flat pool floor or shallow walkable floor remains clear at cz_ + 2u.
+                return bool(S1(cx_ + ux_ * 4.0, cy_ + uy_ * 4.0, cz_ + hull_z + 2.0))
+        return False
+
     cols = defaultdict(list)
     steep_cols = defaultdict(list)
     haz_cols = defaultdict(list)
@@ -4780,7 +4811,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         # Unstandable steep slope (normal.z < 0.7): slide/low-jump only, never a dry floor node.
         # Keep waist-deep submerged slopes (waterlevel >= 2, >= 24u water above feet) as navigable
         # floor nodes so players can swim freely along submerged banks and V-bottom canals.
-        if snz < trace.FLOOR_NORMAL_Z and not is_water(LC(x, y, fz + 24.0)):
+        if (snz < trace.FLOOR_NORMAL_Z and not is_water(LC(x, y, fz + 24.0))
+                and not flooded_v_bottom(x, y, fz, snx, sny, snz)):
             steep_cols[(i, j)].append((fz, float(snx), float(sny), float(snz)))
             continue
         cols[(i, j)].append(fz)

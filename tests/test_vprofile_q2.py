@@ -2113,6 +2113,55 @@ class TestVprofileQ2(unittest.TestCase):
                         self.assertEqual(res['_check']['trapped'], [])
                         self.assertEqual(res['_check']['spawn_pairs_cut'], [])
 
+            # 3) Narrow 64u-wide flooded V-bottom canal (76-deg banks meeting at x=0, depth=128):
+            #    water 16u below rim (z=112) is 48u deep over feet at the crease (must pass);
+            #    water 48u below rim (z=80) still traps.
+            for wz, expect_trap in ((112, False), (80, True)):
+                with self.subTest(case='narrow_v64', wz=wz):
+                    brushes = _room_shell(-192, -256, 0, 192, 256, 320) + [
+                        _solid(-192, -256, 0, 192, -96, 128),
+                        _solid(-192, 96, 0, 192, 256, 128),
+                        _solid(-192, -96, 0, -32, 96, 320),
+                        _solid(32, -96, 0, 192, 96, 320),
+                        _wedge_dir(0, -32, -96, 96, 0, 128),
+                        _wedge_dir(0, 32, -96, 96, 0, 128),
+                        _solid(-32, -96, 0, 32, 96, wz, contents=water_flags),
+                    ]
+                    ents = [
+                        {'classname': 'worldspawn', 'message': f'q2_nv64_{wz}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '0 -176 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': '0 176 152'},
+                    ]
+                    p = _write_q2_bsp(td, f'q2_nv64_{wz}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+            # 4) Flat-bottomed steep-banked Q2 pool (depth=96, 24u/76-deg banks, shifted by ofs=6)
+            #    with water 48u below rim (z=48): flooded_v_bottom() must NOT mistake the flat
+            #    pool floor for an opposing V bank and allow a Q2 56u jump out of the trap.
+            o = 6
+            brushes_p48 = _room_shell(-320 + o, -128, 0, 320 + o, 128, 288) + [
+                _solid(-320 + o, -128, 0, -128 + o, 128, 96),
+                _wedge_dir(-104 + o, -128 + o, -128, 128, 0, 96),
+                _wedge_dir(104 + o, 128 + o, -128, 128, 0, 96),
+                _solid(128 + o, -128, 0, 320 + o, 128, 96),
+                _solid(-128 + o, -128, 0, 128 + o, 128, 48, contents=water_flags),
+            ]
+            ents_p48 = [
+                {'classname': 'worldspawn', 'message': 'q2_pool_96_24_sub48_ofs6'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{-224 + o} 0 120'},
+                {'classname': 'info_player_deathmatch', 'origin': f'{224 + o} 0 120'},
+            ]
+            p48 = _write_q2_bsp(td, 'q2_pool_96_24_sub48_ofs6.bsp', brushes_p48, ents_p48)
+            res_p48 = vprofile.profile(str(p48), map_json=False, check_only=True)
+            self.assertTrue(res_p48['_check']['trapped'])
+            self.assertTrue(res_p48['_check']['spawn_pairs_cut'])
+
 
 if __name__ == '__main__':
     unittest.main()
