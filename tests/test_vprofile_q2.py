@@ -1999,6 +1999,36 @@ class TestVprofileQ2(unittest.TestCase):
             p_64 = _make_q2_pit(td, 'q2_high_64.bsp', 24, 64)
             self.assertEqual(len(vprofile.profile(str(p_64), map_json=False, check_only=True)['_check']['trapped']), 1)
 
+            # 4b) Q2 low shallow slope (56u high @ 46.5 deg, run ~= 53.14u) across grid offsets:
+            #     spans up to 4 steep cells (80u center-to-center at ofs=4,6,8) and must bridge cleanly,
+            #     while 60u high @ 46.5 deg (> Q2 jump_h = 56u) still traps.
+            run_56 = 56.0 / math.tan(math.radians(46.5))
+            for ofs in (0, 4, 6, 8, 12):
+                with self.subTest(case='q2_shallow_56', ofs=ofs):
+                    brushes_56 = _room_shell(-256, -128, 0, 384, 128, 256) + [
+                        _wedge_brush(ofs, ofs + run_56, -128, 128, 0, 56),
+                        _solid(ofs + run_56, -128, 0, 384, 128, 56),
+                    ]
+                    ents_56 = [
+                        {'classname': 'worldspawn', 'message': f'q2_shallow_56_{ofs}'},
+                        {'classname': 'info_player_deathmatch', 'origin': '224 0 80'},
+                        {'classname': 'info_player_deathmatch', 'origin': '288 0 80'},
+                    ]
+                    p_s56 = _write_q2_bsp(td, f'q2_shallow_56_{ofs}.bsp', brushes_56, ents_56)
+                    self.assertEqual(vprofile.profile(str(p_s56), map_json=False, check_only=True)['_check']['trapped'], [])
+            run_60 = 60.0 / math.tan(math.radians(46.5))
+            brushes_60 = _room_shell(-256, -128, 0, 384, 128, 256) + [
+                _wedge_brush(4, 4 + run_60, -128, 128, 0, 60),
+                _solid(4 + run_60, -128, 0, 384, 128, 60),
+            ]
+            ents_60 = [
+                {'classname': 'worldspawn', 'message': 'q2_shallow_60'},
+                {'classname': 'info_player_deathmatch', 'origin': '224 0 84'},
+                {'classname': 'info_player_deathmatch', 'origin': '288 0 84'},
+            ]
+            p_s60 = _write_q2_bsp(td, 'q2_shallow_60.bsp', brushes_60, ents_60)
+            self.assertEqual(len(vprofile.profile(str(p_s60), map_json=False, check_only=True)['_check']['trapped']), 1)
+
             # 5) Lethal Q2 trigger_hurt spanning the steep slide blocks the slide cleanly without crashing
             p_hurt = _make_q2_pit(td, 'q2_buttress_hurt.bsp', 64, 160, hurt_submodel=True)
             G_hurt = vprofile.build_floor_graph(str(p_hurt))

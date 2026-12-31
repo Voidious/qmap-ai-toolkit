@@ -8644,6 +8644,34 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             res_mid = vprofile.profile(str(p_mid), map_json=False, check_only=True)
             self.assertEqual(len(res_mid['_check']['trapped']), 1)
 
+            # Low shallow slope (44u high @ 46.5 deg, run ~= 41.75u) across grid offsets:
+            # must bridge all grid alignments without false traps (previously failed at 48u reach),
+            # while 48u high @ 46.5 deg (> Q1 jump_h = 44u) still traps.
+            run_44 = 44.0 / math.tan(math.radians(46.5))
+            for ofs in (0, 4, 8, 12):
+                with self.subTest(case='q1_shallow_44', ofs=ofs):
+                    p_s44 = pathlib.Path(td) / f'shallow_44_{ofs}.bsp'
+                    _write_boxes_room_bsp(
+                        p_s44,
+                        bounds=(-256, -128, 0, 384, 128, 256),
+                        solid_boxes=[(ofs + run_44, -128, 0, 384, 128, 44)],
+                        solid_hulls=[self._wedge_hull(ofs, ofs + run_44, -128, 128, 0, 44)],
+                        spawns=[(224, 0, 68), (288, 0, 68)],
+                    )
+                    res_s44 = vprofile.profile(str(p_s44), map_json=False, check_only=True)
+                    self.assertEqual(res_s44['_check']['trapped'], [])
+
+            run_48 = 48.0 / math.tan(math.radians(46.5))
+            p_s48 = pathlib.Path(td) / 'shallow_48.bsp'
+            _write_boxes_room_bsp(
+                p_s48,
+                bounds=(-256, -128, 0, 384, 128, 256),
+                solid_boxes=[(4 + run_48, -128, 0, 384, 128, 48)],
+                solid_hulls=[self._wedge_hull(4, 4 + run_48, -128, 128, 0, 48)],
+                spawns=[(224, 0, 72), (288, 0, 72)],
+            )
+            self.assertEqual(len(vprofile.profile(str(p_s48), map_json=False, check_only=True)['_check']['trapped']), 1)
+
     def test_low_ceiling_steep_chute_and_water_swim_over_steep_bank_q1(self):
         with tempfile.TemporaryDirectory() as td:
             # 1) Low-ceiling 55-deg slide chute: sloped ceiling parallel to slope with 128u vertical clearance

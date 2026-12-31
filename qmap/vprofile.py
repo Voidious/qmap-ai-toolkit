@@ -5142,10 +5142,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     if not advanced:
                         break
             # 2) Single-jump / step-up onto a low steep-sloped ledge (total rise <= jump_h):
-            #    bridges 1..3 steep cells from a standable floor directly onto a standable top cap,
+            #    bridges steep cells from a standable floor directly onto a standable top cap,
             #    without ever chaining jumps from unstandable slope surfaces.
             if not (exclusive_tele and n in race_tele_nodes):
-                max_low_h = min(max_gap_f, jump_h * 1.15) if custom_g else max(48.0, jump_h * 1.15)
                 for di, dj in D8:
                     fl1 = colof.get((i + di, j + dj))
                     if fl1 and any(f < g1 <= f + jump_h for g1 in fl1):
@@ -5154,7 +5153,15 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     if not st1 or not any(f - step <= sf1 <= f + jump_h + 1.0 for sf1, _, _, _ in st1):
                         continue
                     step_h_st = C * math.hypot(di, dj)
-                    max_s_st = int(math.floor((max_low_h + 1e-6) / step_h_st))
+                    # A slope steeper than 45.6 deg (normal.z < 0.7) rising <= jump_h spans
+                    # strictly < jump_h horizontally; grid discretization along (di, dj) adds
+                    # < 2 * step_h_st (up to one partial cell at the foot and one at the crest).
+                    max_low_h_dir = (
+                        min(max_gap_f, jump_h + 2.0 * step_h_st)
+                        if custom_g
+                        else (jump_h + 2.0 * step_h_st)
+                    )
+                    max_s_st = int(math.floor((max_low_h_dir + 1e-6) / step_h_st))
                     if max_s_st < 2:
                         continue
                     max_mid_sf = max(sf1 for sf1, _, _, _ in st1 if f - step <= sf1 <= f + jump_h + 1.0)
