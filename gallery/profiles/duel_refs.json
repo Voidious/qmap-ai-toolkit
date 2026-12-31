@@ -1,9 +1,9 @@
 {
  "schema_version": 1,
  "tool_sha256": {
-  "duelprofile.py": "b6bd70651c47eb0f2d417a7db288bbdc4d36f94084c8e28dad876fc570dc7aab",
+  "duelprofile.py": "2bae23807973d7755751020d367d4e7cc8bd96628b1aa68941416f063312f7c5",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "vprofile.py": "56f7adc7ab43651ef7e1741b9bc5d4dc0bcc13065767def0f3b8c0df267df213"
+  "vprofile.py": "c293d862dc25a7fdae4b8e53bb98159eada5e57e5526a81ce379b15d29923e0a"
  },
  "maps": [
   {
@@ -12,8 +12,8 @@
    "bsp_sha256": "d8996eecad07a2075007ec62c534a93d8820b5fea08f5d4fce7be5019beb2f22",
    "source": "local reference BSP (aerowalk.bsp)",
    "rj_enabled": true,
-   "floor_area_k": 1339,
-   "travel_median": 915,
+   "floor_area_k": 1328,
+   "travel_median": 925,
    "inventory_counts": {
     "RA": 1,
     "LG": 1,
@@ -47,10 +47,10 @@
     "trapped_recovery_count": 0,
     "intercept_min_s": 0.0,
     "intercept_min_median_s": 1.89,
-    "intercept_min_max_s": 3.5,
+    "intercept_min_max_s": 4.29,
     "time_to_los_min_s": 0.0,
     "time_to_los_median_s": 0.23,
-    "time_to_los_max_s": 1.81,
+    "time_to_los_max_s": 2.68,
     "recovery_weapon_median_s": 1.19,
     "recovery_weapon_max_s": 1.68,
     "recovery_strong_weapon_median_s": 2.56,
@@ -236,8 +236,8 @@
    "bsp_sha256": "5882a3b848af78cde14804f9e5cc57b8196f0baef2f04c7409918adb1a5bc296",
    "source": "local reference BSP (dapak12.bsp)",
    "rj_enabled": true,
-   "floor_area_k": 1448,
-   "travel_median": 1035,
+   "floor_area_k": 1447,
+   "travel_median": 1021,
    "inventory_counts": {
     "RL": 2,
     "RA": 1,
@@ -364,8 +364,8 @@
    "bsp_sha256": "bdb7f75b7b736ad813f4a45efcd21cf77066c5b9e9567b62d067577efd08e30a",
    "source": "local reference BSP (naked3.bsp)",
    "rj_enabled": true,
-   "floor_area_k": 1083,
-   "travel_median": 821,
+   "floor_area_k": 1081,
+   "travel_median": 748,
    "inventory_counts": {
     "RA": 1,
     "MH": 1,
@@ -587,8 +587,8 @@
    "bsp_sha256": "91cb3514e5d8ce857163959a484f1eaed01cb062c2f51ae9fc6aafc0e6887e34",
    "source": "nQuake gpl_maps.pk3 (maps/dm4.bsp)",
    "rj_enabled": true,
-   "floor_area_k": 1019,
-   "travel_median": 1042,
+   "floor_area_k": 1012,
+   "travel_median": 1000,
    "inventory_counts": {
     "MH": 1,
     "rockets": 4,

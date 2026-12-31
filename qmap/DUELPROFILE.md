@@ -98,9 +98,9 @@ Measured across the 11 duel-tagged Q2 benchmark maps (`q2duel1`..`8`, `koldduel1
 | `q2duel5` (Mortal Coil) | `2 CA` *(no BA/MH)* | 8 | 1 | n/a | n/a | 1.81s | 3.21s | 3.32s | n/a | n/a | n/a |
 | `q2duel6` (ikdm3) | `BA`, `CA`, `MH` | 5 | 0 | 4.17s | 2.04s | 2.93s | 12.78s | 12.92s | 2/5 (40%) | 8.95s *(8.95s)* | 0.71× |
 | `q2duel7` (Gom Jabbar) | `BA`, `MH`* *(no CA/JA)* | 8 | 2 | 4.62s | 3.21s | 3.05s | n/a | n/a | 5/8 (63%) | n/a | n/a |
-| `q2duel8` (The Rage) | `BA`, `2 CA`, `JA`, `MH` | 8 | 1 | 2.46s | 0.77s | 2.96s | 3.42s | 3.79s | 5/8 (63%) | 2.78s *(2.78s)* | 0.25× |
+| `q2duel8` (The Rage) | `BA`, `2 CA`, `JA`, `MH` | 8 | 1 | 2.50s | 0.77s | 2.96s | 3.42s | 3.79s | 5/8 (63%) | 2.78s *(2.78s)* | 0.25× |
 | `koldduel1` (Bio Rust) | `2 CA`, `JA`, `MH` | 6 | 0 | 3.66s | 2.36s | 2.27s | 3.90s | 4.38s | 5/6 (83%) | 9.46s *(9.46s)* | n/a *(no BA)* |
-| `q2dm1` (The Edge) | `2 CA`, `JA`, `MH` | 10 | 0 | 6.28s | 2.72s | 6.59s | 7.67s | 10.36s | 9/10 (90%) | 4.74s *(4.74s, 2 RJ)* | n/a *(no BA)* |
+| `q2dm1` (The Edge) | `2 CA`, `JA`, `MH` | 10 | 0 | 6.29s | 2.72s | 6.59s | 7.67s | 10.36s | 9/10 (90%) | 4.74s *(4.74s, 2 RJ)* | n/a *(no BA)* |
 | `q2rdm2` (Chastity Belt) | `2 CA`, `MH` | 10 | 1 | 3.31s | 2.15s | 3.80s | 8.62s | 8.66s | 6/10 (60%) | 5.79s *(5.79s, 2 RJ)* | n/a *(no BA)* |
 
 Key Q2 caveats when reading these bands:

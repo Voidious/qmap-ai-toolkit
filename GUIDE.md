@@ -661,37 +661,37 @@ collision hulls alone:
   `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 821–1,139).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 927–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,154–2,352). (`dm2` is omitted from the automated `vprofile` ranges
+  `travel_median` 927–1,777) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,063–2,206). (`dm2` is omitted from the automated `vprofile` ranges
   because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **252–552** | **116–253** *(6 customs: 116–253)* | 61–229 |
+| route height change per 1000 units, item to item | **252–552** | **113–253** *(6 customs: 113–253)* | 61–229 |
 | item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
-| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.8)* | 2.0–4.1 |
-| share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
-| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
-| floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
-| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.50 | 0.17–0.42 |
+| effective levels (64-unit bands) | 3.9–5.2 | **4.3–8.8** *(6 customs: 4.3–7.9)* | 2.0–4.1 |
+| share of floor on the biggest level | 0.28–0.41 | **0.22–0.44** | 0.43–0.78 |
+| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.25 | 0.00–0.32 |
+| floor that can see floor ≥ 64 below it | 0.47–0.63 | 0.24–0.66 | 0.23–0.55 |
+| of what you see, share ≥ 64 above or below | 0.32–0.42 | 0.16–0.50 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
 | teleporters | 2–5 | 2–7 | 0–2 |
 
 **What holds at every scale — and what changes on larger maps:**
-* **No classic puts half its floor on one flat slab:** `dominant_level` stays at **0.22–0.41**
-  across all 15 QW references (0.22–0.37 on the 10 larger classics), while `eff_levels` climbs to
-  **4.3–9.0** on larger maps rather than expanding one flat floor.
+* **No classic puts half its floor on one flat slab:** `dominant_level` stays at **0.22–0.44**
+  across all 15 QW references (0.22–0.44 on the 10 larger classics, with 9 of 10 at 0.22–0.38), while `eff_levels` climbs to
+  **4.3–8.8** on larger maps rather than expanding one flat floor.
 * **Every QW reference uses angled walls (`0.03–0.30`) and active teleporters (`2–7`)**, keeping
   large footprints tight (`skull`: 2,050k floor at `travel_median` 927).
 * **Route height per 1,000u drops naturally with scale:** nine of ten larger classics sit at
-  **116–216** (only `cmt4` reaches `253`), while `route_level_pairs` stays **0.89–0.98** on 8/10.
+  **113–216** (only `cmt4` reaches `253`), while `route_level_pairs` stays **0.89–0.98** on 8/10.
   Don't force duel-scale `>= 250` onto a large map.
 * **Stacked is not vertical.** Strata has the highest stacking (0.32) yet the flattest play
   (route height 61, dominant level 0.56): two slabs with few links. Conversely, `bravado` and
   `spinev2` feel strongly vertical at `stacked_share = 0.07` through open terraces and sightlines
-  (`bravado`: overlook 0.66), while `ultrav` and `e2m2tdm` trade wide overlooks (0.25–0.27) for
+  (`bravado`: overlook 0.66), while `ultrav` and `e2m2tdm` trade wide overlooks (0.24–0.27) for
   tighter compartmentalized fights.
 
 **Targets & reference variance.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"`
@@ -1018,12 +1018,12 @@ Place*) as a negative control makes the failure modes concrete.
   **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
   is rewarding when uncontested yet always contestable on the return climb.
 * **Compact scale, verticality & clean disengage (`vprofile.py --targets --ref duel` + `combatprofile.py --ref duel`):**
-  aim for `travel_median ~820–1,150` (`floor_area_k ~1,083k–1,600k`), `stacked_share ~0.19–0.21`,
-  `eff_levels 3.88–5.15`, `overlook_share 0.46–0.62`, `route_vert_per_1000 251–551`, and `2–5`
+  aim for `travel_median ~750–1,140` (`floor_area_k ~1,081k–1,600k`), `stacked_share ~0.19–0.21`,
+  `eff_levels 3.88–5.15`, `overlook_share 0.47–0.63`, `route_vert_per_1000 252–552`, and `2–5`
   teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
-  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.134`, and `disengage_p90_s <= 1.25 s`.
+  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.135`, and `disengage_p90_s <= 1.24 s`.
   Notice why `dm4` feels oppressive even at `1,019k` sq u: `combatprofile.py` flags it at
-  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.25 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
+  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.24 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
 * **Protect the trailing player's `YA + MH` comeback loop (`duelprofile.py`):** obtainable `YA + MH`
   is what lets an out-of-control player build stack and swing a duel. Across all five classics
   ([`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)), `YA ↔ MH` cycles in
