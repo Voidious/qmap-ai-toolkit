@@ -8855,23 +8855,51 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             self.assertEqual(res_wet['_check']['trapped'], [])
             self.assertEqual(res_wet['_check']['spawn_pairs_cut'], [])
 
-            # Negative control: same low-ceiling steep notch without water disconnects the decks.
-            p_dry = pathlib.Path(td) / 'eq_height_steep_notch_dry_q1.bsp'
-            _write_boxes_room_bsp(
-                p_dry,
-                bounds=(-256, -128, 0, 256, 128, 110),
-                solid_boxes=[
-                    (-256, -128, 0, -28, 128, 48),
-                    (28, -128, 0, 256, 128, 48),
-                ],
-                solid_hulls=[
-                    self._wedge_hull(0, -28, -128, 128, 18, 48),
-                    self._wedge_hull(0, 28, -128, 128, 18, 48),
-                ],
-                spawns=[(-160, 0, 72), (160, 0, 72)],
-            )
-            res_dry = vprofile.profile(str(p_dry), map_json=False, check_only=True)
-            self.assertTrue(res_dry['_check']['spawn_pairs_cut'])
+            # Dry, the same 56u notch is only 24u wide in hull space: a running player crosses it
+            # without jumping under a low ceiling. A 96u-wide, 112u-deep ditch is a real barrier.
+            for hw, z0, zb, expect_cut in ((28, 18, 0, False), (48, -64, -64, True)):
+                with self.subTest(dry_half_width=hw):
+                    p_dry = pathlib.Path(td) / f'eq_height_steep_notch_dry_q1_{hw}.bsp'
+                    _write_boxes_room_bsp(
+                        p_dry,
+                        bounds=(-256, -128, zb, 256, 128, 110),
+                        solid_boxes=[
+                            (-256, -128, zb, -hw, 128, 48),
+                            (hw, -128, zb, 256, 128, 48),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -hw, -128, 128, z0, 48),
+                            self._wedge_hull(0, hw, -128, 128, z0, 48),
+                        ],
+                        spawns=[(-160, 0, 72), (160, 0, 72)],
+                    )
+                    res_dry = vprofile.profile(str(p_dry), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_dry['_check']['spawn_pairs_cut']), expect_cut)
+
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122: dry cannot
+            # run-over uphill (lf > f + 1) or jump (needs 124u headroom), so wet (water z=66)
+            # strictly exercises _add_water_swim_edges()'s f - step_h <= g rule across steep_cols.
+            for wet, expect_cut in ((True, False), (False, True)):
+                with self.subTest(step_notch_wet=wet):
+                    p_step = pathlib.Path(td) / f'step_steep_notch_q1_{wet}.bsp'
+                    _write_boxes_room_bsp(
+                        p_step,
+                        bounds=(-256, -128, 0, 256, 128, 122),
+                        solid_boxes=[
+                            (-256, -128, 0, -28, 128, 48),
+                            (28, -128, 0, 256, 128, 64),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -28, -128, 128, 18, 48),
+                            self._wedge_hull(0, 28, -128, 128, 34, 64),
+                        ],
+                        liquid_boxes=[((-256, -128, 0, 256, 128, 66), -3)] if wet else [],
+                        spawns=[(-160, 0, 72), (160, 0, 88)],
+                    )
+                    res_step = vprofile.profile(str(p_step), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_step['_check']['spawn_pairs_cut']), expect_cut)
+                    if not expect_cut:
+                        self.assertEqual(res_step['_check']['trapped'], [])
 
     def test_overhanging_steep_buttress_does_not_drop_through_solid_q1(self):
         # Upper deck z=160 at x>=64, overhanging steep buttress z=96..160 at x=32..64

@@ -5394,6 +5394,25 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         if len(land_dests) != 1:
                             land_tie = True
                         arc_end = top[1]
+                # A dry V-ditch up to ~64u wide (<= 48u between cell centers) can be run straight
+                # over onto a level or lower deck, so it needs standing headroom only, not jump
+                # headroom. Scope steep_cols to the current floor level so steep slopes in other
+                # stories or below a flat pit/hazard floor don't relax jump headroom.
+                run_over = False
+                if steep_cols and not race_gap_mode and h_dist <= 48.0 and f - step <= lf <= f + 1.0:
+                    run_over = not S1(lx, ly, max(f, lf) + hull_z + 1.0)
+                    if run_over:
+                        for t_ro in range(1, s):
+                            mi_ro, mj_ro = i + di * t_ro, j + dj * t_ro
+                            st_ro = steep_at(mi_ro, mj_ro, f + 1.0)
+                            if st_ro is None or hazard_between(mi_ro, mj_ro, st_ro[0], f + 1.5):
+                                run_over = False
+                                break
+                            mm_ro = floor_at(mi_ro, mj_ro, f + 1.0)
+                            if mm_ro is not None and F[mm_ro] > st_ro[0] + 0.5:
+                                run_over = False
+                                break
+                gap_head = 1.0 if run_over else 24.0
                 entered = False
                 ok = True
                 hit_block = False
@@ -5402,7 +5421,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
                     px, py = cxy_col(mi, mj)
-                    if S1(px, py, f + hull_z + 24):
+                    if S1(px, py, f + hull_z + gap_head):
                         ok = False
                         hit_block = True
                         break

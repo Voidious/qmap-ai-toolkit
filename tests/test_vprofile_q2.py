@@ -2187,7 +2187,42 @@ class TestVprofileQ2(unittest.TestCase):
 
             p_eq_dry = _write_q2_bsp(td, 'q2_eq_steep_notch_dry.bsp', base_eq, ents_eq)
             res_eq_dry = vprofile.profile(str(p_eq_dry), map_json=False, check_only=True)
-            self.assertTrue(res_eq_dry['_check']['spawn_pairs_cut'])
+            # 24u wide in hull space: a running player crosses it dry without jumping.
+            self.assertEqual(res_eq_dry['_check']['spawn_pairs_cut'], [])
+
+            # 96u-wide, 112u-deep dry V-ditch under the same low ceiling remains a real barrier.
+            brushes_wide_dry = _room_shell(-256, -128, -64, 256, 128, 110) + [
+                _solid(-256, -128, -64, -48, 128, 48),
+                _solid(48, -128, -64, 256, 128, 48),
+                _wedge_dir(0, -48, -128, 128, -64, 48),
+                _wedge_dir(0, 48, -128, 128, -64, 48),
+            ]
+            p_wide_dry = _write_q2_bsp(td, 'q2_wide_steep_notch_dry.bsp', brushes_wide_dry, ents_eq)
+            res_wide_dry = vprofile.profile(str(p_wide_dry), map_json=False, check_only=True)
+            self.assertTrue(res_wide_dry['_check']['spawn_pairs_cut'])
+
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122: dry cannot
+            # run-over uphill or jump, so wet (water z=66) strictly tests _add_water_swim_edges()'s
+            # f - step_h <= g rule over steep_cols even with dry V-ditch run_over enabled.
+            base_step = _room_shell(-256, -128, 0, 256, 128, 122) + [
+                _solid(-256, -128, 0, -28, 128, 48),
+                _solid(28, -128, 0, 256, 128, 64),
+                _wedge_dir(0, -28, -128, 128, 18, 48),
+                _wedge_dir(0, 28, -128, 128, 34, 64),
+            ]
+            ents_step = [
+                {'classname': 'worldspawn', 'message': 'q2_step_steep_notch'},
+                {'classname': 'info_player_deathmatch', 'origin': '-160 0 72'},
+                {'classname': 'info_player_deathmatch', 'origin': '160 0 88'},
+            ]
+            for wet, expect_cut in ((True, False), (False, True)):
+                with self.subTest(case='step_steep_notch', wet=wet):
+                    b_s = base_step + ([_solid(-256, -128, 0, 256, 128, 66, contents=water_flags)] if wet else [])
+                    p_s = _write_q2_bsp(td, f'q2_step_steep_notch_{wet}.bsp', b_s, ents_step)
+                    res_s = vprofile.profile(str(p_s), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_s['_check']['spawn_pairs_cut']), expect_cut)
+                    if not expect_cut:
+                        self.assertEqual(res_s['_check']['trapped'], [])
 
 
 if __name__ == '__main__':
