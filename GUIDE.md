@@ -1143,13 +1143,13 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
   Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster around
   **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median
-  ~2,559–3,042`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
+  ~2,440–3,009`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
   — an uncalibrated model estimate, not demo-timed play, though its ~430–490 u/s effective pace
-  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.5×**
-  (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
-  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
+  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.6×**
+  (`~11.6–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
+  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `26.5 s`, `1.45×`). Avoid tiny straight-spine
   runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
-  (`ctf6`: `1.44×`, `7,121u` vs. `4,950u` across a `3.15×`-winding maze around close `1,572u`
+  (`ctf6`: `1.43×`, `7,121u` vs. `4,982u` across a `3.17×`-winding maze around close `1,572u`
   flags). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
   and `ctf2m3` span `eff_levels 3.9–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
   `139–329` — with plenty of room for intentional trade-offs on individual measures.
