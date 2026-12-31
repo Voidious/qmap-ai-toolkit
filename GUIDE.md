@@ -1022,8 +1022,8 @@ Place*) as a negative control makes the failure modes concrete.
   `eff_levels 3.88–5.15`, `overlook_share 0.47–0.63`, `route_vert_per_1000 252–552`, and `2–5`
   teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
   `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.135`, and `disengage_p90_s <= 1.24 s`.
-  Notice why `dm4` feels oppressive even at `1,019k` sq u: `combatprofile.py` flags it at
-  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.24 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
+  Notice why `dm4` feels oppressive even at `1,012k` sq u: `combatprofile.py` flags it at
+  `disengage_p90_s = 3.19 s` (**EXTREME** vs. `0.89–1.24 s`) and `overlook_net_p95 = 0.153` (**HIGH**).
 * **Protect the trailing player's `YA + MH` comeback loop (`duelprofile.py`):** obtainable `YA + MH`
   is what lets an out-of-control player build stack and swing a duel. Across all five classics
   ([`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)), `YA ↔ MH` cycles in
