@@ -4782,8 +4782,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 box=sbox, mask=trace.MASK_PLAYERSOLID,
             )
             if tr_.allsolid or tr_.fraction >= 1.0 or tr_.plane_idx < 0:
-                return None
-            return np.array(tr_.plane_normal, float)
+                return None, None
+            return np.array(tr_.plane_normal, float), np.array(tr_.endpos, float)
     else:
         _q1_orgs = np.zeros((len(roots), 3), np.float64)
         _q1_empty_leaf = np.zeros(1, np.int64)
@@ -4795,7 +4795,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             ))
 
         def _trace_hit_normal(x1_, y1_, z1_, x2_, y2_, z2_):
-            allsolid, _startsolid, frac, _ex, _ey, _ez, hnx, hny, hnz, _dist, pidx, _sflags, _cont = (
+            allsolid, _startsolid, frac, ex, ey, ez, hnx, hny, hnz, _dist, pidx, _sflags, _cont = (
                 trace.q1_box_trace_multi(
                     roots, _q1_orgs, B.cplane, B.cchild, _q1_empty_leaf, False, B.pn, B.pd,
                     float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
@@ -4803,8 +4803,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 )
             )
             if allsolid or frac >= 1.0 or pidx < 0:
-                return None
-            return np.array([hnx, hny, hnz], float)
+                return None, None
+            return np.array([hnx, hny, hnz], float), np.array([ex, ey, ez], float)
 
     def flooded_v_bottom(x_, y_, f_, nx_, ny_, nz_):
         """True if a steep cell beside the crease of a narrow flooded V is waist-deep at the crease.
@@ -5925,21 +5925,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
                     hit_solid = True
-                    land = node_near(nxt[0], nxt[1], pos[2])
-                    if land is not None:
+                    if is_hazard(LC(pos[0], pos[1], pos[2] - feet_probe)):
                         break
-                    if S1(pos[0], pos[1], nxt[2]):
-                        if is_hazard(LC(pos[0], pos[1], pos[2] - feet_probe)):
-                            break
-                        # Came down on a steep (normal.z < 0.7) slope with no floor in reach: slide
-                        # down its face to the foot (matching check.py's _push_land_near()).
-                        n_st = _trace_hit_normal(pos[0], pos[1], pos[2], nxt[0], nxt[1], nxt[2])
-                        if n_st is None or n_st[2] <= 0.0:
-                            if n_st is not None:
-                                v = v - 1.01 * min(0.0, float(v @ n_st)) * n_st
-                            n_st = _trace_hit_normal(pos[0], pos[1], pos[2], pos[0], pos[1], nxt[2])
-                        if n_st is None or not (0.0 < n_st[2] < trace.FLOOR_NORMAL_Z):
-                            break
+                    n_st, end_p = _trace_hit_normal(pos[0], pos[1], pos[2], nxt[0], nxt[1], nxt[2])
+                    s1_down = S1(pos[0], pos[1], nxt[2])
+                    if s1_down and (n_st is None or n_st[2] <= 0.0):
+                        if n_st is not None:
+                            v = v - 1.01 * min(0.0, float(v @ n_st)) * n_st
+                        n_st, end_p = _trace_hit_normal(pos[0], pos[1], pos[2], pos[0], pos[1], nxt[2])
+                    if n_st is not None and 0.0 < n_st[2] < trace.FLOOR_NORMAL_Z:
+                        # Contacted a steep (normal.z < 0.7) slope while falling: keep sliding down
+                        # its face to the foot instead of snapping via node_near() across a hazard.
                         vn = float(v @ n_st)
                         if vn < 0.0:
                             v = v - 1.01 * vn * n_st
@@ -5947,6 +5943,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         if not S1(*out_p):
                             pos = out_p
                         continue
+                    if s1_down and end_p is not None and is_hazard(LC(end_p[0], end_p[1], end_p[2] - feet_probe)):
+                        break
+                    land = node_near(nxt[0], nxt[1], pos[2])
+                    if land is not None or s1_down:
+                        break
                     # Flew into a wall while falling, too high up for a floor in reach: drop down its
                     # face and land at its foot (matching check.py).
                     v[0] = v[1] = 0

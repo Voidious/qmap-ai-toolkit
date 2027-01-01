@@ -372,6 +372,71 @@ class TestVprofileQ2(unittest.TestCase):
                                   submodels=[[_solid(-64, -32, 0, 0, 32, 16)]]))
             self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
 
+    def test_q2_push_steep_slope_narrow_lava_pool_does_not_snap_to_rim(self):
+        # Narrow (<= 48u) lava pools at the foot of a steep buttress must not snap to the adjacent
+        # dry rim via node_near() while the player is still sliding on the slope or already in lava.
+        def _slope(x_foot, x_top, z0, z1, ny0=-192, ny1=192):
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            ln = (dx * dx + dz * dz) ** 0.5
+            nx, nz = (-dz / ln, dx / ln) if dx > 0 else (dz / ln, -dx / ln)
+            lo, hi = float(min(x_foot, x_top)), float(max(x_foot, x_top))
+            return {
+                'mins': (lo, float(ny0), float(z0)), 'maxs': (hi, float(ny1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -lo, 0), ((1.0, 0.0, 0.0), hi, 0),
+                    ((0.0, -1.0, 0.0), -float(ny0), 0), ((0.0, 1.0, 0.0), float(ny1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0), ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), nx * float(x_foot) + nz * float(z0), 0),
+                ],
+            }
+
+        def _run(td, name, extra_world, speed):
+            ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '-400 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '420 0 216'},
+                {'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': str(speed)},
+            ]
+            world = _room_shell(-512, -192, 0, 704, 192, 768) + extra_world
+            p = str(_write_q2_bsp(td, name, world, ents, submodels=[[_solid(-64, -32, 0, 0, 32, 16)]]))
+            return vprofile.build_floor_graph(p)['pad_specs'][0]['status']
+
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                # 48u sunk pool in front of 48u buttress (speed=95): lands inside lava at z=176
+                ('sunk48_b48_s95.bsp', [
+                    _solid(384, -192, 0, 608, 192, 192),
+                    _solid(608, -192, 0, 656, 192, 176),
+                    _solid(656, -192, 0, 704, 192, 192),
+                    _solid(608, -192, 176, 656, 192, 192, contents=trace.CONTENTS_LAVA),
+                    _slope(656, 704, 192, 448),
+                ], 95),
+                # 48u sunk pool with 64u buttress extending into pool floor (x_foot=636, z=176..448)
+                ('sunk48_b64_ext.bsp', [
+                    _solid(384, -192, 0, 592, 192, 192),
+                    _solid(592, -192, 0, 704, 192, 176),
+                    _solid(592, -192, 176, 704, 192, 192, contents=trace.CONTENTS_LAVA),
+                    _slope(636, 704, 176, 448),
+                ], 100),
+                # 32u sunk pool with 48u buttress extending to floor (speed=90 hits slope mid-air)
+                ('sunk32_b48_s90.bsp', [
+                    _solid(384, -192, 0, 624, 192, 192),
+                    _solid(624, -192, 0, 704, 192, 176),
+                    _solid(624, -192, 176, 704, 192, 192, contents=trace.CONTENTS_LAVA),
+                    _slope(656, 704, 176, 448),
+                ], 90),
+                # 32u raised lava strip at buttress foot (x=608..640, z=192..208)
+                ('raised32_b64_s100.bsp', [
+                    _solid(384, -192, 0, 704, 192, 192),
+                    _solid(608, -192, 192, 640, 192, 208, contents=trace.CONTENTS_LAVA),
+                    _slope(640, 704, 192, 448),
+                ], 100),
+            ]
+            for name, extra_world, speed in cases:
+                with self.subTest(case=name):
+                    self.assertNotEqual(_run(td, name, extra_world, speed), 'landed')
+
     def test_q2_high_placed_item_drops_to_floor(self):
         # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.
         brushes = _room_shell(0, 0, 0, 384, 256, 320) + [

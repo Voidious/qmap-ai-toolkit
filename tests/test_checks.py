@@ -9023,6 +9023,41 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             )
             self.assertNotEqual(vprofile.build_floor_graph(str(p_sunk))['pad_specs'][0]['status'], 'landed')
 
+    def test_q1_push_steep_slope_narrow_lava_pool_does_not_snap_to_rim(self):
+        # Q1 parity with Q2: narrow (<= 48u) sunk or raised lava pools at the foot of a steep
+        # buttress must report no_landing_floor instead of snapping onto the adjacent dry rim.
+        with tempfile.TemporaryDirectory() as td:
+            # 48u sunk lava pool in front of 48u buttress (speed=95)
+            p1 = pathlib.Path(td) / 'q1_sunk48_b48_s95.bsp'
+            _write_boxes_room_bsp(
+                p1,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[
+                    (384, -192, 0, 608, 192, 192),
+                    (608, -192, 0, 656, 192, 176),
+                    (656, -192, 0, 704, 192, 192),
+                ],
+                solid_hulls=[self._wedge_hull(656, 704, -192, 192, 192, 448)],
+                liquid_boxes=[((608, -192, 176, 656, 192, 192), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '95'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p1))['pad_specs'][0]['status'], 'landed')
+            # 32u raised lava strip at buttress foot (x=608..640, z=192..208, speed=100)
+            p2 = pathlib.Path(td) / 'q1_raised32_b64_s100.bsp'
+            _write_boxes_room_bsp(
+                p2,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 704, 192, 192)],
+                solid_hulls=[self._wedge_hull(640, 704, -192, 192, 192, 448)],
+                liquid_boxes=[((608, -192, 192, 640, 192, 208), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '100'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p2))['pad_specs'][0]['status'], 'landed')
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileVerticalOpenings(unittest.TestCase):
