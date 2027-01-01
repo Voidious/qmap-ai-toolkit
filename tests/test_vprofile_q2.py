@@ -301,6 +301,59 @@ class TestVprofileQ2(unittest.TestCase):
                                       submodels=[[_solid(x0, 64, 0, x0 + 32, 96, 16)]])
                     self.assertEqual(vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'], 'landed')
 
+    def test_q2_push_onto_steep_slope_slides_to_its_foot(self):
+        # A pad that overshoots a ledge into a steep (normal.z < 0.7) buttress on its back wall comes
+        # down high on the slope: the player slides to the foot, so the ledge stays connected.
+        def _slope(x_foot, x_top, z0, z1, ny0=-192, ny1=192):
+            dx, dz = float(x_top - x_foot), float(z1 - z0)
+            ln = (dx * dx + dz * dz) ** 0.5
+            nx, nz = (-dz / ln, dx / ln) if dx > 0 else (dz / ln, -dx / ln)
+            lo, hi = float(min(x_foot, x_top)), float(max(x_foot, x_top))
+            return {
+                'mins': (lo, float(ny0), float(z0)), 'maxs': (hi, float(ny1), float(z1)),
+                'contents': trace.CONTENTS_SOLID,
+                'sides': [
+                    ((-1.0, 0.0, 0.0), -lo, 0), ((1.0, 0.0, 0.0), hi, 0),
+                    ((0.0, -1.0, 0.0), -float(ny0), 0), ((0.0, 1.0, 0.0), float(ny1), 0),
+                    ((0.0, 0.0, -1.0), -float(z0), 0), ((0.0, 0.0, 1.0), float(z1), -1),
+                    ((nx, 0.0, nz), nx * float(x_foot) + nz * float(z0), 0),
+                ],
+            }
+
+        def _pad(td, name, extra, speed, spawns):
+            ents = [{'classname': 'worldspawn'}] + [
+                {'classname': 'info_player_deathmatch', 'origin': o} for o in spawns
+            ] + [{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': str(speed)}]
+            world = _room_shell(-512, -192, 0, 704, 192, 768) + [_solid(384, -192, 0, 704, 192, 192)] + extra
+            return str(_write_q2_bsp(td, name, world, ents, submodels=[[_solid(-64, -32, 0, 0, 32, 16)]]))
+
+        with tempfile.TemporaryDirectory() as td:
+            for depth, speed in ((48, 95), (48, 100), (64, 85), (64, 100), (96, 90)):
+                with self.subTest(depth=depth, speed=speed):
+                    p = _pad(td, f'slide{depth}_{speed}.bsp', [_slope(704 - depth, 704, 192, 448)], speed,
+                             ('-400 0 24', '420 -160 216'))
+                    spec = vprofile.build_floor_graph(p)['pad_specs'][0]
+                    self.assertEqual(spec['status'], 'landed')
+                    self.assertAlmostEqual(spec['land_pos'][2], 192.0, delta=1.0)
+                    self.assertLessEqual(abs(spec['land_pos'][0] - (704 - depth - 16)), 24.0)
+                    self.assertFalse(vprofile.profile(p, map_json=False, check_only=True)['_check']['spawn_pairs_cut'])
+            # Facing slopes 16u apart at the foot leave no room for the player: still no landing.
+            p = _pad(td, 'wedged.bsp', [_slope(640, 704, 192, 448), _slope(624, 600, 192, 272)], 100, ('-400 0 24',))
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # A steep slope whose foot ends in lava must not slide across the lava onto a dry rim.
+            p = _pad(td, 'lava_foot.bsp', [
+                _slope(640, 704, 192, 448),
+                _solid(448, -192, 192, 640, 192, 224, contents=trace.CONTENTS_LAVA),
+            ], 100, ('-400 0 24', '416 0 216'))
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Flat lava right beside a 47-degree steep slope must not borrow the neighbor's slope normal
+            # and slide across lava onto the dry rim at x <= 512.
+            p = _pad(td, 'flat_lava_near_slope.bsp', [
+                _slope(560, 704, 192, 348),
+                _solid(512, -192, 192, 560, 192, 224, contents=trace.CONTENTS_LAVA),
+            ], 82, ('-400 0 24', '416 0 216'))
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+
     def test_q2_high_placed_item_drops_to_floor(self):
         # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.
         brushes = _room_shell(0, 0, 0, 384, 256, 320) + [

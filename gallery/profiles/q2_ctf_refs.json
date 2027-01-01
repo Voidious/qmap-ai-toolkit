@@ -7,7 +7,7 @@
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "75eeefc9a235defbb8ec25bf3a4c1bc0ab2d3410254e7223d327f1f863bfa0e9",
-  "vprofile.py": "c293d862dc25a7fdae4b8e53bb98159eada5e57e5526a81ce379b15d29923e0a",
+  "vprofile.py": "2288bdb9f88133c25344cd6478c8402fa76d91d914811a601e85fab2a11780c7",
   "ctfprofile.py": "8eac590169aa4af0356bc6c540a8621e780c7fe2eede0e5b92b44699d3f2d664"
  },
  "notes": "Measured with ctfprofile.py (Q2 mode: 300 u/s walk, 150 u/s swim, 0.16 s teleporter hold, ThreeWave grapple 650 u/s straight-line flight to non-sky solid within 64 u of destination + 650 u/s pull, 128 u single-vantage grid) across the five id Software ThreeWave CTF maps (q2ctf1..q2ctf5). Stock q2ctf1..5 omit static item_tech1..4 entities because ThreeWave CTF spawns techs dynamically at deathmatch points when none are placed (60 s respawn).",

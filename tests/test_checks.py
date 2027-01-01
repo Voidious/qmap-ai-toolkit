@@ -8959,6 +8959,55 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                 'Overhanging steep buttress must block drops through its solid volume into sealed lower room',
             )
 
+    def test_q1_push_onto_steep_slope_slides_to_its_foot(self):
+        # Q1 parity with Q2: a trigger_push overshooting a ledge into a steep (normal.z < 0.7)
+        # buttress slides down the face to the ledge foot instead of reporting no landing.
+        def _pad(td, name, extra_hulls, speed, spawns, *, liquid_boxes=()):
+            p = pathlib.Path(td) / name
+            _write_boxes_room_bsp(
+                p,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 704, 192, 192)],
+                solid_hulls=list(extra_hulls),
+                liquid_boxes=list(liquid_boxes),
+                spawns=list(spawns),
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': str(speed)}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            return str(p)
+
+        with tempfile.TemporaryDirectory() as td:
+            for depth, speed in ((48, 95), (64, 100), (96, 90)):
+                with self.subTest(depth=depth, speed=speed):
+                    p = _pad(
+                        td, f'q1_slide{depth}_{speed}.bsp',
+                        [self._wedge_hull(704 - depth, 704, -192, 192, 192, 448)],
+                        speed, [(-400, 0, 24), (420, -160, 216)],
+                    )
+                    spec = vprofile.build_floor_graph(p)['pad_specs'][0]
+                    self.assertEqual(spec['status'], 'landed')
+                    self.assertAlmostEqual(spec['land_pos'][2], 192.0, delta=1.0)
+                    self.assertLessEqual(abs(spec['land_pos'][0] - (704 - depth - 16)), 24.0)
+                    self.assertFalse(vprofile.profile(p, map_json=False, check_only=True)['_check']['spawn_pairs_cut'])
+            # Facing steep slopes 16u apart at the foot leave no hull room: still no landing.
+            p = _pad(
+                td, 'q1_wedged.bsp',
+                [
+                    self._wedge_hull(640, 704, -192, 192, 192, 448),
+                    self._wedge_hull(624, 600, -192, 192, 192, 272),
+                ],
+                100, [(-400, 0, 24)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Steep slope ending in lava must stop as no_landing_floor instead of sliding across lava.
+            p = _pad(
+                td, 'q1_lava_foot.bsp',
+                [self._wedge_hull(640, 704, -192, 192, 192, 448)],
+                100, [(-400, 0, 24), (416, 0, 216)],
+                liquid_boxes=[((448, -192, 192, 640, 192, 224), -5)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileVerticalOpenings(unittest.TestCase):

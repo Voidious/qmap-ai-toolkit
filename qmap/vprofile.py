@@ -4761,8 +4761,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             0.0,
         )
 
-    # Unified player-box clear-segment trace helper for steep slopes, trigger_push, func_plat,
-    # and func_train (Q1 clipnodes or Q2 trace.py)
+    # Unified player-box clear-segment and hit-normal trace helpers for steep slopes,
+    # trigger_push, func_plat, and func_train (Q1 clipnodes or Q2 trace.py)
     if B.is_q2:
         def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
             return bool(_trace_clear_q2(
@@ -4774,12 +4774,37 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
                 bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
             ))
+
+        def _trace_hit_normal(x1_, y1_, z1_, x2_, y2_, z2_):
+            tr_ = tr.box_trace(
+                (float(x1_), float(y1_), float(z1_)),
+                (float(x2_), float(y2_), float(z2_)),
+                box=sbox, mask=trace.MASK_PLAYERSOLID,
+            )
+            if tr_.allsolid or tr_.fraction >= 1.0 or tr_.plane_idx < 0:
+                return None
+            return np.array(tr_.plane_normal, float)
     else:
+        _q1_orgs = np.zeros((len(roots), 3), np.float64)
+        _q1_empty_leaf = np.zeros(1, np.int64)
+
         def _trace_clear_box(x1_, y1_, z1_, x2_, y2_, z2_):
             return bool(_trace_clear1(
                 roots, B.cplane, B.cchild, B.pn, B.pd,
                 float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
             ))
+
+        def _trace_hit_normal(x1_, y1_, z1_, x2_, y2_, z2_):
+            allsolid, _startsolid, frac, _ex, _ey, _ez, hnx, hny, hnz, _dist, pidx, _sflags, _cont = (
+                trace.q1_box_trace_multi(
+                    roots, _q1_orgs, B.cplane, B.cchild, _q1_empty_leaf, False, B.pn, B.pd,
+                    float(x1_), float(y1_), float(z1_), float(x2_), float(y2_), float(z2_),
+                    np.int32(trace.CONTENTS_SOLID),
+                )
+            )
+            if allsolid or frac >= 1.0 or pidx < 0:
+                return None
+            return np.array([hnx, hny, hnz], float)
 
     def flooded_v_bottom(x_, y_, f_, nx_, ny_, nz_):
         """True if a steep cell beside the crease of a narrow flooded V is waist-deep at the crease.
@@ -5901,8 +5926,29 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 if v[2] < 0 and in_push(nxt) is None:
                     hit_solid = True
                     land = node_near(nxt[0], nxt[1], pos[2])
-                    if land is not None or S1(pos[0], pos[1], nxt[2]):
+                    if land is not None:
                         break
+                    if S1(pos[0], pos[1], nxt[2]):
+                        if is_hazard(LC(pos[0], pos[1], pos[2] - feet_probe)):
+                            break
+                        # Came down on a steep (normal.z < 0.7) slope with no floor in reach: slide
+                        # down its face to the foot (matching check.py's _push_land_near()).
+                        n_st = _trace_hit_normal(pos[0], pos[1], pos[2], nxt[0], nxt[1], nxt[2])
+                        if n_st is not None and n_st[2] >= trace.FLOOR_NORMAL_Z:
+                            break
+                        if n_st is None or n_st[2] <= 0.0:
+                            if n_st is not None:
+                                v = v - 1.01 * min(0.0, float(v @ n_st)) * n_st
+                            n_st = _trace_hit_normal(pos[0], pos[1], pos[2], pos[0], pos[1], nxt[2])
+                        if n_st is None or not (0.0 < n_st[2] < trace.FLOOR_NORMAL_Z):
+                            break
+                        vn = float(v @ n_st)
+                        if vn < 0.0:
+                            v = v - 1.01 * vn * n_st
+                        out_p = pos + 0.25 * n_st
+                        if not S1(*out_p):
+                            pos = out_p
+                        continue
                     # Flew into a wall while falling, too high up for a floor in reach: drop down its
                     # face and land at its foot (matching check.py).
                     v[0] = v[1] = 0
