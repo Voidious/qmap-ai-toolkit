@@ -27,9 +27,9 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, TEXTURES defaults [EDGE_TEX, LIQUID_TEX, TELE_*, PLAT/BUTTON/DOOR/SECRET_DOOR_TEX], MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
-                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, off-grid stairs(), clip() / PLAYERCLIP & stairs(..., clip=True),
+                        buttresses, curved walls/curved_stairs()/rotundas/cylinders, axial & diagonal ramps, off-grid stairs(), clip() / PLAYERCLIP & stairs(..., clip=True),
                         aligned one-way & two-way slipgates, tele_pit() [recessed depth & inset=]/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+                        keys/sigils/gates/secret_door/button/triggers/jumppad()/push_volume(), point_light(color=...) overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
@@ -37,24 +37,24 @@ template/               START HERE for a new map
                         MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns, OpenRA2 arena & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
                         ambient_*/target_speaker soundscapes, off-grid stairs() step brushes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate, viewer-right fit/center UVs),
                         aligned slipgates / tele_pit & Q2 tele_pad pads / shared tele_dest entities, SP/episode entities & wiring
-                        warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures/inlays/liquid_meta JSON exports, and 16-unit floor minlight skins
+                        warnings, KTX race_route_start/marker chains, bottom-anchored low rail UVs, off-grid inlays, surface_textures/inlays/liquid_meta/push_meta JSON exports, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, bk_door, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
-  plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
+  plan.py, views.py     top-down plan image (with trigger_push volumes/arrows, race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
-  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping so helper edits invalidate caller caches automatically
-  trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, OpenRA2 per-arena scoping),
+  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping & __main__/__mp_main__ cache-poisoning guard (self-healing shared CLI/spawn caches)
+  trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors with normal.z >= 0.7 dry steep-slope floor filtering & outward normals) for Q2 brush planes and Q1 clipnodes/hull-0
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, trigger_push/push_volume shaft/chain/wall-slide simulation, thin teleporter fallback, synthetic steep-buttress stand-in filtering with slides/low-ledge jumps/sloped-bank swims, OpenRA2 per-arena scoping),
                         liquid checks (lava/slime exclusion, submerged spawns, uncontained vertical liquid faces, misnamed liquid textures / Q2 .wal_json contents),
                         Q1 & Q2 items/spawns (incl. MP spawns vs. brush movers, trigger_hurt & Q2 dmspot pads) / misc_teleporter & tele_pad(), one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
                         arch_door trim protrusion, panel() decal clipping & solid wall backing, sky curtains, cross-team symmetry leaks,
                         leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
                         spawn sightlines, item placement & teleporter-pad/exit overlap, perches, stair (incl. carved-away pre-CLIP step solids) & axial-ramp walkability, invisible floating CLIP floors (> 24u over visual air), diagonal-ramp continuity,
-                        16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
+                        16-unit slots (32x32 hull refinement on angled 'diag' prisms), deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64, incl. kind='stair' curved/half-turn wall-entry, flush rails/bridges & fill()/room gap parity),
                         mover (incl. Q2 g_func.c keys & func_train)/button backing & teleporter enclosure/backing/tele_pit (incl. recessed trigger depth)/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
@@ -65,7 +65,7 @@ qmap/                   shared tools - reuse or extend as needed
                         locked-door bypass detection, bounded multi-key &
                         one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
                         per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
-  pick_spawns.py        spawn solver (Q1 & Q2; excludes movers, trigger_hurt & Q1 tele-runways; Q2 adds 66u headroom & 64x64 dmspot):
+  pick_spawns.py        spawn solver (Q1 & Q2; excludes movers, trigger_hurt, trigger_push volumes / 96u push_volume dests & Q1 tele-runways; Q2 adds 66u headroom & 64x64 dmspot):
                         largest set (--mode max) or duel-scored 5-7 spot set (--mode duel) with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror, Q1 & Q2)
   routes.py             walking & hook/grapple routes and times between flags or any two points (320/460 u/s QW; 300/650 u/s Q2), per run
@@ -85,16 +85,16 @@ qmap/                   shared tools - reuse or extend as needed
   pak.py                stdlib-only Q1/Q2 PACK (.pak) reader/writer & GAME=q2 drop-in <NAME>.pak packager (maps/<NAME>.bsp, textures/<TEXSET>/*.png omitting .wal_json, local custom env/<SKY>*)
   episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
                         start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
-  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, OpenRA2 per-arena scoping, traps, MP spawns vs. brush movers/dmspot/trigger_hurt, narrow
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: normal.z >= 0.7 dry steep-slope floor filtering with downhill slides, low-ledge jumps, dry V-ditches & submerged steep banks/flooded V-channels; connectivity, OpenRA2 per-arena scoping, traps, MP spawns vs. brush movers/dmspot/trigger_hurt, narrow
                         passages, deceptive 38..56u sub-hull vertical openings, invisible floating CLIP/PLAYERCLIP floors (> 24u over visual air), blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
-                        plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
+                        plus JSON-backed push-pad/shaft/chain landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
-                        per-skill/run-off/order-timing/wiring checks, arena deep horizontal drop-offs & hazard-floor slab guards, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
-                        opt-in Q2 --double-jump, & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
+                        per-skill/run-off/order-timing/wiring checks, arena deep horizontal drop-offs & hazard-floor slab guards, water swim edges, Q1/Q2 func_plat lifts, vertical trigger_push shaft step-offs/chains/active-push sliding, Q2 func_train edges,
+                        opt-in Q2 --double-jump, & opt-in --rj routing & high-ground counterability, verticality, advisory shape (footprint_fill, headroom_*) & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
   ctfprofile.py         compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38) CTF route-independence
                         diagnostics: walk (hook-off) & grapple (hook-on; ThreeWave Q2 650/650 u/s) flag routes,
-                        LOS-separated lanes, single-vantage chokes, flag exits, Q2 techs (gallery/profiles/q2_ctf_refs.json)
+                        LOS-separated lanes, single-vantage chokes, flag exits, advisory shape passthrough, Q2 techs (gallery/profiles/q2_ctf_refs.json)
   duelprofile.py, DUELPROFILE.md   compiled BSP29 (QW) & BSP38 (Q2) duel spawn vulnerability (1,000u QW / 1,080u Q2 sound/LOS & RA/MH or BA/MH
                         interception), out-of-control recovery & race margin, and YA+MH / CA+MH comeback loop vs.
                         top-armor dominant overlook (classic bands in gallery/profiles/duel_refs.json & q2_duel_refs.json)
@@ -257,73 +257,118 @@ guidance is read too conservatively:
   topologies and mid-map cross-connections.
 
 **What "fresh" means — and what it doesn't.** Freshness lives in designing deliberately from
-scratch — how the spaces connect, where the levels sit, how routes loop, and each room's visual
-and architectural identity — rather than sleepwalking into a copy-pasted template or the safest
-metric-pleasing archetype. It does **not** mean banning proven building blocks *or* broad layout
-archetypes (hub + satellites, central court, cruciform hall, twin forts, multi-arc loop) just
-because an earlier map in `gallery/GALLERY.md` used one. Hubs, balconies, loops, broad stairs,
-high ground with two ways up, low routes with cover, and contested powerup rooms are the vocabulary
-of every good map, and two maps sharing a broad form can play completely differently once their
-elevations, sightlines, and focal spaces differ. At the same time, don't play it so safe that
-every concept looks like a minor variation on the same proven formula: creative risks, unfamiliar
-spatial forms, and deliberate metric trade-offs (see *Reference variance & deliberate metric
-trade-offs* below) are welcome as long as the layout still plays cleanly.
+scratch — how spaces connect, where levels sit, how routes loop, and each space's silhouette —
+rather than sleepwalking into a copy-pasted room plan or the safest metric-pleasing archetype.
+Proven vocabulary (hubs, galleries, loops, broad stairs, two-way high ground, covered low routes)
+belongs in every good map; two maps sharing a broad form play completely differently once their
+elevations, sightlines, and focal spaces differ. Creative risks and deliberate metric trade-offs
+(see *Targets & reference variance* below) are welcome whenever the layout plays cleanly.
 
 **The concept step:**
-1. Skim the gallery (`gallery/GALLERY.md`) as reference for what has worked well (and its height
-   profiles) — not as a blacklist of off-limits layouts.
-2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** — not
-   minor variations of one room plan. (If the human already brought a specific layout or wants to
-   co-design hands-on, sketch and refine that concept in plan and section instead of forcing
-   unrelated alternatives.) Avoid repeating an earlier map's room-by-room layout out of habit or
-   falling back on the default habits noted above. Ask: where is the high ground, where is the low
-   ground, how many loops, what is the middle (a hall? solid? a courtyard? a canyon? a shaft? no
-   center room at all?), where do players meet first, and what deliberate twist or metric trade-off
-   gives each concept its own feel?
+1. Skim `gallery/GALLERY.md` as reference for what worked (and its height profiles) — not as a
+   blacklist.
+2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** (or refine
+   the human's own concept directly if they brought one). Ask: where is the high ground, where is
+   the low ground, what is the outer outline (L, horseshoe, offset wings, twin-hub, terraced
+   canyon — not packed rectangles), what is in the middle (solid void? canyon? shaft? no center
+   room at all?), and what deliberate trade-off gives each concept its own feel?
 3. Measure before drawing conclusions: route lengths (`routes.py` on a quick blockout, or grid
-   distance on the sketch), likely longest sightlines.
-4. Present all three as **equally viable choices** — do not label one "Recommended" or "(Default)"
-   unless the human asks for a pick. For each option, summarize in a line or two what gives it a
-   distinct identity (pacing, sightlines, vertical rhythm, intentional metric trade-offs, or mood)
-   and what classic (if any) it riffs on so the human can choose purely on preference.
+   distance on the sketch) and longest sightlines.
+4. Present all three as **equally viable choices** — never label one "Recommended" or "(Default)"
+   unless asked — with a 1–2 line summary of each option's identity and classic touchstone (if any).
 
-**Skeletons worth exploring** *(seeds, not a menu — invent new forms, combine ideas, or revisit a
-gallery archetype with a fresh elevation plan rather than picking the first three bullets)*:
+**Skeletons worth exploring** *(seeds, not a menu — invent or combine forms freely)*:
+* **Offset wings / L or horseshoe:** two or three staggered combat wings joined by multi-level
+  links, leaving solid void in the middle — low footprint fill, natural spawn breaks, no center
+  room.
 * **Twin-hub dumbbell / figure-8:** two distinct arenas joined by staggered multi-level connectors
-  or two loops sharing a junction — no single dominant center room.
+  or two loops sharing a junction.
 * **Terraced canyon / stepped hillside:** a directional elevation cascade across 4–6 broad
-  terraces, ledges, and underpasses with light stacking (like `bravado` or `spinev2`), trading low
-  `stacked_share` for crisp tiered sightlines and dramatic silhouette.
-* **Vertical tower / shaft:** a tight footprint wrapped around a multi-storey atrium, well, or
-  spiral core with combat rooms opening off at staggered heights and drops, lifts, or teleporters
-  linking tiers.
-* **Three-wing cloverleaf / tri-node loop:** three distinct combat spaces arranged in a triangle or
-  offset Y with overlapping upper and lower bypasses — no central arena at all.
-* **Split street / fortress trench network:** an exterior courtyard, canal, or sunken lane flanked
-  by asymmetrical buildings, rooftops, and tight interior cut-throughs (closer to `dm3`, `e1m2`, or
-  `ultrav`'s compartmentalized fights than a concentric ring).
-* **One great hall broken by bold structure:** a cathedral, foundry, or cavern split by angled
-  piers, suspended decks, and undercrofts (like Crucible) rather than perimeter satellite rooms.
-* **Ring of rooms round an open court / bridged hub:** perimeter galleries and combat rooms circling
-  a central court or bridged atrium (such as Agora).
+  terraces, ledges, and underpasses with light stacking (like `bravado` or `spinev2`).
+* **Vertical tower / shaft:** a compact footprint around a multi-storey well or spiral core with
+  combat spaces opening off at staggered heights via drops, lifts, or teleporters.
+* **Three-wing cloverleaf / split street / fortress trench:** three rooms in an offset Y, or an
+  exterior courtyard/canal flanked by asymmetrical buildings and tight interior cut-throughs
+  (closer to `dm3`, `e1m2`, or `ultrav`).
+* **One great hall broken by bold structure / ring round a court:** a cathedral or foundry split
+  by angled piers and suspended decks (Crucible), or perimeter galleries round a court (Agora;
+  at most one of three concepts).
 * **Diagonal, octagonal, or stacked-slab twists:** angled halls, `rotunda` chambers, or linked
   stacked decks (Strata's light wells).
 
-**Starting from a copy anchors you.** Start a new map's layout from `template/` (an empty demo) —
-not by copying the previous map's room coordinates. Reuse techniques and custom primitives freely
-(look up how Circuit makes strips follow stairs, not where its rooms are), or write a fresh
-generator altogether when a concept wants one.
+**Starting from a copy anchors you.** Start from `template/` (an empty demo) — not by copying the
+previous map's coordinates. Reuse techniques freely, or extend `_core.py` / `_out.py` when a
+design outgrows existing primitives (see section 4, *Extending the toolkit*).
 
-**Extend the core when the design needs it.** Things added during these maps, each because a
-design wanted it: mirror symmetry, light strips that follow stairs, floor and ceiling inlays,
-picture panels, a sky oculus, columns with bases and capitals, hook-only perches, teleporters,
-jump pads, liquids, team colours by half, stratified walls, signs, true ramps, angled walls
-(chamfers, diagonal walls, octagonal pillars), overhang architraves, exposed-ramp veneers,
-sloped/gabled/vaulted ceilings with lamp-placement awareness, arched doorways, overhead trusses,
-wall buttresses/corbels, curved walls/rotundas/circular columns with continuous Valve 220 UV
-wrapping, diagonal/elevated ramps, reusable slipgates, lifts, and button-operated doors. More
-complex trains and scripted moving machinery still need map-specific work (see section 4,
-*Extending the toolkit*).
+### Shape one unified 3D space, don't pack room boxes
+
+Comparing 23 classic Q1/Q2 maps against 57 toolkit maps exposed two layout habits that show up in
+plan and section even on vertical maps:
+
+| shape measure (design survey) | 23 classics, median | 57 of our maps, median |
+|---|---|---|
+| `footprint_fill` (floor footprint / XY bounding box) | **0.49** (0.26–0.63) | **0.68** (0.47–0.97) |
+| `headroom_p25` (25th-percentile floor-to-ceiling height) | **128u** | **192u** |
+| `headroom_ratio` (`headroom_p90 / headroom_p25`) | **3.05** | **2.18** |
+
+`vprofile.py --targets` prints `footprint_fill`, `headroom_p25`, `headroom_p50`, `headroom_p90`,
+and `headroom_ratio` as **advisory (`info`)** values next to each pool's reference range — never
+as pass/fail checks. Don't game `footprint_fill` with dead-end tails; use these numbers to catch
+when a layout has collapsed into packed medium-height boxes:
+
+* **Carve shared multi-level volumes with open-fronted galleries instead of walled rooms joined by
+  `door=True` tunnels.** Carve tall primary spaces first (`384–640u`), carve `128u`-tall galleries
+  directly open onto them, and hang interior decks (`fill(..., z-16, z, None)`) rather than
+  sealing every zone behind `64u` walls and doorways.
+* **Use an irregular outline (L, horseshoe, offset wings).** One big rectangular box shares height
+  but packs its bounding rectangle (`footprint_fill` ~0.70–1.00). Offset wings, L-shapes, or
+  horseshoes keep `footprint_fill` in the classic ~0.45–0.55 range and break cross-map sightlines
+  without falling back on a central hall ringed by galleries (which is already overused).
+* **Build tight-to-tall headroom contrast.** Run `128u`-tall links and open-fronted galleries
+  directly into `384–640u` spaces (`headroom_ratio` ~3–5×) so transitions feel compressed then open.
+* **Use what already works in `template/`:**
+  * `strip=10**6` (or `WALL_GRAMMAR='ashlar'` / `'ribbed'`) turns off the default `z0 + 144` light
+    strip so `128u` galleries and links stay clean instead of pushing ceilings up to 192u+.
+  * `primary=True` on a theme's main tall `carve()` pins `ZONE_FLOOR` (and auto-defaulted wall
+    bands/grammar) regardless of carve order so one theme can span multiple tiers cleanly without
+    tripping `zone_floor_warnings()`.
+  * `diag_ramp(..., thick=16, apron='both')` builds suspended angled ramps you can walk under
+    (keep `>= 64u` clearance below; at 45° and `128u` wide, place each end centre `~45u` from the
+    deck edge).
+
+**Worked example** (drop into `template/_layout.py` and clear `template/_items.py` — offset
+wings, `0/128/256` tiers, `128u` open galleries, angled
+`diag_ramp(..., thick=16, apron='both')`, and a `128u` link into `448u`/`512u` halls; leak-free,
+passes `check.py` and `vprofile.py --check`, `footprint_fill = 0.47`, `headroom = 128/240/512`,
+`ratio = 4.0`):
+
+```python
+carve((-512, -128, -192, 576), 0, 448, 'hall', primary=True, strip=10**6) # 448u west hall
+carve((-640, -64, -512, 448), 128, 256, 'hall')                           # 128u open-fronted gallery
+stairs(-512, -64, -384, 192, 'y', 0, 128, clip=True)                      # 0 -> 128
+fill((-512, 192, -384, 256), 112, 128, None)                              # 128 landing (open below)
+fill((-512, 448, -192, 576), 240, 256, None)                              # 256 upper deck
+diag_ramp(-467, 301, -365, 403, 128, 128, 256, thick=16, apron='both')    # 45° suspended (~45u inset)
+carve((-192, -128, 192, 0), 0, 128, 'hall')                               # tight 128u link -> tall halls
+carve((192, -512, 512, 128), 0, 512, 'east', primary=True, strip=10**6)   # 512u east hall
+carve((512, -384, 640, 128), 128, 256, 'east')                            # 128u open-fronted gallery
+stairs(384, -448, 512, -192, 'y', 0, 128, clip=True)                      # 0 -> 128
+fill((384, -192, 512, -128), 112, 128, None)                              # 128 landing into gallery
+carve((512, -128, 640, 128), 128, 384, 'east')                            # stair well 128 -> 256
+stairs(512, -128, 640, 128, 'y', 128, 256, base=128, clip=True)
+carve((192, 128, 640, 256), 256, 384, 'east')                             # 128u upper gallery (256)
+carve((-192, 128, 192, 256), 256, 384, 'hall')                            # 128u upper bridge (256)
+fill((-320, 128, -192, 448), 240, 256, None)                              # open-fronted 256 catwalk
+room_lamps((-512, -128, -192, 576), 448, step=256, value=480)
+room_lamps((192, -512, 512, 128), 512, step=256, value=500)
+for _r, _c in (((-640, -64, -512, 448), 256), ((-192, -128, 192, 0), 128),
+               ((512, -384, 640, 128), 256), ((-192, 128, 640, 256), 384)):
+    room_lamps(_r, _c, step=256, value=300)
+spawn(-256, 512, 256, 270, 'w_hi')
+spawn(-448, 512, 0, 270, 'w_lo')
+spawn(256, -448, 0, 90, 'e_lo')
+spawn(64, 192, 256, 180, 'e_hi')
+```
 
 ### Landmarks, silhouettes, and instant room identity (<0.5s)
 
@@ -613,154 +658,85 @@ spatial, acoustic, or visual idea, not as a new box to tick in every map.
 `vprofile.py` measured all nine against **two classic QuakeWorld reference pools** from their
 collision hulls alone:
 * **Five compact / duel classics** (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`;
-  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 821–1,139).
+  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 748–1,139).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 933–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,165–2,352). (`dm2` is omitted from the automated `vprofile` ranges
+  `travel_median` 927–1,777) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,063–2,206). (`dm2` is omitted from the automated `vprofile` ranges
   because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **252–552** | **116–253** *(6 customs: 116–253)* | 61–229 |
+| route height change per 1000 units, item to item | **252–552** | **113–253** *(6 customs: 113–253)* | 61–229 |
 | item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
-| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.8)* | 2.0–4.1 |
-| share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
-| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
-| floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
-| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.50 | 0.17–0.42 |
+| effective levels (64-unit bands) | 3.9–5.2 | **4.3–8.8** *(6 customs: 4.3–7.9)* | 2.0–4.1 |
+| share of floor on the biggest level | 0.28–0.41 | **0.22–0.44** | 0.43–0.78 |
+| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.25 | 0.00–0.32 |
+| floor that can see floor ≥ 64 below it | 0.47–0.63 | 0.24–0.66 | 0.23–0.55 |
+| of what you see, share ≥ 64 above or below | 0.32–0.42 | 0.16–0.50 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
 | teleporters | 2–5 | 2–7 | 0–2 |
 
 **What holds at every scale — and what changes on larger maps:**
-* **No classic puts half its floor on one flat slab.** Across all 15 reference maps (compact and
-  large alike), `dominant_level` stays at **0.22–0.41** — and across all 10 larger classics it
-  never exceeds **0.37** (0.29–0.37 on the six customs; 0.22–0.37 on the four 4v4 TDM legends).
-  Our early maps sat at 0.43–0.78 because they treated one main floor as the default and hung side
-  trips off it.
-* **Larger maps add *more* elevation bands, not wider flat slabs.** Effective levels climb from
-  3.9–5.2 on the compact classics to **4.3–7.8** on the six larger customs (`skull` 6.02,
-  `schloss` 6.67, `cmt4` 7.80) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
-* **Every reference map uses angled walls (`0.03–0.30`) and active teleporters (`2–7`).**
-  Teleporters are also what keep larger multi-level footprints tight to traverse (`skull` has
-  2,050k sq units of floor yet plays at `travel_median` 933).
-* **Route height change per 1,000 units drops naturally with horizontal scale.** Only `cmt4` (`253`,
-  with vertical water shafts) reaches the bottom of the duel cohort's `≥ 252`: height span grows
-  slowly (~270–688 units) while horizontal travel between pickups roughly doubles, so the other nine
-  larger classics sit at **116–216** (`bravado` 216, `e1m2` 210, `skull` 208, `schloss` 194, `cmt3`
-  187, `dm3` 180, `spinev2` 133, `e2m2tdm` 128, `ultrav` 116). Crucially, **`route_level_pairs`
-  stays high (0.89–0.98 on 8 of 10)**: routes still change level on almost every item trip, just
-  over longer horizontal runs. Do not force duel-scale `≥ 250` onto a large map.
-* **Stacking and overlooks depend on architectural style.** `bravado` and `spinev2` both have
-  `stacked_share = 0.07` and still feel strongly vertical through terraced levels and sightlines
-  (`bravado`: `overlook 0.66`, `cross_sight 0.38`, `eff_levels 4.30`), while open/atrium-linked
-  larger maps (`skull` 0.56/0.50, `schloss` 0.49/0.37, `dm3` 0.43/0.29, `cmt3` 0.46/0.29) keep
-  high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.27/0.17,
-  `cmt4` 0.38/0.30) trade wide sightlines for tighter compartmentalized fights.
+* **No classic puts half its floor on one flat slab:** `dominant_level` stays at **0.22–0.44**
+  across all 15 QW references (0.22–0.44 on the 10 larger classics, with 9 of 10 at 0.22–0.38), while `eff_levels` climbs to
+  **4.3–8.8** on larger maps rather than expanding one flat floor.
+* **Every QW reference uses angled walls (`0.03–0.30`) and active teleporters (`2–7`)**, keeping
+  large footprints tight (`skull`: 2,050k floor at `travel_median` 927).
+* **Route height per 1,000u drops naturally with scale:** nine of ten larger classics sit at
+  **113–216** (only `cmt4` reaches `253`), while `route_level_pairs` stays **0.89–0.98** on 8/10.
+  Don't force duel-scale `>= 250` onto a large map.
+* **Stacked is not vertical.** Strata has the highest stacking (0.32) yet the flattest play
+  (route height 61, dominant level 0.56): two slabs with few links. Conversely, `bravado` and
+  `spinev2` feel strongly vertical at `stacked_share = 0.07` through open terraces and sightlines
+  (`bravado`: overlook 0.66), while `ultrav` and `e2m2tdm` trade wide overlooks (0.24–0.27) for
+  tighter compartmentalized fights.
 
-**Stacked is not vertical.** Strata stacks more floor than any classic (0.32 of the footprint has
-a floor over or under it) and is still the flattest map to *play* (route height 61, dominant level
-0.56, 2.5 effective levels): two big slabs, each crossed on its own level, a few links between
-them. What counts is how often a route climbs or drops and what you see above and below you, not
-how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
-hook back up) were the feature the group singled out.
+**Targets & reference variance.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"`
+(`VPROFILE=0` skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` (QW: `duel` at
+`travel_median <= 1160`, else `large`; Q2: `q2duel` at `<= 1500`, else `q2dm` from
+`gallery/profiles/q2_refs.json`). Pin via `REF` in `_core.py` or `VPROFILE_REF=...` when a compact
+CTF/CA or medium Q2 TDM map wants another pool.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
-skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
-for compact QW maps (`travel_median <= 1160`) and `--ref large` for larger QW CA, 4v4 TDM, and CTF
-maps (`travel_median > 1160`), or on Quake 2 BSP38 picks `--ref q2duel` (`travel_median <= 1500`)
-and `--ref q2dm` (`travel_median > 1500`) from `gallery/profiles/q2_refs.json`. Note that `auto`
-chooses strictly by game and travel-distance size, not game mode, so compact CTF/CA maps on QW
-(`travel_median <= 1160`) select `duel` and medium DM/TDM maps on Q2 (`travel_median <= 1500`)
-select `q2duel` unless pinned. You can pin a pool per map via
-`REF = 'duel' | 'large' | 'q2duel' | 'q2dm' | 'auto'` in `_core.py`, override it on the command
-line via `VPROFILE_REF=large bash build.sh` (or `VPROFILE_REF=q2dm`), or invoke
-`vprofile.py map.bsp --targets --ref duel|large|q2duel|q2dm|auto` directly (direct CLI invocations
-default to `--ref duel` on QW and `--ref q2duel` on Q2). Treat all reference tables as
-**diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
-report where a map sits, and never add token
-teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
-plays without item incentives, so item-route height cannot validate CA circulation on its own.
+Each `--targets` row is a **small-sample min–max** (5 QW duel, 10 QW large, 9 Q2 duel, 3 Q2 DM),
+plus the **advisory** `footprint_fill` / `headroom_*` lines (`info` only, never pass/fail). Treat
+them as **diagnostics, never release gates or a 9/9 checklist** — never add token teleporters or
+move good items just to clear a `LOW`/`HIGH` label (and remember CA plays without item incentives):
+* **QW duel (5):** `dapak12` sets the low/worse edge on 5/9 bands (leaning on 5 teleporters);
+  `stacked_share` clusters at `0.19–0.21` (so `0.18` prints `LOW`); `ztndm3` is nearly orthogonal
+  (`angled_walls 0.03`); `naked3` spikes to `route_vert_per_1000 552`.
+* **QW large (10) & CTF:** wide spreads (`stacked_share 0.07–0.25`, `overlook_share 0.24–0.66`,
+  `angled_walls 0.03–0.30`); 3 of 4 playable Threewave classics (`ctf1`, `ctf5`, `ctf2m3`) miss
+  `large_refs` on 1–2 rows (`ctf5`/`ctf2m3` `dominant_level 0.51`; `ctf1` `angled_walls 0.0`,
+  `teleporters 1`).
+* **Quake 2 (`q2_refs.json`):** `q2duel` spans unstacked `q2duel4` (`stacked_share 0.0`) to
+  `q2duel8` (`eff_levels 5.69`) and accepts all three `q2dm` maps. In `q2dm`, **`q2dm3` is a weak
+  anchor** (`travel_p90/median 3.66`, only 5 key items placed, yet sets the low/worse edge on 6/10
+  bands) — compare 4v4 TDM layouts against `q2dm1` and `q2rdm2` directly.
 
-**Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
-each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
-classics for `--ref large`, 9 Q2 duel references for `--ref q2duel`, 3 Q2 DM/TDM references for
-`--ref q2dm`). On a small sample, one map often sets a tight boundary — for
-example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
-happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
-classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, `ctf_refs.json`, and
-`q2_refs.json`, beloved
-classics routinely trade off individual measures for a clear spatial identity:
-* **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
-  `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
-  252`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
-  `angled_walls` (`0.03`, nearly orthogonal) and `teleporters` (`2`) while leading on `eff_levels`
-  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`552` vs. `252–302`).
-* **10 larger classics:** spreads across the pool are wide by design — `stacked_share` spans
-  `0.07–0.26` (**3.7×** — `bravado` and `spinev2` feel vertical through open terraces with almost no
-  stacking), `overlook_share` spans `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide
-  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.17–0.50` (**2.9×**),
-  `eff_levels` spans `4.30–8.97` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
-  `angled_walls` spans `0.03–0.30` (**10×**).
-* **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
-  full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
-  fall on the low/worse side of `large_refs` on **1–2 metrics** (`ctf5` and `ctf2m3` sit at
-  `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
-  `eff_levels 3.88`), while `ctf2m1` itself sits above `large_refs` on
-  `stacked_share` (`0.34`) and `teleporters` (`12`).
-* **Quake 2 reference pools (`q2_refs.json`):** the 9-map `q2duel` pool spans wide structural
-  diversity (from unstacked `q2duel4` at `stacked_share 0.0` and flatter `q2duel6` at `eff_levels
-  2.45` / `dominant_level 0.57` up to `q2duel8` at `eff_levels 5.69` / `travel_median 1451`), and
-  accepts all three `q2dm` references with no flags. In the 3-map `q2dm` pool (`q2dm1`, `q2dm3`,
-  `q2rdm2`), **`q2dm3` (The Frag Pipe) is a weak anchor**: its `travel_p90 / travel_median` ratio is
-  `3.29` (`4234u` vs. `1287u`, compared to `1.57–2.32` across every other Q2 reference) and
-  `vprofile.py` places only 5 of its key items, yet it sets the low/worse edge on **6 of 10** `q2dm`
-  metrics (`eff_levels 2.94`, `dominant_level 0.52`, `overlook_share 0.29`, `cross_level_sight 0.15`,
-  `route_vert_per_1000 71`, `route_level_pairs 0.57`). Treat `q2dm` lower bounds as loose floors and
-  compare against `q2dm1` and `q2rdm2` directly when tuning 4v4 TDM layouts.
+**Use that freedom deliberately.** When a concept intentionally leans high or low on 1–2 metrics
+(e.g., low stacking on a terraced hillside, tighter overlooks in a close-quarters fortress, or
+near-orthogonal masonry), **state what the trade-off buys in play** rather than contorting
+geometry to erase a label. Give high ground a local spatial counter (short break of LOS, sheltered
+underpass, second approach, or drop interception).
 
-**Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
-Compromising on one metric — or a small number of them — is often *how* a layout achieves a
-distinct feel: e.g., going low on `stacked_share` (`0.05–0.12`) for an open terraced hillside,
-lower on `overlook_share` / `cross_level_sight` for a tight close-quarters fortress, slightly
-higher or lower on `eff_levels` to sharpen a two-tier contrast or a towering vertical shaft, fewer
-teleporters (`0–1`) on a compact ramp-and-drop arena, or near-orthogonal masonry (`angled_walls`
-near `0.03`) when the architecture wants clean classical lines. Stay broadly grounded across most
-metrics, and when a concept intentionally leans high or low on 1–2 of them, **say so explicitly**
-(what the trade-off buys in play) instead of contorting the geometry to erase a `LOW` or `HIGH`
-label.
+**Techniques the classics use** *(mix to fit the concept)*:
+1. **Stagger key items across levels**, with two ways up to each (one fast/exposed, one covered).
+2. **Many medium levels (48–128u steps)** — terraces, sunken basins, raised decks — not two slabs.
+3. **Vertical sightlines where the space wants them** (open-fronted galleries, floor wells, low
+   walls) or tighter compartments for ambush pacing.
+4. **Links inside spaces, not just between them:** ramps, suspended `diag_ramp(..., thick=16)`
+   runs, broad stairs, one-way drops, jump-ups (≤ 44 standing), and pads.
+5. **Teleporters** (2–5 compact, 2–7 large, 0–12 CTF) mixing one-way vertical escapes and two-way
+   `tele_pair()` links (each pair counts as 2 `trigger_teleport` entities).
+6. **Non-box geometry** where architecture wants it: chamfers, diagonal walls/ramps, curved walls,
+   `rotunda` chambers, circular columns, arches, sloped/gabled/vaulted ceilings, trusses, buttresses.
 
-**Give high ground a spatial counter.** Verticality works best when an upper advantage has a local
-answer built into the fighting space: a short turn out of sight, a sheltered route passing
-underneath, a second approach from another angle, or a drop that trades height for a faster
-interception. Design a few concrete combat situations (attack, retreat, pursuit, counter) in plan
-and section rather than chasing height statistics in the abstract.
-
-**Techniques the classics use** *(mix and match to fit the concept — no map needs all six)*:
-1. **Put the items at different heights** so item-to-item runs climb or drop. Key items on their
-   own levels, with two ways up to each (one fast and exposed, one slow and covered).
-2. **Many medium levels, not two slabs.** Steps of 48–128 between floors: terraces, ledges,
-   sunken pits, raised walkways inside a room to break up any single dominant flat slab.
-3. **Vertical sightlines where the space wants them.** Balconies, windows, holes in floors, low
-   walls and railings let players read fights above and below them (or trade wide overlooks for
-   tighter compartmentalized rooms when the concept calls for closer ambush pacing).
-4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
-   (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical and cross-map links where the mode suits (2–5 in the compact
-   classics, 2–7 in the larger classics, 0–12 in the CTF set) — mixing **one-way** portals
-   (asymmetric vertical escapes / commitments) and **two-way** pairs (`tele_pair()`, fast
-   bidirectional links used in 5 of 6 duel classics plus `spinev2`, `dm6`, and `ctf2m1`; each
-   two-way pair counts as 2 `trigger_teleport` entities in `vprofile.py`).
-6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
-   chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
-   arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
-
-**Section first.** Sketch a concept in section before the plan, and check every blockout with
-`section.py` (side-on slices) and `iso.py` (an isometric cutaway per level); `gallery/profiles/`
-shows Strata's two slabs at a glance. If every section looks like a layer cake, the routes will run
-along the layers.
+**Section first.** Sketch in section before the plan, and check every blockout with `section.py`
+and `iso.py` (see `gallery/profiles/` for Strata's two-slab section). If every section reads like a
+layer cake, routes will run along the layers.
 
 ### Item economy and relative placement
 
@@ -1042,12 +1018,12 @@ Place*) as a negative control makes the failure modes concrete.
   **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
   is rewarding when uncontested yet always contestable on the return climb.
 * **Compact scale, verticality & clean disengage (`vprofile.py --targets --ref duel` + `combatprofile.py --ref duel`):**
-  aim for `travel_median ~820–1,150` (`floor_area_k ~1,083k–1,600k`), `stacked_share ~0.19–0.21`,
-  `eff_levels 3.88–5.15`, `overlook_share 0.46–0.62`, `route_vert_per_1000 251–551`, and `2–5`
+  aim for `travel_median ~750–1,140` (`floor_area_k ~1,081k–1,600k`), `stacked_share ~0.19–0.21`,
+  `eff_levels 3.88–5.15`, `overlook_share 0.47–0.63`, `route_vert_per_1000 252–552`, and `2–5`
   teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
-  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.134`, and `disengage_p90_s <= 1.25 s`.
-  Notice why `dm4` feels oppressive even at `1,019k` sq u: `combatprofile.py` flags it at
-  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.25 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
+  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.135`, and `disengage_p90_s <= 1.24 s`.
+  Notice why `dm4` feels oppressive even at `1,012k` sq u: `combatprofile.py` flags it at
+  `disengage_p90_s = 3.19 s` (**EXTREME** vs. `0.89–1.24 s`) and `overlook_net_p95 = 0.153` (**HIGH**).
 * **Protect the trailing player's `YA + MH` comeback loop (`duelprofile.py`):** obtainable `YA + MH`
   is what lets an out-of-control player build stack and swing a duel. Across all five classics
   ([`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)), `YA ↔ MH` cycles in
@@ -1167,13 +1143,13 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
   Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster around
   **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median
-  ~2,559–3,042`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
+  ~2,440–3,009`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
   — an uncalibrated model estimate, not demo-timed play, though its ~430–490 u/s effective pace
-  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.5×**
-  (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
-  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
+  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.6×**
+  (`~11.6–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
+  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `26.5 s`, `1.45×`). Avoid tiny straight-spine
   runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
-  (`ctf6`: `1.44×`, `7,121u` vs. `4,950u` across a `3.15×`-winding maze around close `1,572u`
+  (`ctf6`: `1.43×`, `7,121u` vs. `4,982u` across a `3.17×`-winding maze around close `1,572u`
   flags). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
   and `ctf2m3` span `eff_levels 3.9–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
   `139–329` — with plenty of room for intentional trade-offs on individual measures.
@@ -1209,25 +1185,25 @@ recording; inspect and playtest findings rather than treating them as a gate. Se
 [traffic definitions and demo comparison](qmap/TRAFFICPROFILE.md).
 
 **Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
-(`2,050k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
-play at duel/compact travel speed (`797` and `933`): stacked floor adds area, not distance, and
+(`2,050k` floor) both carry more floor than any of the five compact classics (`1,081k–1,600k`) yet
+play at duel/compact travel speed (`797` and `927`): stacked floor adds area, not distance, and
 pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
 90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
 drops included) — and `build.sh` prints a size line.
 
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
-| 797–950 (1234–1875) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 961–1160 (1463–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
-| 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2352 (2917–4566) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1771–3040 (3372–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 748–950 (1234–1869) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
+| 965–1160 (1477–2298) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 1200–1400 (2095–3190) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
+| 1600–2206 (2792–4511) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1825–3045 (3426–5417) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,352 is canonical 4v4 TDM territory
-(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,165, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,206 is canonical 4v4 TDM territory
+(`schloss` 1,615, `cmt4` 1,777, `cmt3` 2,193, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,063) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
-a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,777) ran
+a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,038), `dm6` (1,058),
 `ztndm3` (1,139), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
 2,200k–2,800k, using teleporters, drops, and compact loops to keep transit brisk. For CTF, size
@@ -1252,13 +1228,13 @@ upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
 | Mode | Reference server mod | Typical players | Recommended DM spawns & spacing | Recommended area & travel (Q2 refs) | Special entities & mode checks |
 |---|---|---|---|---|---|
 | **Duel** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `2` (1v1) | `5–8` DM spawns; min 3D `≥ 200u` (typical `240–330u`), median `600–1,250u`, `≤ 1` mutual-LOS pair | `1,000k–2,200k` sq u (`q2duel` med `1,725k`), travel `760–1,350u` | None beyond vanilla baseq2 (`info_player_deathmatch`, `info_player_start` for Yamagi, `info_player_intermission`; OpenTDM cap `64` spawns). Run `duelprofile.py`. |
-| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,028k`, `q2dm1` `3,592k`), travel `1,200–1,650u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
-| **FFA** | **OpenFFA** (`q2pro/openffa` `92e680e`) | `4–12` (small `4–6`, full `6–12`) | `8–16` DM spawns (`≥` peak player count to avoid telefrags); min 3D `≥ 200u`, median `800–1,250u` | `1,350k–3,600k` sq u (`1,350k–2,100k` 4–6p; `2,000k–3,600k` 6–12p), travel `880–1,650u` | None beyond vanilla baseq2 (OpenFFA cap `64` spawns; farthest / avoid-two-closest / telefrag-avoidance spawn selection). |
+| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,024k`, `q2dm1` `3,571k`), travel `1,200–1,800u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
+| **FFA** | **OpenFFA** (`q2pro/openffa` `92e680e`) | `4–12` (small `4–6`, full `6–12`) | `8–16` DM spawns (`≥` peak player count to avoid telefrags); min 3D `≥ 200u`, median `800–1,250u` | `1,350k–3,600k` sq u (`1,350k–2,100k` 4–6p; `2,000k–3,600k` 6–12p), travel `880–1,800u` | None beyond vanilla baseq2 (OpenFFA cap `64` spawns; farthest / avoid-two-closest / telefrag-avoidance spawn selection). |
 | **Rocket Arena 2** ("Clan Arena") | **OpenRA2** (`packetflinger/openra2` `c718a59`) | `2–12` per arena (1v1–6v6; mod cap `10`/team, `5` teams, `8` arenas) | `8–12` DM spawns per arena; min 3D `≥ 256u`, median `800–1,200u` (check team split spread with `contact.py`) | `1,200k–2,600k` sq u per arena, travel `850–1,350u` | Multi-arena: contiguous integer `arena` (`1..N`, `N ≤ 8`, no gaps) + `message` (arena name) on each `info_player_intermission` and matching `arena` on each arena's `info_player_deathmatch` (optional `worldspawn` `arena` sets default). **No `arena` key** runs cleanly as a single arena (`#1`). Items ignored. |
 | **Instagib** | OpenFFA / OpenTDM rail-only config | `4–12` (FFA or 2v2–4v4) | `8–16` DM spawns; min 3D `≥ 256u`, median `800–1,200u`, **0 mutual-LOS spawn pairs** | `1,350k–2,700k` sq u, travel `850–1,400u` | None beyond vanilla baseq2 (items ignored). Run `combatprofile.py map.bsp --instagib` (or `q2modes.py --mode instagib`) for the rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure). |
-| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `3,271k`), travel `1,150–1,650u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
+| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `2,964k`), travel `1,150–1,800u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
 
-*(Player counts above state standard competitive/server formats and source-verified mod caps — OpenRA2 `MAX_TEAM_PLAYERS = 10` in `g_arena.h:26`, Freeze Tag `freeze.cfg` `maxclients 20` — rather than scraped live-server censuses; `quakehub.net` tracks mode share, not per-server player counts, as noted in `gallery/profiles/q2_refs.json`. Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `3,271k–7,149k` sq u, travel `2,213–3,190u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
+*(Player counts above state standard competitive/server formats and source-verified mod caps — OpenRA2 `MAX_TEAM_PLAYERS = 10` in `g_arena.h:26`, Freeze Tag `freeze.cfg` `maxclients 20` — rather than scraped live-server censuses; `quakehub.net` tracks mode share, not per-server player counts, as noted in `gallery/profiles/q2_refs.json`. Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `2,964k–7,020k` sq u, travel `2,280–3,166u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
 
 * **OpenTDM & OpenFFA source audit (Duel / TDM / FFA):** Checked directly against
   `packetflinger/opentdm` (`e8fe97f`: `src/g_spawn.c:103-179`, `src/g_save.c:30-79`,
@@ -1688,10 +1664,12 @@ balance**.
   prism, or axial clip ramp — Q1 `clip` in `worldspawn`, Q2 `PLAYERCLIP|DETAIL` + `NODRAW`,
   symmetry-aware), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
-  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `ambient` (positional
+  point lights with `LIGHT_SCALE` and `color=` — not `_color=`), `ambient` (positional
   ambient soundscapes: Q1 `ambient_*` / Q2 `target_speaker` with symmetry & validation), `spawn`,
   `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
+  `push_volume` (arbitrary-height `trigger_push` volume with no floor pad, optional `dest=` for
+  `vprofile.py --check` validation, and full symmetry/Q1/Q2 support),
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
   takes it only when the rect covers it wholly; pass `seamless=True` for plain repeating
@@ -1752,8 +1730,8 @@ balance**.
     walls, room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
     fixtures, non-overlap with active `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers
     and 64×64 pads, catching instant re-trigger loops), and exit runway / drop margins on every
-    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
-    `height + 16` arch crown clears the ceiling/cornice),
+    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Default `height=128` needs `144u` headroom (`height + 16` crown), so in a
+    `128u` gallery pass `height=96` (`80` in `96–112u` rooms) or raise the end bay;
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
@@ -1943,10 +1921,19 @@ balance**.
     between concentric curved walls (or between a curved baffle and its enclosing `rotunda()` wall)
     so the 32×32 axial player box still has `≥ 64u` effective width against angled facets in
     `vprofile.py --check`.
+  - `curved_stairs(cx, cy, r_in, r_out, a0, a1, z_from, z_to, steps=None, step_h=16, thick=16, base=None, clearance=64)` —
+    spiral or curved wedge flight around `(cx, cy)` ascending from `z_from` at `a0` to `z_to` at
+    `a1` (CCW if `a1 > a0`, CW if `a1 < a0`); lower steps run solid to `base` (`z_from`) while
+    higher steps open underneath once clearance reaches `clearance` (default `64u`, above the
+    `56u` Q1/Q2 hull so zero deceptive-opening warnings fire). All steps share a `prism_groups` ID
+    and `kind='stair'` so flush central drums (`cylinder(..., kind=None)`), rotunda walls, and
+    upper landings pass `check.py` cleanly in all symmetry modes.
   - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
     room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
     perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
-    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)`).
+    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)` or
+    `(side_or_angle, width, z_lo, z_top)`, where `z_top` and `z_lo` are **absolute world Z**, not
+    opening height above `z0`).
 * **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
   (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
   wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`
@@ -2075,9 +2062,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   room or doorway themes leak onto the opposite team's half.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
-  `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
+  `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; `kind='stair'` prisms group into a
+  staircase component and are allowed flush contact with backing walls, upper landings, and
+  `kind=None` structural walls (`curved_wall`, `rotunda`); wall-attached structural prisms
   (`chamfer`, `diag_wall`) are allowed flush contact with their mounting wall; freestanding prisms
-  (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
+  (pillars, cover blocks) must stay clear of every solid — so when wrapping a spiral prism stair
+  flush around a central column, pass `kind=None` (e.g. `cylinder(..., kind=None)`) rather than
+  the default `kind='pillar'`. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
 * **Stair feet, stair/ramp walkability & `diag_ramp` continuity**: the floor in front of every stair's
@@ -2442,9 +2433,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   of ceiling clearance above the pad top (where launch speed `v` is 10 × the written `speed` key,
   and 104 u covers the 48 u trigger exit plus 56 u player hull); if `vprofile.py --check` reports
   a short landing under a low ceiling, move the pad back from the ledge or reduce `setback`.
-  Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
-  redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
-  in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
+  Standalone straight-up lifts (`angle=-1` / `angles="-90 0 0"`, without an overhead redirect
+  trigger) are modeled by `check.py` and `vprofile.py` via apex height and clear bordering-ledge
+  step-offs; weak, ceiling-blocked, or distant lifts still fail `--check`. Use
+  `push_volume(rect, z0, z1, angles, speed, dest=None)` (launch speed in u/s, no floor pad) for
+  tall push shafts players can enter partway up or multi-brush vertical+redirect chains (omit
+  `dest` on lower brushes of a chain and put `dest=(dx, dy, dz)` on the final brush or standalone
+  shaft so `vprofile.py --check` validates the landing).
 * Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
   `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`

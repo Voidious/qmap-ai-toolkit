@@ -1,14 +1,14 @@
 {
  "schema_version": 1,
  "game": "q2",
- "measured_date": "2026-12-22",
+ "measured_date": "2026-12-31",
  "reference_label": "five id Software Q2 CTF reference maps (q2ctf1..5)",
  "tool_sha256": {
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
-  "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
-  "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
-  "ctfprofile.py": "86ba8def6201be13bbb0c7e3b3c855aad8f2c5eb6e1d319dc718e3105439aa6a"
+  "trace.py": "75eeefc9a235defbb8ec25bf3a4c1bc0ab2d3410254e7223d327f1f863bfa0e9",
+  "vprofile.py": "d9c8af8dc93564121e9c32040d61a2fc491af5e928d20ceb8d2433054810ac00",
+  "ctfprofile.py": "8eac590169aa4af0356bc6c540a8621e780c7fe2eede0e5b92b44699d3f2d664"
  },
  "notes": "Measured with ctfprofile.py (Q2 mode: 300 u/s walk, 150 u/s swim, 0.16 s teleporter hold, ThreeWave grapple 650 u/s straight-line flight to non-sky solid within 64 u of destination + 650 u/s pull, 128 u single-vantage grid) across the five id Software ThreeWave CTF maps (q2ctf1..q2ctf5). Stock q2ctf1..5 omit static item_tech1..4 entities because ThreeWave CTF spawns techs dynamically at deathmatch points when none are placed (60 s respawn).",
  "maps": [
@@ -21,13 +21,13 @@
    "game": "q2",
    "walk_speed": 300.0,
    "title": "McKinley Revival",
-   "floor_area_k": 5236,
-   "travel_median": 2740,
-   "travel_p90": 6447,
-   "eff_levels": 5.45,
+   "floor_area_k": 5174,
+   "travel_median": 2873,
+   "travel_p90": 6392,
+   "eff_levels": 5.41,
    "dominant_level": 0.39,
-   "stacked_share": 0.3,
-   "overlook_share": 0.23,
+   "stacked_share": 0.29,
+   "overlook_share": 0.25,
    "cross_level_sight": 0.25,
    "route_vert_per_1000": 256,
    "angled_walls": 0.04,
@@ -108,10 +108,10 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 1483,
+    "hook_edges": 1418,
     "f1_to_f2_s": 23.7,
     "f2_to_f1_s": 22.5,
-    "f1_to_f2_units": 8006,
+    "f1_to_f2_units": 8003,
     "swings_on_shortest": 7,
     "speedup_vs_walk": 1.02,
     "mid_los_route_count": 1,
@@ -135,7 +135,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.39,
+   "headroom_p25": 192,
+   "headroom_p50": 208,
+   "headroom_p90": 472,
+   "headroom_ratio": 2.46
   },
   {
    "map": "q2ctf2",
@@ -146,19 +151,19 @@
    "game": "q2",
    "walk_speed": 300.0,
    "title": "Stronghold Opposition",
-   "floor_area_k": 7149,
-   "travel_median": 3190,
-   "travel_p90": 5800,
-   "eff_levels": 5.55,
-   "dominant_level": 0.48,
-   "stacked_share": 0.18,
+   "floor_area_k": 7020,
+   "travel_median": 3166,
+   "travel_p90": 5870,
+   "eff_levels": 5.51,
+   "dominant_level": 0.49,
+   "stacked_share": 0.17,
    "overlook_share": 0.29,
-   "cross_level_sight": 0.26,
+   "cross_level_sight": 0.24,
    "route_vert_per_1000": 126,
    "angled_walls": 0.04,
    "teleporters": 0,
    "pads": 0,
-   "swim_edges": 719,
+   "swim_edges": 717,
    "func_doors": 8,
    "func_plats": 2,
    "spawns": {
@@ -234,7 +239,7 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 1990,
+    "hook_edges": 1907,
     "f1_to_f2_s": 20.7,
     "f2_to_f1_s": 20.9,
     "f1_to_f2_units": 6766,
@@ -263,7 +268,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.3,
+   "headroom_p25": 176,
+   "headroom_p50": 240,
+   "headroom_p90": 456,
+   "headroom_ratio": 2.59
   },
   {
    "map": "q2ctf3",
@@ -274,15 +284,15 @@
    "game": "q2",
    "walk_speed": 300.0,
    "title": "The Smelter",
-   "floor_area_k": 3271,
-   "travel_median": 2213,
-   "travel_p90": 4610,
-   "eff_levels": 4.46,
-   "dominant_level": 0.42,
-   "stacked_share": 0.07,
-   "overlook_share": 0.24,
-   "cross_level_sight": 0.16,
-   "route_vert_per_1000": 67,
+   "floor_area_k": 2964,
+   "travel_median": 2464,
+   "travel_p90": 5094,
+   "eff_levels": 3.86,
+   "dominant_level": 0.46,
+   "stacked_share": 0.06,
+   "overlook_share": 0.21,
+   "cross_level_sight": 0.1,
+   "route_vert_per_1000": 59,
    "angled_walls": 0.0,
    "teleporters": 0,
    "pads": 0,
@@ -321,7 +331,7 @@
     2
    ],
    "flag_max_los": [
-    997,
+    981,
     1624
    ],
    "flags_mutual_los": false,
@@ -330,11 +340,11 @@
    "walk": {
     "connected": true,
     "f1_to_f2": 5741,
-    "f2_to_f1": 5617,
+    "f2_to_f1": 5636,
     "f1_to_f2_s": 19.1,
-    "f2_to_f1_s": 18.7,
+    "f2_to_f1_s": 18.8,
     "asymmetry_ratio": 1.02,
-    "winding": 1.23,
+    "winding": 1.24,
     "mid_los_route_count": 1,
     "mid_los_route_lens": [
      5741
@@ -361,9 +371,9 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 796,
+    "hook_edges": 731,
     "f1_to_f2_s": 18.4,
-    "f2_to_f1_s": 17.7,
+    "f2_to_f1_s": 17.9,
     "f1_to_f2_units": 5764,
     "swings_on_shortest": 4,
     "speedup_vs_walk": 1.04,
@@ -388,7 +398,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.29,
+   "headroom_p25": 128,
+   "headroom_p50": 208,
+   "headroom_p90": 448,
+   "headroom_ratio": 3.5
   },
   {
    "map": "q2ctf4",
@@ -399,19 +414,19 @@
    "game": "q2",
    "walk_speed": 300.0,
    "title": "Outlands",
-   "floor_area_k": 6128,
-   "travel_median": 3183,
-   "travel_p90": 5988,
-   "eff_levels": 13.22,
-   "dominant_level": 0.21,
-   "stacked_share": 0.11,
-   "overlook_share": 0.59,
-   "cross_level_sight": 0.53,
-   "route_vert_per_1000": 210,
+   "floor_area_k": 4464,
+   "travel_median": 2951,
+   "travel_p90": 5932,
+   "eff_levels": 7.56,
+   "dominant_level": 0.27,
+   "stacked_share": 0.06,
+   "overlook_share": 0.36,
+   "cross_level_sight": 0.18,
+   "route_vert_per_1000": 205,
    "angled_walls": 0.76,
    "teleporters": 4,
    "pads": 0,
-   "swim_edges": 3347,
+   "swim_edges": 2696,
    "func_doors": 0,
    "func_plats": 0,
    "spawns": {
@@ -454,22 +469,22 @@
    "vantage_grid": 128,
    "walk": {
     "connected": true,
-    "f1_to_f2": 8369,
-    "f2_to_f1": 9864,
-    "f1_to_f2_s": 28.8,
-    "f2_to_f1_s": 33.1,
+    "f1_to_f2": 8398,
+    "f2_to_f1": 9904,
+    "f1_to_f2_s": 28.9,
+    "f2_to_f1_s": 33.8,
     "asymmetry_ratio": 1.18,
     "winding": 1.15,
     "mid_los_route_count": 1,
     "mid_los_route_lens": [
-     8369
+     8398
     ],
     "mid_los_route_ratios": [
      1.0
     ],
     "mid_sp384_route_count": 1,
     "mid_sp384_route_lens": [
-     8369
+     8398
     ],
     "mid_single_vantage_cuts_all": true,
     "mid_single_vantage_bypass_L": null,
@@ -478,7 +493,7 @@
     "mid_vert_sep": 0,
     "full_los_route_count": 1,
     "full_los_route_lens": [
-     8369
+     8398
     ],
     "full_single_vantage_cuts_all": true,
     "full_single_vantage_bypass_ratio": null
@@ -486,15 +501,15 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 2213,
-    "f1_to_f2_s": 28.3,
-    "f2_to_f1_s": 32.8,
-    "f1_to_f2_units": 8923,
-    "swings_on_shortest": 9,
-    "speedup_vs_walk": 1.02,
+    "hook_edges": 882,
+    "f1_to_f2_s": 28.4,
+    "f2_to_f1_s": 33.6,
+    "f1_to_f2_units": 8835,
+    "swings_on_shortest": 7,
+    "speedup_vs_walk": 1.01,
     "mid_los_route_count": 1,
     "mid_los_route_s": [
-     28.3
+     28.4
     ],
     "mid_los_route_ratios": [
      1.0
@@ -513,7 +528,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.18,
+   "headroom_p25": 250,
+   "headroom_p50": 452,
+   "headroom_p90": 1097,
+   "headroom_ratio": 4.39
   },
   {
    "map": "q2ctf5",
@@ -524,15 +544,15 @@
    "game": "q2",
    "walk_speed": 300.0,
    "title": "Capture Showdown",
-   "floor_area_k": 4696,
-   "travel_median": 2338,
-   "travel_p90": 4706,
-   "eff_levels": 4.18,
-   "dominant_level": 0.47,
-   "stacked_share": 0.12,
-   "overlook_share": 0.17,
-   "cross_level_sight": 0.15,
-   "route_vert_per_1000": 152,
+   "floor_area_k": 4424,
+   "travel_median": 2280,
+   "travel_p90": 4776,
+   "eff_levels": 3.43,
+   "dominant_level": 0.5,
+   "stacked_share": 0.08,
+   "overlook_share": 0.13,
+   "cross_level_sight": 0.05,
+   "route_vert_per_1000": 133,
    "angled_walls": 0.08,
    "teleporters": 4,
    "pads": 0,
@@ -612,7 +632,7 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 2107,
+    "hook_edges": 1466,
     "f1_to_f2_s": 18.9,
     "f2_to_f1_s": 19.1,
     "f1_to_f2_units": 5914,
@@ -641,7 +661,12 @@
      "TECH3": 0,
      "TECH4": 0
     }
-   }
+   },
+   "footprint_fill": 0.48,
+   "headroom_p25": 188,
+   "headroom_p50": 438,
+   "headroom_p90": 544,
+   "headroom_ratio": 2.89
   }
  ]
 }

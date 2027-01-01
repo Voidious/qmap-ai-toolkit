@@ -560,6 +560,47 @@ class TestTemplateAnchors(unittest.TestCase):
         phases = {face.shifts[1] for face in faces if face.texture == texture}
         self.assertEqual(phases, {48})
 
+    def test_low_16u_and_24u_rails_zero_texcheck_findings_across_floor_heights(self):
+        """16u and 24u rails (wall-abutting, freestanding, mixed-height, atop bridges, and
+        prism rails) must produce 0 texcheck.py findings at floor heights -32, 0 and 192."""
+        wad_sizes = {
+            'bk_z0_wall': (128, 128), 'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+            'bk_z0_flr': (128, 128), 'bk_z1_flr': (128, 128), 'bk_z2_flr': (128, 128),
+            'bk_z0_ceil': (128, 128), 'bk_z1_ceil': (128, 128), 'bk_z2_ceil': (128, 128),
+            'bk_z0_strp': (16, 16), 'bk_z1_strp': (16, 16), 'bk_z2_strp': (16, 16),
+            'bk_base': (64, 32), 'bk_trim': (64, 16), 'bk_tread': (32, 32),
+            'bk_riser': (32, 16), 'bk_lampbox': (32, 16), 'bk_light': (32, 32), 'bk_wlamp': (32, 32),
+        }
+        core_src = (ROOT / 'template' / '_core.py').read_text()
+        out_src = (ROOT / 'template' / '_out.py').read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'blockout.wad'
+            write_wad(wad, wad_sizes)
+            for flr in (-32, 0, 192):
+                for rail_h in (16, 24, 32):
+                    env = {'__name__': 'rail_test'}
+                    exec(compile(core_src, '_core.py', 'exec'), env)
+                    exec(compile(out_src, '_out.py', 'exec'), env)
+                    env['SYM'] = 'none'
+                    env['carve']((-256, -256, 256, 256), flr, flr + 256, 'hall', primary=True, sym=False)
+                    # Wall-abutting rail + freestanding rail + prism rail
+                    env['fill']((-256, -64, 0, -48), flr, flr + rail_h, 'rail', sym=False)
+                    env['fill']((64, -64, 192, -48), flr, flr + rail_h, 'rail', sym=False)
+                    env['prism']([(-256, 48), (-192, 48), (-192, 64), (-256, 64)],
+                                 flr, flr + rail_h, 'rail', sym=False)
+                    env['spawn'](-128, 128, flr, 0, 's1', sym=False)
+                    env['spawn'](128, 128, flr, 180, 's2', sym=False)
+                    mpath = td / f'rail_{flr}_{rail_h}.map'
+                    jpath = td / f'rail_{flr}_{rail_h}.json'
+                    env['write_map'](str(mpath))
+                    env['dump'](str(jpath))
+                    res = texcheck.audit(mpath, wad_paths=[wad], json_path=jpath)
+                    self.assertEqual(
+                        res['findings'], [],
+                        f'floor={flr} rail_h={rail_h} unexpected findings: {res["findings"]}',
+                    )
+
     def test_panel_tile_fraction_flags_sliced_func_plat_and_optin_inlays(self):
         # Reproduce tdm_canal_b2: 128x96 func_plat with 64x64 cw_lift (2.0 x 1.5 fractional tiling)
         # is flagged by default, clean once fitted (fit=True) or resized to 128x128, ignorable via
@@ -1605,6 +1646,75 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertEqual(rep_q1['game'], 'q1')
             self.assertEqual(rep_q1['coverage']['skybox_edges'], 0)
             self.assertNotIn('skybox-seam', rep_q1['counts'])
+
+    def test_q2_damaged_png_value_and_syntax_errors(self):
+        import q2tex
+        import zlib
+        from unittest import mock
+
+        def _png_chunk(tag, body):
+            return struct.pack('>I4s', len(body), tag) + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
+
+        ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        huge_ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 20000, 20000, 8, 2, 0, 0, 0))
+        z_pixels = zlib.compress(b'\x00' + b'\x80\x80\x80' * 2 + b'\x00' + b'\x80\x80\x80' * 2)
+        damaged_pngs = {
+            'value_error': b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'pHYs', b'\x00\x00'),
+            'syntax_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels[:4])
+                + struct.pack('>I4s', 1, b'\x01\x02\x03\x04') + b'\x00' * 5
+            ),
+            'index_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels)
+                + _png_chunk(b'iCCP', b'') + _png_chunk(b'IEND', b'')
+            ),
+            'decompression_bomb': b'\x89PNG\r\n\x1a\n' + huge_ihdr + _png_chunk(b'IEND', b''),
+        }
+
+        def sample_sky(dx, dy, dz):
+            return np.full(dx.shape + (3,), (120.0, 140.0, 180.0), dtype=np.float64)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env_dir = root / 'env'
+            tex_dir = root / 'textures' / 'custom'
+            tex_dir.mkdir(parents=True)
+
+            # 1. skybox_seam_checks(): damaged PNG skybox faces (ValueError, SyntaxError,
+            #    IndexError from post-IDAT empty iCCP, DecompressionBombError from huge IHDR)
+            #    emit missing-texture unreadable-face finding and still check remaining 8 edges
+            for label, payload in damaged_pngs.items():
+                with self.subTest(skybox=label):
+                    sky = f'dmg_{label}_'
+                    q2tex.save_q2_skybox(env_dir, sky, sample_sky, size=16, fmt='png')
+                    (env_dir / f'{sky}up.png').write_bytes(payload)
+                    findings, checked = texcheck.skybox_seam_checks(sky, [root])
+                    self.assertEqual(checked, 8)
+                    self.assertEqual([f['code'] for f in findings], ['missing-texture'])
+                    self.assertEqual(findings[0]['face'], 'up')
+                    self.assertIn('unreadable face up', findings[0]['message'])
+
+            # 2. _q2_texture_period(): damaged PNG triggering Pillow ValueError or
+            #    DecompressionBombError falls back to .wal_json when present and returns None
+            #    when absent
+            for label in ('value_error', 'decompression_bomb'):
+                with self.subTest(period=label):
+                    stem = f'damaged_{label}'
+                    (tex_dir / f'{stem}.png').write_bytes(damaged_pngs[label])
+                    self.assertIsNone(texcheck._q2_texture_period(f'custom/{stem}', [root]))
+                    (tex_dir / f'{stem}.wal_json').write_text(
+                        json.dumps({'width': 128, 'height': 64}), encoding='utf-8',
+                    )
+                    self.assertEqual(texcheck._q2_texture_period(f'custom/{stem}', [root]), (128, 64))
+
+            # 3. _q2_texture_period(): SyntaxError from Pillow also falls back cleanly to .wal_json / None
+            (tex_dir / 'damaged_syn.png').write_bytes(damaged_pngs['syntax_error'])
+            with mock.patch.object(texcheck.Image, 'open', side_effect=SyntaxError('broken PNG file')):
+                self.assertIsNone(texcheck._q2_texture_period('custom/damaged_syn', [root]))
+                (tex_dir / 'damaged_syn.wal_json').write_text(
+                    json.dumps({'width': 64, 'height': 64}), encoding='utf-8',
+                )
+                self.assertEqual(texcheck._q2_texture_period('custom/damaged_syn', [root]), (64, 64))
 
 
 if __name__ == '__main__':

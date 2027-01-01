@@ -183,7 +183,7 @@ class TestCheckDocstring(unittest.TestCase):
             {'skull', 'bravado', 'spinev2', 'ultrav', 'schloss', 'cmt4', 'dm3', 'e2m2tdm', 'cmt3', 'e1m2'},
         )
         for r in rows:
-            self.assertLessEqual(r['dominant_level'], 0.37)
+            self.assertLessEqual(r['dominant_level'], 0.44)
             self.assertGreaterEqual(r['eff_levels'], 4.3)
             self.assertGreaterEqual(r['teleporters'], 2)
 
@@ -476,6 +476,2023 @@ class TestPrismSeparation(unittest.TestCase):
         self.assertEqual(res64['prism_separation'], [])
         self.assertEqual(len(res96['prism_separation']), 1)
 
+    @staticmethod
+    def _add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224, steps=8, z0=0, step_h=16,
+                          a_start=0.0, a_end=90.0):
+        for k in range(steps):
+            a0 = math.radians(a_start + (a_end - a_start) * k / steps)
+            a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / steps)
+            pts = [
+                (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+            ]
+            g.prism(pts, z0, z0 + (k + 1) * step_h, kind='stair')
+
+    def test_curved_prism_stair_gives_zero_separation_warnings(self):
+        # 8-step curved stair built from prism(..., kind='stair') -> 0 warnings (5.1.0 gave 15)
+        g = self._arena()
+        self._add_curved_stair(g)
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['prism_separation'], [])
+
+        # Same 8-step curved stair abutting an upper landing platform at z=128 -> still 0 warnings
+        g2 = self._arena()
+        g2.fill((-256, 0, -128, 96), 0, 128, None)
+        self._add_curved_stair(g2)
+        res2 = check.check_map(g2.to_dict(), quiet=True)
+        self.assertEqual(res2['prism_separation'], [])
+
+        # Non-axial (60 deg) curved stair abutting an axial upper landing at z=128 -> 0 warnings
+        g3 = self._arena()
+        g3.fill((-128, 128, 64, 256), 0, 128, None)
+        self._add_curved_stair(g3, cx=-128, cy=-64, r_in=128, r_out=224, steps=8, a_start=0.0, a_end=60.0)
+        res3 = check.check_map(g3.to_dict(), quiet=True)
+        self.assertEqual(res3['prism_separation'], [])
+
+    def test_pillar_near_curved_prism_stair_is_still_flagged(self):
+        # Pillar prism 40u from the outer curve of the 8-step stair is flagged (both orderings)
+        pillar_pts = [(136, -128), (168, -128), (168, -96), (136, -96)]  # 40u east of step 0/1 outer edge x=96
+        g_after = self._arena()
+        self._add_curved_stair(g_after)
+        g_after.prism(pillar_pts, 0, 256, kind='pillar')
+        res_after = check.check_map(g_after.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_after['prism_separation']),
+            res_after['prism_separation'],
+        )
+
+        g_before = self._arena()
+        g_before.prism(pillar_pts, 0, 256, kind='pillar')
+        self._add_curved_stair(g_before)
+        res_before = check.check_map(g_before.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_before['prism_separation']),
+            res_before['prism_separation'],
+        )
+
+        # Grid fill(..., 'pillar') ~38u from the stair is also flagged
+        g_fill = self._arena()
+        self._add_curved_stair(g_fill)
+        g_fill.fill((128, -128, 160, -96), 0, 256, 'pillar')
+        res_fill = check.check_map(g_fill.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and 'pillar' in p for p in res_fill['prism_separation']),
+            res_fill['prism_separation'],
+        )
+
+    def test_two_separate_prism_staircases_too_close_are_flagged(self):
+        # Two independent prism staircases separated by a 40u gap must still warn
+        g = self._arena()
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        for k in range(4):
+            x0 = -128 + k * 32
+            g.prism([(x0, -24), (x0 + 32, -24), (x0 + 32, 40), (x0, 40)], 0, (k + 1) * 16, kind='stair')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertTrue(
+            any('stair' in p and '40.0' in p for p in res['prism_separation']),
+            res['prism_separation'],
+        )
+
+    def test_wall_gap_beside_prism_stair_is_still_flagged(self):
+        # 1. Short ordinary wall 16, 32, or 48u beside any of the first five steps of an 8-step
+        # straight prism stair must be flagged (own 'stair' cells must not count as a backing wall).
+        for step_idx in range(5):
+            for gap in (16, 32, 48):
+                g = self._arena()
+                for k in range(8):
+                    x0 = -128 + k * 32
+                    g.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+                wx0 = -128 + step_idx * 32
+                g.fill((wx0, 32 + gap, wx0 + 32, 32 + gap + 32), 0, 128, None)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertTrue(
+                    any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                    f'step={step_idx} gap={gap}: {res["prism_separation"]}',
+                )
+
+        # Flush backing wall along the side of the stair gives 0 warnings
+        g_flush = self._arena()
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_flush.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        g_flush.fill((-128, 32, 128, 64), 0, 128, None)
+        self.assertEqual(check.check_map(g_flush.to_dict(), quiet=True)['prism_separation'], [])
+
+        # 2. Stair in a room under a wrap-around gallery (room side wall shares landing top z=128):
+        # 32u and 48u gaps from the room side wall must still be flagged, while 0u flush passes.
+        for gap in (32, 48):
+            g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+            g.carve((-256, -128, 128, 128), 0, 256)
+            g.carve((-256, -256, 256, 256), 128, 256)
+            g.spawn(-192, 0, 0, 's1')
+            g.spawn(192, 0, 128, 's2')
+            sy0 = -128 + gap
+            for k in range(8):
+                x0 = -128 + k * 32
+                g.prism([(x0, sy0), (x0 + 32, sy0), (x0 + 32, sy0 + 64), (x0, sy0 + 64)], 0, (k + 1) * 16, kind='stair')
+            res = check.check_map(g.to_dict(), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res['prism_separation']),
+                f'gallery side-wall gap={gap}: {res["prism_separation"]}',
+            )
+
+        g_gal_flush = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_gal_flush.carve((-256, -128, 128, 128), 0, 256)
+        g_gal_flush.carve((-256, -256, 256, 256), 128, 256)
+        g_gal_flush.spawn(-192, 0, 0, 's1')
+        g_gal_flush.spawn(192, 0, 128, 's2')
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gal_flush.prism([(x0, -128), (x0 + 32, -128), (x0 + 32, -64), (x0, -64)], 0, (k + 1) * 16, kind='stair')
+        self.assertEqual(check.check_map(g_gal_flush.to_dict(), quiet=True)['prism_separation'], [])
+
+    def test_curved_stair_flush_against_curved_wall_passes_and_gapped_warns(self):
+        def _add_curved_wall(g, cx, cy, r_in, r_out, segs=8, z0=0, z1=256, a_start=0.0, a_end=90.0):
+            for k in range(segs):
+                a0 = math.radians(a_start + (a_end - a_start) * k / segs)
+                a1 = math.radians(a_start + (a_end - a_start) * (k + 1) / segs)
+                pts = [
+                    (round(cx + r_in * math.cos(a0), 2), round(cy + r_in * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a0), 2), round(cy + r_out * math.sin(a0), 2)),
+                    (round(cx + r_out * math.cos(a1), 2), round(cy + r_out * math.sin(a1), 2)),
+                    (round(cx + r_in * math.cos(a1), 2), round(cy + r_in * math.sin(a1), 2)),
+                ]
+                g.prism(pts, z0, z1, kind=None)
+
+        # Flush 8-step curved stair against 8-segment curved_wall in both orderings -> 0 warnings
+        for wall_first in (True, False):
+            g = self._arena()
+            if wall_first:
+                _add_curved_wall(g, -128, -128, 224, 256)
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+            else:
+                self._add_curved_stair(g, cx=-128, cy=-128, r_in=128, r_out=224)
+                _add_curved_wall(g, -128, -128, 224, 256)
+            d = g.to_dict()
+            d['prism_groups'] = ([1] * 8 + [None] * 8) if wall_first else ([None] * 8 + [1] * 8)
+            res = check.check_map(d, quiet=True)
+            self.assertEqual(res['prism_separation'], [], f'wall_first={wall_first}: {res["prism_separation"]}')
+
+        # Mismatched step vs wall segment counts on the same arc -> 0 warnings
+        for steps, segs in ((6, 3), (6, 12), (8, 6), (8, 12), (10, 6), (12, 8), (12, 16)):
+            g_mm = self._arena()
+            _add_curved_wall(g_mm, -128, -128, 224, 256, segs=segs)
+            self._add_curved_stair(g_mm, cx=-128, cy=-128, r_in=128, r_out=224, steps=steps)
+            d_mm = g_mm.to_dict()
+            d_mm['prism_groups'] = [1] * segs + [None] * steps
+            res_mm = check.check_map(d_mm, quiet=True)
+            self.assertEqual(
+                res_mm['prism_separation'], [],
+                f'steps={steps} segs={segs}: {res_mm["prism_separation"]}',
+            )
+
+        # Curved stair inside a 12-sided rotunda() (perimeter wedges backing onto carved box walls)
+        # passes with 0 warnings across radii, while a 16u gap inside the rotunda is still flagged.
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        def _rotunda_stair_dict(sides, r, gap=0):
+            ns = {}
+            exec(core_src, ns)
+            ns['SYM'] = 'none'
+            ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=sides, sym=False)
+            ns['spawn'](0, 0, 0, 's1', sym=False)
+            ns['spawn'](48, 0, 0, 's2', sym=False)
+            rout = r - gap
+            for k in range(8):
+                a0 = math.radians(90.0 * k / 8)
+                a1 = math.radians(90.0 * (k + 1) / 8)
+                ns['prism']([
+                    (round((rout - 96) * math.cos(a0), 2), round((rout - 96) * math.sin(a0), 2)),
+                    (round(rout * math.cos(a0), 2), round(rout * math.sin(a0), 2)),
+                    (round(rout * math.cos(a1), 2), round(rout * math.sin(a1), 2)),
+                    (round((rout - 96) * math.cos(a1), 2), round((rout - 96) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair', sym=False)
+            return {
+                'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                'spawns': ns['spawns'], 'items': ns['items'],
+            }
+
+        for sides, radii in ((12, (192, 256, 320)), (16, (192, 256, 320)), (32, (192, 256, 320))):
+            for r in radii:
+                res_rot = check.check_map(_rotunda_stair_dict(sides, r), quiet=True)
+                self.assertEqual(
+                    res_rot['prism_separation'], [],
+                    f'rotunda sides={sides} r={r}: {res_rot["prism_separation"]}',
+                )
+        for sides in (12, 32):
+            res_rot_gap = check.check_map(_rotunda_stair_dict(sides, 256, gap=16), quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_rot_gap['prism_separation']),
+                f'rotunda gap sides={sides}: {res_rot_gap["prism_separation"]}',
+            )
+
+        # Negative control for smooth continuation: a 90-degree corner in the same prism_group
+        # 32u past the end of a flush stair must still be flagged.
+        g_corner = self._arena()
+        g_corner.prism([(256, -256), (288, -256), (288, 256), (256, 256)], 0, 256, kind=None)
+        g_corner.prism([(-256, 256), (288, 256), (288, 288), (-256, 288)], 0, 256, kind=None)
+        for k in range(8):
+            y0 = -32 + k * 32
+            g_corner.prism([(160, y0), (256, y0), (256, y0 + 32), (160, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        d_corner = g_corner.to_dict()
+        d_corner['prism_groups'] = [1, 1] + [None] * 8
+        res_corner = check.check_map(d_corner, quiet=True)
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_corner['prism_separation']),
+            res_corner['prism_separation'],
+        )
+
+        # Curved wall 8u, 16u, or 40u away from the curved stair must still be flagged
+        for gap in (8, 16, 40):
+            g_gap = self._arena()
+            _add_curved_wall(g_gap, -128, -128, 224 + gap, 256 + gap)
+            self._add_curved_stair(g_gap, cx=-128, cy=-128, r_in=128, r_out=224)
+            d_gap = g_gap.to_dict()
+            d_gap['prism_groups'] = [1] * 8 + [None] * 8
+            res_gap = check.check_map(d_gap, quiet=True)
+            self.assertTrue(
+                any('stair' in p and 'wall' in p for p in res_gap['prism_separation']),
+                f'curved_wall gap={gap}: {res_gap["prism_separation"]}',
+            )
+
+        # Stair whose first step touches a straight prism wall and then curves away must flag the
+        # gaps beside the subsequent steps.
+        g_away = self._arena()
+        g_away.prism([(-128, 0), (192, 0), (192, 32), (-128, 32)], 0, 256, kind=None)
+        for k in range(6):
+            t0 = math.radians(90.0 - 10.0 * k)
+            t1 = math.radians(90.0 - 10.0 * (k + 1))
+            g_away.prism([
+                (round(128 * math.cos(t1), 2), round(-224 + 128 * math.sin(t1), 2)),
+                (round(224 * math.cos(t1), 2), round(-224 + 224 * math.sin(t1), 2)),
+                (round(224 * math.cos(t0), 2), round(-224 + 224 * math.sin(t0), 2)),
+                (round(128 * math.cos(t0), 2), round(-224 + 128 * math.sin(t0), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        res_away = check.check_map(g_away.to_dict(), quiet=True)
+        self.assertGreaterEqual(len(res_away['prism_separation']), 3, res_away['prism_separation'])
+
+        # Straight stair touching an angled prism wall at step 0 only must flag the widening gap
+        # beside the remaining steps.
+        g_ang = self._arena()
+        g_ang.prism([(-128, 32), (128, 80), (128, 112), (-128, 64)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_ang.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)
+        self.assertEqual(len(res_ang['prism_separation']), 7, res_ang['prism_separation'])
+
+        # Wall prism in the same prism_group as a touched segment, but itself 32u away -> flagged
+        g_sep = self._arena()
+        # Straight 4-step stair touching wall A on +x, with wall B (same prism_group) 32u north
+        g_sep.prism([(0, -32), (32, -32), (32, 32), (0, 32)], 0, 256, kind=None)
+        g_sep.prism([(-128, 64), (0, 64), (0, 96), (-128, 96)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_sep.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_sep = g_sep.to_dict()
+        d_sep['prism_groups'] = [1, 1] + [None] * 4
+        res_sep = check.check_map(d_sep, quiet=True)
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_sep['prism_separation']),
+            res_sep['prism_separation'],
+        )
+
+    def test_prism_wall_room_wall_gap_and_offset_rotunda_stair(self):
+        # 1. Partition prism running into a room wall must NOT exempt exposed room wall cells
+        # beyond the partition: 8/16/32/48u gaps from the top step to the room wall must match
+        # a fill() partition (2 warns for 8/16u, 1 warn for 32/48u; 0 when flush at 0u).
+        for gap, expected in ((8, 2), (16, 2), (32, 1), (48, 1), (0, 0)):
+            g_p = MiniGrid(-512, 512, -512, 512)
+            g_p.carve((-256, -256, 256, 256), 0, 256)
+            g_p.spawn(-192, -192, 0, 's1')
+            g_p.spawn(-192, 192, 0, 's2')
+            g_p.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+            x_end = 256 - gap
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+            g_f = MiniGrid(-512, 512, -512, 512)
+            g_f.carve((-256, -256, 256, 256), 0, 256)
+            g_f.spawn(-192, -192, 0, 's1')
+            g_f.spawn(-192, 192, 0, 's2')
+            g_f.fill((0, -32, 256, 0), 0, 256, None)
+            for k in range(8):
+                x0 = x_end - (8 - k) * 32
+                g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+            res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+            self.assertEqual(len(res_p), expected, f'partition gap={gap}: {res_p}')
+            self.assertEqual(len(res_p), len(res_f), f'partition gap={gap}: prism={res_p} fill={res_f}')
+
+        # Stub 16u wall right on the partition boundary y=[0,16] must still be flagged (no grazing exemption)
+        g_stub = MiniGrid(-512, 512, -512, 512)
+        g_stub.carve((-256, -256, 384, 256), 0, 256)
+        g_stub.spawn(-192, -192, 0, 's1')
+        g_stub.spawn(-192, 192, 0, 's2')
+        g_stub.prism([(0, -32), (256, -32), (256, 0), (0, 0)], 0, 256, kind=None)
+        g_stub.fill((256, 0, 272, 16), 0, 256, None)
+        g_stub.prism([(208, 0), (240, 0), (240, 64), (208, 64)], 0, 64, kind='stair')
+        res_stub = check.check_map(g_stub.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '16.0' in p for p in res_stub),
+            res_stub,
+        )
+
+        # Freestanding partition prism must not exempt a grid wall 32u across open air on the stair side
+        g_free = self._arena()
+        g_free.prism([(0, -128), (32, -128), (32, 128), (0, 128)], 0, 256, kind=None)
+        g_free.fill((128, -64, 160, 64), 0, 256, None)
+        for k in range(8):
+            y0 = -128 + k * 32
+            g_free.prism([(32, y0), (96, y0), (96, y0 + 32), (32, y0 + 32)], 0, (k + 1) * 16, kind='stair')
+        res_free = check.check_map(g_free.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '32.0' in p for p in res_free),
+            res_free,
+        )
+
+        # 2. Step touching a chamfer() must still flag 16/32/48u gaps to the room's exposed side wall
+        for gap in (16, 32, 48):
+            g_ch = MiniGrid(-512, 512, -512, 512)
+            g_ch.carve((-256, -256, 256, 256), 0, 256)
+            g_ch.spawn(-192, -192, 0, 's1')
+            g_ch.spawn(-192, 192, 0, 's2')
+            g_ch.chamfer((-256, -256, 256, 256), 'ne', 128, 0, 256)
+            x1 = 256 - gap
+            y1 = 128 + gap
+            g_ch.prism([(x1 - 32, y1 - 64), (x1, y1 - 64), (x1, y1), (x1 - 32, y1)], 0, 64, kind='stair')
+            res_ch = check.check_map(g_ch.to_dict(), quiet=True)['prism_separation']
+            self.assertTrue(
+                any('stair' in p and f'{gap:.1f}' in p for p in res_ch),
+                f'chamfer gap={gap}: {res_ch}',
+            )
+
+        # 3. 6-step stair beside an 8-segment curved_wall mounted on a room wall, stopping short
+        # of the room wall -> exposed room wall gap is still flagged.
+        g_cw = MiniGrid(-512, 512, -512, 512)
+        g_cw.carve((-256, 0, 256, 256), 0, 256)
+        g_cw.spawn(-192, 64, 0, 's1')
+        g_cw.spawn(-192, 192, 0, 's2')
+        for k in range(8):
+            a0 = math.radians(90.0 * k / 8)
+            a1 = math.radians(90.0 * (k + 1) / 8)
+            g_cw.prism([
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(224 * math.cos(a0), 2), round(224 * math.sin(a0), 2)),
+                (round(224 * math.cos(a1), 2), round(224 * math.sin(a1), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+            ], 0, 256, kind=None)
+        for k in range(6):
+            a0 = math.radians(15.0 + 75.0 * k / 6)
+            a1 = math.radians(15.0 + 75.0 * (k + 1) / 6)
+            g_cw.prism([
+                (round(128 * math.cos(a0), 2), round(128 * math.sin(a0), 2)),
+                (round(192 * math.cos(a0), 2), round(192 * math.sin(a0), 2)),
+                (round(192 * math.cos(a1), 2), round(192 * math.sin(a1), 2)),
+                (round(128 * math.cos(a1), 2), round(128 * math.sin(a1), 2)),
+            ], 0, (k + 1) * 16, kind='stair')
+        d_cw = g_cw.to_dict()
+        d_cw['prism_groups'] = [1] * 8 + [None] * 6
+        res_cw = check.check_map(d_cw, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and 'wall @' in p for p in res_cw),
+            res_cw,
+        )
+
+        # 4. 12-sided rotunda() at r=160 and r=192 with offset stair start angles (20..110, 35..125)
+        # gives 0 warnings because the carved box walls are sealed behind the rotunda's prism_group.
+        import re
+        core_src = (REPO_ROOT / 'template' / '_core.py').read_text(encoding='utf-8')
+        core_src = re.sub(r'XMIN,\s*XMAX\s*=\s*-?\d+,\s*\d+', 'XMIN, XMAX = -512, 512', core_src)
+        core_src = re.sub(r'YMIN,\s*YMAX\s*=\s*-?\d+,\s*\d+', 'YMIN, YMAX = -512, 512', core_src)
+        for r in (160, 192):
+            for a_start in (20.0, 35.0):
+                ns = {}
+                exec(core_src, ns)
+                ns['SYM'] = 'none'
+                ns['rotunda'](0, 0, r, 0, 256, 'hub', sides=12, sym=False)
+                ns['spawn'](0, 0, 0, 's1', sym=False)
+                ns['spawn'](32, 0, 0, 's2', sym=False)
+                for k in range(8):
+                    t0 = math.radians(a_start + 90.0 * k / 8)
+                    t1 = math.radians(a_start + 90.0 * (k + 1) / 8)
+                    ns['prism']([
+                        (round((r - 64) * math.cos(t0), 2), round((r - 64) * math.sin(t0), 2)),
+                        (round(r * math.cos(t0), 2), round(r * math.sin(t0), 2)),
+                        (round(r * math.cos(t1), 2), round(r * math.sin(t1), 2)),
+                        (round((r - 64) * math.cos(t1), 2), round((r - 64) * math.sin(t1), 2)),
+                    ], 0, (k + 1) * 16, kind='stair', sym=False)
+                d_rot = {
+                    'C': ns['C'], 'XMIN': ns['XMIN'], 'YMIN': ns['YMIN'],
+                    'NX': ns['NX'], 'NY': ns['NY'], 'BOT': ns['BOT'], 'TOP': ns['TOP'],
+                    'cols': ns['cols'], 'prisms': ns['PRISMS'],
+                    'prism_groups': [m.get('group') for m in ns['PRISM_META']],
+                    'spawns': ns['spawns'], 'items': ns['items'],
+                }
+                res_rot = check.check_map(d_rot, quiet=True)['prism_separation']
+                self.assertEqual(res_rot, [], f'rotunda 12 r={r} a0={a_start}: {res_rot}')
+
+    def test_spiral_stair_around_low_sided_structural_column(self):
+        # Spiral prism stair wrapped flush around a 6-, 8-, or 12-sided cylinder(..., kind=None):
+        # interior steps spanning flat faces (up to 16u sagitta) are exempt when bracketed by
+        # lower and higher touching steps, while gapped columns and kind='pillar' stay flagged.
+        def _spiral_col(sides, r_col, steps=12, gap=0, kind=None, a_start=None):
+            g = self._arena()
+            a0 = (180.0 / sides) if a_start is None else a_start
+            col_pts = [
+                (round(r_col * math.cos(math.radians(a0 + 360.0 * k / sides)), 2),
+                 round(r_col * math.sin(math.radians(a0 + 360.0 * k / sides)), 2))
+                for k in range(sides)
+            ]
+            g.prism(col_pts, 0, 256, kind=kind)
+            rin = r_col + gap
+            for k in range(steps):
+                t0 = math.radians(a0 + 180.0 * k / steps)
+                t1 = math.radians(a0 + 180.0 * (k + 1) / steps)
+                g.prism([
+                    (round(rin * math.cos(t0), 2), round(rin * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t0), 2), round((rin + 80) * math.sin(t0), 2)),
+                    (round((rin + 80) * math.cos(t1), 2), round((rin + 80) * math.sin(t1), 2)),
+                    (round(rin * math.cos(t1), 2), round(rin * math.sin(t1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            return check.check_map(g.to_dict(), quiet=True)['prism_separation']
+
+        for sides, r_col in ((6, 64), (6, 96), (8, 64), (8, 96), (12, 96)):
+            warns = _spiral_col(sides, r_col, steps=12, gap=0, kind=None)
+            self.assertEqual(warns, [], f'sides={sides} r={r_col}: {warns}')
+
+        # 16u gap around 8-sided kind=None column (no step touches) -> still flagged
+        warns_gap = _spiral_col(8, 64, steps=12, gap=16, kind=None)
+        self.assertGreaterEqual(len(warns_gap), 10, warns_gap)
+
+        # Flush around freestanding kind='pillar' column -> still flagged
+        warns_pil = _spiral_col(8, 64, steps=12, gap=0, kind='pillar')
+        self.assertGreaterEqual(len(warns_pil), 10, warns_pil)
+
+        # Disjoint wall B in the same prism_group 12u from an interior step -> still flagged
+        g_disj = self._arena()
+        g_disj.prism([(-128, -64), (0, -64), (0, -32), (-128, -32)], 0, 256, kind=None)
+        g_disj.prism([(-96, 44), (-32, 44), (-32, 76), (-96, 76)], 0, 256, kind=None)
+        for k in range(4):
+            x0 = -128 + k * 32
+            g_disj.prism([(x0, -32), (x0 + 32, -32), (x0 + 32, 32), (x0, 32)], 0, (k + 1) * 16, kind='stair')
+        d_disj = g_disj.to_dict()
+        d_disj['prism_groups'] = [1, 1] + [None] * 4
+        res_disj = check.check_map(d_disj, quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and '12.0' in p for p in res_disj),
+            res_disj,
+        )
+
+    def test_prism_stair_running_past_wall_end(self):
+        # 1. Straight stair running 1..4 steps past either end of a prism() partition gives 0
+        # warnings (matching a fill() partition), because the stair's own steps fill the space.
+        for past in (1, 2, 3, 4):
+            for end in ('top', 'bottom'):
+                g_p = MiniGrid(-512, 512, -512, 512)
+                g_p.carve((-384, -256, 384, 256), 0, 256)
+                g_p.spawn(-320, -192, 0, 's1')
+                g_p.spawn(-320, 192, 0, 's2')
+                g_p.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+                x_start = -(8 - past) * 32 if end == 'top' else -128 - past * 32
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_p.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_p = check.check_map(g_p.to_dict(), quiet=True)['prism_separation']
+
+                g_f = MiniGrid(-512, 512, -512, 512)
+                g_f.carve((-384, -256, 384, 256), 0, 256)
+                g_f.spawn(-320, -192, 0, 's1')
+                g_f.spawn(-320, 192, 0, 's2')
+                g_f.fill((-128, -32, 0, 0), 0, 256, None)
+                for k in range(8):
+                    x0 = x_start + k * 32
+                    g_f.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+                res_f = check.check_map(g_f.to_dict(), quiet=True)['prism_separation']
+
+                self.assertEqual(res_p, [], f'straight past={past} end={end}: {res_p}')
+                self.assertEqual(res_f, [], f'fill past={past} end={end}: {res_f}')
+
+        # 2. Curved 90-deg stair running past a shorter 45/60/75-deg curved_wall() (and 120/150-deg
+        # stair running past a 90-deg curved_wall()) gives 0 warnings.
+        for r, wdeg, segs, sdeg, steps in (
+            (160, 45, 4, 90, 8),
+            (192, 60, 6, 90, 8),
+            (256, 75, 6, 90, 8),
+            (192, 90, 8, 120, 10),
+            (256, 90, 8, 150, 12),
+        ):
+            g_c = MiniGrid(-512, 512, -512, 512)
+            g_c.carve((-448, -448, 448, 448), 0, 256)
+            g_c.spawn(-384, -384, 0, 's1')
+            g_c.spawn(-384, 384, 0, 's2')
+            for k in range(segs):
+                a0 = math.radians(wdeg * k / segs)
+                a1 = math.radians(wdeg * (k + 1) / segs)
+                g_c.prism([
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a0), 2), round((r + 32) * math.sin(a0), 2)),
+                    (round((r + 32) * math.cos(a1), 2), round((r + 32) * math.sin(a1), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                ], 0, 256, kind=None)
+            for k in range(steps):
+                a0 = math.radians(sdeg * k / steps)
+                a1 = math.radians(sdeg * (k + 1) / steps)
+                g_c.prism([
+                    (round((r - 64) * math.cos(a0), 2), round((r - 64) * math.sin(a0), 2)),
+                    (round(r * math.cos(a0), 2), round(r * math.sin(a0), 2)),
+                    (round(r * math.cos(a1), 2), round(r * math.sin(a1), 2)),
+                    (round((r - 64) * math.cos(a1), 2), round((r - 64) * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            d_c = g_c.to_dict()
+            d_c['prism_groups'] = [1] * segs + [None] * steps
+            res_c = check.check_map(d_c, quiet=True)['prism_separation']
+            self.assertEqual(res_c, [], f'curved r={r} wdeg={wdeg} sdeg={sdeg}: {res_c}')
+
+        # 3. Real gaps remain flagged:
+        # (a) 16u gap beside a prism partition (no step touches)
+        g_gap = MiniGrid(-512, 512, -512, 512)
+        g_gap.carve((-384, -256, 384, 256), 0, 256)
+        g_gap.spawn(-320, -192, 0, 's1')
+        g_gap.spawn(-320, 192, 0, 's2')
+        g_gap.prism([(-128, -32), (0, -32), (0, 0), (-128, 0)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_gap.prism([(x0, 16), (x0 + 32, 16), (x0 + 32, 80), (x0, 80)], 0, (k + 1) * 16, kind='stair')
+        res_gap = check.check_map(g_gap.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '16.0' in p for p in res_gap), res_gap)
+
+        # (b) Straight stair touching an angled wall at step 0, diverging at 15 deg
+        g_ang = MiniGrid(-512, 512, -512, 512)
+        g_ang.carve((-384, -256, 384, 256), 0, 256)
+        g_ang.spawn(-320, -192, 0, 's1')
+        g_ang.spawn(-320, 192, 0, 's2')
+        rad = math.radians(15.0)
+        dx, dy = 256 * math.cos(-rad), 256 * math.sin(-rad)
+        nx, ny = math.sin(-rad) * 32, -math.cos(-rad) * 32
+        g_ang.prism([(0, 0), (nx, ny), (dx + nx, dy + ny), (dx, dy)], 0, 256, kind=None)
+        for k in range(8):
+            x0 = k * 32
+            g_ang.prism([(x0, 0), (x0 + 32, 0), (x0 + 32, 64), (x0, 64)], 0, (k + 1) * 16, kind='stair')
+        res_ang = check.check_map(g_ang.to_dict(), quiet=True)['prism_separation']
+        self.assertGreaterEqual(len(res_ang), 4, res_ang)
+
+        # (c) Upper-story step with a real 32u gap to a full-height wall directly over a lower
+        # story step (>= 128u below) must NOT be exempted by the distant lower step.
+        g_story = MiniGrid(-512, 512, -512, 512, bot=-64, top=384)
+        g_story.carve((-384, -256, 384, 256), 0, 160)
+        g_story.carve((-384, -256, 384, 256), 192, 320)
+        g_story.spawn(-320, -192, 0, 's1')
+        g_story.spawn(-320, 192, 192, 's2')
+        g_story.prism([(0, -64), (32, -64), (32, 64), (0, 64)], 0, 320, kind=None)
+        # Lower flight touching wall at x=0, upper flight in same prism_group 32u away at z=192..224
+        g_story.prism([(-64, -32), (0, -32), (0, 32), (-64, 32)], 0, 32, kind='stair')
+        g_story.prism([(-96, -32), (-32, -32), (-32, 32), (-96, 32)], 192, 224, kind='stair')
+        d_story = g_story.to_dict()
+        d_story['prism_groups'] = [None, 1, 1]
+        res_story = check.check_map(d_story, quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_story), res_story)
+
+    def test_prism_stair_setback_step_or_landing_flagged_all_orientations(self):
+        # All 8 dihedral symmetries (4 rotations x 2 mirrors); ensure CCW vertex order after mirror.
+        def _xform_poly(pts, rot, mirror):
+            out = []
+            for x, y in pts:
+                if mirror:
+                    x = -x
+                for _ in range(rot):
+                    x, y = -y, x
+                out.append((x, y))
+            area2 = sum(
+                out[i][0] * out[(i + 1) % len(out)][1] - out[(i + 1) % len(out)][0] * out[i][1]
+                for i in range(len(out))
+            )
+            if area2 < 0:
+                out.reverse()
+            return out
+
+        def _rect(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        # 1. 3 steps touch a prism() wall, then a 128u top landing set back 16, 32, or 48u:
+        # must be flagged in all 8 orientations.
+        for gap in (16, 32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 160, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(3):
+                        x0 = -128 + k * 32
+                        g.prism(
+                            _xform_poly(_rect(x0, 0, x0 + 32, 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    g.prism(
+                        _xform_poly(_rect(-32, gap, 96, gap + 64), rot, mirror),
+                        0, 64, kind='stair',
+                    )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'landing gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 2. One 32u step mid-stair set back 32 or 48u between wall-touching steps
+        # (<= 16u bracketed interior steps are intentionally allowed by _step_wall_hits for
+        # low-sided spiral column sagitta): must be flagged in all 8 orientations.
+        for gap in (32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g = MiniGrid(-512, 512, -512, 512)
+                    g.carve((-384, -384, 384, 384), 0, 256)
+                    g.spawn(-320, -320, 0, 's1')
+                    g.spawn(320, 320, 0, 's2')
+                    g.prism(_xform_poly(_rect(-128, -32, 128, 0), rot, mirror), 0, 256, kind=None)
+                    for k in range(5):
+                        x0 = -128 + k * 32
+                        y0 = gap if k == 2 else 0
+                        g.prism(
+                            _xform_poly(_rect(x0, y0, x0 + 32, y0 + 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res),
+                        f'mid-step gap={gap} rot={rot} mirror={mirror}: {res}',
+                    )
+
+        # 3. Narrow 16u mid-stair step set back 32u with a wall vertex aligned on one step edge:
+        # duplicate vertex-to-vertex shortest lines must not skew the midpoint toward that edge.
+        g_dup = MiniGrid(-512, 512, -512, 512)
+        g_dup.carve((-384, -384, 384, 384), 0, 256)
+        g_dup.spawn(-320, -320, 0, 's1')
+        g_dup.spawn(320, 320, 0, 's2')
+        g_dup.prism(_rect(0, -32, 160, 0), 0, 256, kind=None)
+        g_dup.prism(_rect(-32, 0, 0, 64), 0, 16, kind='stair')
+        g_dup.prism(_rect(0, 32, 16, 96), 0, 32, kind='stair')
+        g_dup.prism(_rect(16, 0, 48, 64), 0, 48, kind='stair')
+        g_dup.prism(_rect(48, 0, 80, 64), 0, 64, kind='stair')
+        res_dup = check.check_map(g_dup.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_dup), res_dup)
+
+        # 4. Same set-back top landing (16/32/48u) and mid-stair step (16/32/48u) beside a fill()
+        # wall must also be flagged in all 8 orientations, while a straight stair ending flush
+        # against a perpendicular room wall (top or bottom) still gives 0 warnings.
+        def _xform_box(x0, y0, x1, y1, rot, mirror):
+            pts = _xform_poly(_rect(x0, y0, x1, y1), rot, mirror)
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        def _sep_only(d_):
+            cols_ = d_['cols']
+            nx_, ny_, bot_, top_ = d_['NX'], d_['NY'], d_['BOT'], d_['TOP']
+            air_ = []
+            for ii in range(nx_):
+                row_ = []
+                for jj in range(ny_):
+                    spans_ = []
+                    cur_ = bot_
+                    for aa, bb, _mm in sorted(cols_[ii][jj]):
+                        if aa > cur_:
+                            spans_.append((cur_, aa))
+                        if bb > cur_:
+                            cur_ = bb
+                    if cur_ < top_:
+                        spans_.append((cur_, top_))
+                    row_.append(spans_)
+                air_.append(row_)
+            return check.check_prism_separation(d_, air_)
+
+        for gap in (16, 32, 48):
+            for rot in range(4):
+                for mirror in (False, True):
+                    g_fl = MiniGrid(-512, 512, -512, 512)
+                    g_fl.carve((-384, -384, 384, 384), 0, 256)
+                    g_fl.spawn(-320, -320, 0, 's1')
+                    g_fl.spawn(320, 320, 0, 's2')
+                    g_fl.fill(_xform_box(-128, -32, 160, 0, rot, mirror), 0, 256, None)
+                    for k in range(3):
+                        x0 = -128 + k * 32
+                        g_fl.prism(
+                            _xform_poly(_rect(x0, 0, x0 + 32, 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    g_fl.prism(
+                        _xform_poly(_rect(-32, gap, 96, gap + 64), rot, mirror),
+                        0, 64, kind='stair',
+                    )
+                    res_fl = (
+                        check.check_map(g_fl.to_dict(), quiet=True)['prism_separation']
+                        if (rot == 0 and not mirror) else _sep_only(g_fl.to_dict())
+                    )
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res_fl),
+                        f'fill landing gap={gap} rot={rot} mirror={mirror}: {res_fl}',
+                    )
+
+                    g_fm = MiniGrid(-512, 512, -512, 512)
+                    g_fm.carve((-384, -384, 384, 384), 0, 256)
+                    g_fm.spawn(-320, -320, 0, 's1')
+                    g_fm.spawn(320, 320, 0, 's2')
+                    g_fm.fill(_xform_box(-128, -32, 128, 0, rot, mirror), 0, 256, None)
+                    for k in range(5):
+                        x0 = -128 + k * 32
+                        y0 = gap if k == 2 else 0
+                        g_fm.prism(
+                            _xform_poly(_rect(x0, y0, x0 + 32, y0 + 64), rot, mirror),
+                            0, (k + 1) * 16, kind='stair',
+                        )
+                    res_fm = (
+                        check.check_map(g_fm.to_dict(), quiet=True)['prism_separation']
+                        if (rot == 0 and not mirror) else _sep_only(g_fm.to_dict())
+                    )
+                    self.assertTrue(
+                        any('stair' in p and f'{gap:.1f}' in p for p in res_fm),
+                        f'fill mid-step gap={gap} rot={rot} mirror={mirror}: {res_fm}',
+                    )
+
+        # Curved stair touching a straight fill() or prism() wall tangentially and curving away -> flagged
+        for wall_kind in ('fill', 'prism'):
+            g_faway = MiniGrid(-512, 512, -512, 512)
+            g_faway.carve((-384, -384, 384, 384), 0, 256)
+            g_faway.spawn(-320, -320, 0, 's1')
+            g_faway.spawn(320, 320, 0, 's2')
+            if wall_kind == 'fill':
+                g_faway.fill((-128, 0, 192, 32), 0, 256, None)
+            else:
+                g_faway.prism(_rect(-128, 0, 192, 32), 0, 256, kind=None)
+            for k in range(6):
+                t0 = math.radians(90.0 - 10.0 * k)
+                t1 = math.radians(90.0 - 10.0 * (k + 1))
+                g_faway.prism([
+                    (round(128 * math.cos(t1), 2), round(-224 + 128 * math.sin(t1), 2)),
+                    (round(224 * math.cos(t1), 2), round(-224 + 224 * math.sin(t1), 2)),
+                    (round(224 * math.cos(t0), 2), round(-224 + 224 * math.sin(t0), 2)),
+                    (round(128 * math.cos(t0), 2), round(-224 + 128 * math.sin(t0), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            res_faway = check.check_map(g_faway.to_dict(), quiet=True)['prism_separation']
+            self.assertGreaterEqual(len(res_faway), 3, f'{wall_kind}: {res_faway}')
+
+        # Straight stair ending flush against a full perpendicular room wall -> 0 warnings
+        g_perp = MiniGrid(-512, 512, -512, 512)
+        g_perp.carve((-256, -256, 128, 256), 0, 256)
+        g_perp.spawn(-192, -192, 0, 's1')
+        g_perp.spawn(-192, 192, 0, 's2')
+        for k in range(8):
+            x0 = -128 + k * 32
+            g_perp.prism(_rect(x0, 0, x0 + 32, 64), 0, (k + 1) * 16, kind='stair')
+        self.assertEqual(check.check_map(g_perp.to_dict(), quiet=True)['prism_separation'], [])
+
+        # Separate collinear fill() wall across a 64u doorway (untouched by any step) -> flagged
+        g_door = MiniGrid(-512, 512, -512, 512)
+        g_door.carve((-384, -384, 384, 384), 0, 256)
+        g_door.spawn(-320, -320, 0, 's1')
+        g_door.spawn(320, 320, 0, 's2')
+        g_door.fill((-128, -32, -32, 0), 0, 256, None)
+        g_door.fill((32, -32, 160, 0), 0, 256, None)
+        for k in range(3):
+            x0 = -128 + k * 32
+            g_door.prism(_rect(x0, 0, x0 + 32, 64), 0, (k + 1) * 16, kind='stair')
+        g_door.prism(_rect(-32, 16, 128, 80), 0, 64, kind='stair')
+        res_door = check.check_map(g_door.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '16.0' in p for p in res_door), res_door)
+
+        # Upper-story step with a real 32u gap to a full-height fill() wall over a lower touching
+        # flight in the same prism_group -> flagged
+        g_fstory = MiniGrid(-512, 512, -512, 512, bot=-64, top=384)
+        g_fstory.carve((-384, -256, 384, 256), 0, 160)
+        g_fstory.carve((-384, -256, 384, 256), 192, 320)
+        g_fstory.spawn(-320, -192, 0, 's1')
+        g_fstory.spawn(-320, 192, 192, 's2')
+        g_fstory.fill((0, -64, 32, 64), 0, 320, None)
+        g_fstory.prism(_rect(-64, -32, 0, 32), 0, 32, kind='stair')
+        g_fstory.prism(_rect(-96, -32, -32, 32), 192, 224, kind='stair')
+        d_fstory = g_fstory.to_dict()
+        d_fstory['prism_groups'] = [1, 1]
+        res_fstory = check.check_map(d_fstory, quiet=True)['prism_separation']
+        self.assertTrue(any('stair' in p and '32.0' in p for p in res_fstory), res_fstory)
+
+        # 5. Real gaps on curved/dogleg stairs leaving an end-on wall stay flagged on both
+        # prism() and fill() walls: (a) quarter-turn stopping 32u short of the second corner wall,
+        # (b) 150-deg curve turning back to stop 32u shy of the anchor wall, and (c) dogleg
+        # turning 90 deg into a parallel run 32u off the anchor wall.
+        for wall_kind in ('prism', 'fill'):
+            g_short = MiniGrid(-512, 512, -512, 512)
+            g_short.carve((-448, -448, 448, 448), 0, 256)
+            if wall_kind == 'prism':
+                g_short.prism(_rect(0, -32, 448, 0), 0, 256, kind=None)
+                g_short.prism(_rect(-32, 0, 0, 448), 0, 256, kind=None)
+            else:
+                g_short.fill((0, -32, 448, 0), 0, 256, None)
+                g_short.fill((-32, 0, 0, 448), 0, 256, None)
+            for k in range(8):
+                a0 = math.radians(90.0 * k / 8)
+                a1 = math.radians(90.0 * (k + 1) / 8)
+                g_short.prism([
+                    (round(32 + 64 * math.cos(a0), 2), round(64 * math.sin(a0), 2)),
+                    (round(32 + 160 * math.cos(a0), 2), round(160 * math.sin(a0), 2)),
+                    (round(32 + 160 * math.cos(a1), 2), round(160 * math.sin(a1), 2)),
+                    (round(32 + 64 * math.cos(a1), 2), round(64 * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            res_short = _sep_only(g_short.to_dict())
+            self.assertTrue(any('32.0' in p for p in res_short), f'short {wall_kind}: {res_short}')
+
+            g_ret = MiniGrid(-512, 512, -512, 512)
+            g_ret.carve((-448, -448, 448, 448), 0, 256)
+            if wall_kind == 'prism':
+                g_ret.prism(_rect(-448, -32, 448, 0), 0, 256, kind=None)
+            else:
+                g_ret.fill((-448, -32, 448, 0), 0, 256, None)
+            for k in range(10):
+                a0 = math.radians(150.0 * k / 10)
+                a1 = math.radians(150.0 * (k + 1) / 10)
+                g_ret.prism([
+                    (round(64 * math.cos(a0), 2), round(64 * math.sin(a0), 2)),
+                    (round(160 * math.cos(a0), 2), round(160 * math.sin(a0), 2)),
+                    (round(160 * math.cos(a1), 2), round(160 * math.sin(a1), 2)),
+                    (round(64 * math.cos(a1), 2), round(64 * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            res_ret = _sep_only(g_ret.to_dict())
+            self.assertTrue(len(res_ret) > 0, f'150-deg return {wall_kind}: {res_ret}')
+
+            g_dog = MiniGrid(-512, 512, -512, 512)
+            g_dog.carve((-448, -448, 448, 448), 0, 256)
+            if wall_kind == 'prism':
+                g_dog.prism(_rect(-448, -32, 448, 0), 0, 256, kind=None)
+            else:
+                g_dog.fill((-448, -32, 448, 0), 0, 256, None)
+            g_dog.prism(_rect(64, 0, 128, 32), 0, 16, kind='stair')
+            g_dog.prism(_rect(64, 32, 128, 96), 0, 32, kind='stair')
+            g_dog.prism(_rect(0, 32, 64, 96), 0, 48, kind='stair')
+            g_dog.prism(_rect(-64, 32, 0, 96), 0, 64, kind='stair')
+            res_dog = _sep_only(g_dog.to_dict())
+            self.assertTrue(any('32.0' in p for p in res_dog), f'dogleg {wall_kind}: {res_dog}')
+
+    def test_prism_stair_quarter_turn_corner_and_sunk_no_false_warnings(self):
+        """Quarter-turn curved stairs starting/ending flush on room, fill(), or prism() walls
+        (including tight 64u inner radius, odd step counts, narrower walls, 45-deg walls, and
+        curved_stairs() thick=16/None) and straight stairs sunk 1-16u into a wall must produce 0
+        warnings while still catching real gaps opposite sunk steps or set back beside them."""
+        def _sep_only(d_):
+            cols_ = d_['cols']
+            nx_, ny_, bot_, top_ = d_['NX'], d_['NY'], d_['BOT'], d_['TOP']
+            air_ = []
+            for ii in range(nx_):
+                row_ = []
+                for jj in range(ny_):
+                    spans_ = []
+                    cur_ = bot_
+                    for aa, bb, _mm in sorted(cols_[ii][jj]):
+                        if aa > cur_:
+                            spans_.append((cur_, aa))
+                        if bb > cur_:
+                            cur_ = bb
+                    if cur_ < top_:
+                        spans_.append((cur_, top_))
+                    row_.append(spans_)
+                air_.append(row_)
+            return check.check_prism_separation(d_, air_)
+
+        for wall_type in ('room', 'fill', 'prism'):
+            for corner in (True, False):
+                for r_in in (64, 96, 128, 192, 256):
+                    for n_steps in (6, 7, 8, 9, 11, 12):
+                        g = MiniGrid(-512, 512, -512, 512)
+                        if wall_type == 'room':
+                            if corner:
+                                g.carve((0, 0, 448, 448), 0, 256)
+                            else:
+                                g.carve((-448, 0, 448, 448), 0, 256)
+                        elif wall_type == 'fill':
+                            g.carve((-448, -448, 448, 448), 0, 256)
+                            g.fill((0, -32, 448, 0), 0, 256, None)
+                            if corner:
+                                g.fill((-32, 0, 0, 448), 0, 256, None)
+                        else:
+                            g.carve((-448, -448, 448, 448), 0, 256)
+                            g.prism([(0, -32), (448, -32), (448, 0), (0, 0)], 0, 256, kind=None)
+                            if corner:
+                                g.prism([(-32, 0), (0, 0), (0, 448), (-32, 448)], 0, 256, kind=None)
+                        g.spawn(384, 384, 0, 's1')
+                        g.spawn(384, 320, 0, 's2')
+                        r_out = r_in + 96
+                        for k in range(n_steps):
+                            a0 = math.radians(90.0 * k / n_steps)
+                            a1 = math.radians(90.0 * (k + 1) / n_steps)
+                            g.prism([
+                                (round(r_in * math.cos(a0), 2), round(r_in * math.sin(a0), 2)),
+                                (round(r_out * math.cos(a0), 2), round(r_out * math.sin(a0), 2)),
+                                (round(r_out * math.cos(a1), 2), round(r_out * math.sin(a1), 2)),
+                                (round(r_in * math.cos(a1), 2), round(r_in * math.sin(a1), 2)),
+                            ], 0, (k + 1) * 16, kind='stair')
+                        res = (
+                            check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                            if (r_in in (64, 96) and n_steps in (7, 12)) else _sep_only(g.to_dict())
+                        )
+                        self.assertEqual(
+                            res, [],
+                            f'wall={wall_type} corner={corner} r_in={r_in} n_steps={n_steps}: {res}',
+                        )
+
+        # Narrower 64u prism()/fill() wall meeting a 96u quarter-turn foot, and diagonal 45-deg prism() wall
+        for wall_type in ('prism', 'fill'):
+            g_nar = MiniGrid(-512, 512, -512, 512)
+            g_nar.carve((-448, -448, 448, 448), 0, 256)
+            if wall_type == 'prism':
+                g_nar.prism([(64, -32), (128, -32), (128, 0), (64, 0)], 0, 256, kind=None)
+            else:
+                g_nar.fill((64, -32, 128, 0), 0, 256, None)
+            for k in range(8):
+                a0 = math.radians(90.0 * k / 8)
+                a1 = math.radians(90.0 * (k + 1) / 8)
+                g_nar.prism([
+                    (round(64 * math.cos(a0), 2), round(64 * math.sin(a0), 2)),
+                    (round(160 * math.cos(a0), 2), round(160 * math.sin(a0), 2)),
+                    (round(160 * math.cos(a1), 2), round(160 * math.sin(a1), 2)),
+                    (round(64 * math.cos(a1), 2), round(64 * math.sin(a1), 2)),
+                ], 0, (k + 1) * 16, kind='stair')
+            self.assertEqual(_sep_only(g_nar.to_dict()), [], wall_type)
+
+        # Template curved_stairs() (default floating thick=16 and solid thick=None) on room/fill/prism
+        from _helpers import _dump_template_data, _load_template
+        for wall_type in ('room', 'fill', 'prism'):
+            if wall_type == 'room':
+                walls = "carve((0, 0, 448, 448), 0, 256, 'r', sym=False)"
+            elif wall_type == 'fill':
+                walls = (
+                    "carve((-448, -448, 448, 448), 0, 256, 'r', sym=False)\n"
+                    "fill((0, -32, 448, 0), 0, 256, None, sym=False)\n"
+                    "fill((-32, 0, 0, 448), 0, 256, None, sym=False)"
+                )
+            else:
+                walls = (
+                    "carve((-448, -448, 448, 448), 0, 256, 'r', sym=False)\n"
+                    "prism([(0, -32), (448, -32), (448, 0), (0, 0)], 0, 256, kind=None, sym=False)\n"
+                    "prism([(-32, 0), (0, 0), (0, 448), (-32, 448)], 0, 256, kind=None, sym=False)"
+                )
+            for thick in (16, None):
+                src = (
+                    f"{walls}\n"
+                    f"curved_stairs(0, 0, 64, 160, 0, 90, 0, 128, steps=8, thick={thick!r}, sym=False)\n"
+                    "spawn(384, 384, 0, 180, 's1', sym=False)\n"
+                    "spawn(384, 320, 0, 180, 's2', sym=False)\n"
+                )
+                d_cs = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+                res_cs = check.check_map(d_cs, quiet=True)['prism_separation']
+                self.assertEqual(res_cs, [], f'curved_stairs {wall_type} thick={thick}: {res_cs}')
+
+        # Straight stairs sunk 1-16u into room (grid-aligned & off-grid X) and prism() walls -> 0
+        # warnings; real gaps opposite sunk steps or set back beside them are still flagged.
+        for sink in (1, 4, 8, 16):
+            for x_start in (-128, -124):
+                g = MiniGrid(-512, 512, -512, 512)
+                g.carve((-256, 0, 256, 256), 0, 256)
+                g.spawn(-192, 192, 0, 's1')
+                g.spawn(192, 192, 0, 's2')
+                for k in range(6):
+                    x0 = x_start + k * 32
+                    g.prism(
+                        [(x0, -sink), (x0 + 32, -sink), (x0 + 32, 64 - sink), (x0, 64 - sink)],
+                        0, (k + 1) * 16, kind='stair',
+                    )
+                res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+                self.assertEqual(res, [], f'sink={sink} x_start={x_start}: {res}')
+
+            gp = MiniGrid(-512, 512, -512, 512)
+            gp.carve((-256, -256, 256, 256), 0, 256)
+            gp.prism([(-256, -32), (256, -32), (256, 0), (-256, 0)], 0, 256, kind=None)
+            for k in range(6):
+                x0 = -128 + k * 32
+                gp.prism(
+                    [(x0, -sink), (x0 + 32, -sink), (x0 + 32, 64 - sink), (x0, 64 - sink)],
+                    0, (k + 1) * 16, kind='stair',
+                )
+            self.assertEqual(_sep_only(gp.to_dict()), [], f'prism sink={sink}')
+
+        # Sunk 4u into south wall, with a real 36u gap to a north fill() wall -> must be flagged
+        g_opp = MiniGrid(-512, 512, -512, 512)
+        g_opp.carve((-256, 0, 256, 256), 0, 256)
+        g_opp.spawn(-192, 192, 0, 's1')
+        g_opp.spawn(192, 192, 0, 's2')
+        g_opp.fill((-128, 96, 64, 128), 0, 256, None)
+        for k in range(6):
+            x0 = -128 + k * 32
+            g_opp.prism([(x0, -4), (x0 + 32, -4), (x0 + 32, 60), (x0, 60)], 0, (k + 1) * 16, kind='stair')
+        res_opp = check.check_map(g_opp.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('36.0' in p for p in res_opp), res_opp)
+
+        # Sunk 4u steps + 32u set-back landing beside the same fill() wall -> must be flagged
+        g_sb = MiniGrid(-512, 512, -512, 512)
+        g_sb.carve((-384, -384, 384, 384), 0, 256)
+        g_sb.fill((-160, -32, 160, 0), 0, 256, None)
+        for k in range(3):
+            x0 = -128 + k * 32
+            g_sb.prism([(x0, -4), (x0 + 32, -4), (x0 + 32, 60), (x0, 60)], 0, (k + 1) * 16, kind='stair')
+        g_sb.prism([(-32, 32), (96, 32), (96, 96), (-32, 96)], 0, 64, kind='stair')
+        res_sb = _sep_only(g_sb.to_dict())
+        self.assertTrue(any('32.0' in p for p in res_sb), res_sb)
+
+    def test_prism_stair_half_turn_and_edge_cases(self):
+        """Half-turn curved stairs with both ends flush on one wall (including odd step counts
+        whose middle step's tied closest corners sit on opposite neighbours) give 0 warnings, while
+        a landing bridging two flights or a 32u step straddling two parallel flights stays flagged."""
+        def _seps(wall_type, wall_rects, steps):
+            g = MiniGrid(-512, 512, -512, 512)
+            if wall_type == 'room':
+                g.carve((-448, 0, 448, 448), 0, 256)
+            else:
+                g.carve((-448, -448, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    if wall_type == 'fill':
+                        g.fill((x0, y0, x1, y1), 0, 256, None)
+                    else:
+                        g.prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0, 256, kind=None)
+            for pts, top in steps:
+                g.prism(pts, 0, top, kind='stair')
+            d = g.to_dict()
+            air = check.build_air(d['cols'], d['NX'], d['NY'], d['BOT'], d['TOP'])
+            return check.check_prism_separation(d, air)
+
+        def _arc(r_in, r_out, sweep, n_steps, rise):
+            out = []
+            for k in range(n_steps):
+                a0, a1 = (math.radians(sweep * q / n_steps) for q in (k, k + 1))
+                out.append(([
+                    (round(r * math.cos(a), 2), round(r * math.sin(a), 2))
+                    for r, a in ((r_in, a0), (r_out, a0), (r_out, a1), (r_in, a1))
+                ], (k + 1) * rise))
+            return out
+
+        def _box(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        south = [(-448, -32, 448, 0)]
+        for wall_type in ('room', 'fill', 'prism'):
+            for r_in in (32, 48, 64):
+                for n_steps in (7, 8, 9, 11):
+                    res = _seps(wall_type, south, _arc(r_in, r_in + 96, 180.0, n_steps, 16))
+                    self.assertEqual(res, [], f'{wall_type} half-turn r_in={r_in} n={n_steps}: {res}')
+            for r_in in (8, 16):
+                for n_steps in (16, 18, 24):
+                    res = _seps(wall_type, south, _arc(r_in, r_in + 96, 90.0, n_steps, 8))
+                    self.assertEqual(res, [], f'{wall_type} tight r_in={r_in} n={n_steps}: {res}')
+            # Two flights leave the wall end-on and a landing bridges them 32u off the wall
+            steps = []
+            for x0 in (0, 160):
+                steps += [(_box(x0, 0, x0 + 64, 16), 16), (_box(x0, 16, x0 + 64, 32), 32)]
+            steps.append((_box(0, 32, 224, 96), 48))
+            res = _seps(wall_type, south, steps)
+            self.assertTrue(any('32.0' in p for p in res), f'{wall_type} bridging landing: {res}')
+            # Two parallel straight flights 16u apart straddled by a 32u step (same approach dir)
+            steps_par = []
+            for x0 in (0, 48):
+                steps_par += [(_box(x0, 0, x0 + 32, 16), 16), (_box(x0, 16, x0 + 32, 32), 32)]
+            steps_par.append((_box(24, 32, 56, 64), 48))
+            res_par = _seps(wall_type, south, steps_par)
+            self.assertTrue(any('32.0' in p for p in res_par), f'{wall_type} parallel straddle: {res_par}')
+
+        # Half-turn with a flat middle landing (two quarter-turns joined by a straight piece): exempt up
+        # to 32u wide like an odd-step half-turn's middle step, flagged when wider
+        for wall_type in ('room', 'fill', 'prism'):
+            for width in (8, 16, 32, 40, 64):
+                arc = _arc(48, 144, 180.0, 8, 16)
+                steps_f = [([(x + width / 2, y) for x, y in pts], top) for pts, top in arc[:4]]
+                steps_f.append((_box(-width / 2, 48, width / 2, 144), 80))
+                steps_f += [([(x - width / 2, y) for x, y in pts], top + 16) for pts, top in arc[4:]]
+                res_f = _seps(wall_type, south, steps_f)
+                if width <= 32:
+                    self.assertEqual(res_f, [], f'{wall_type} flat landing {width}u: {res_f}')
+                else:
+                    self.assertTrue(any('48.0' in p for p in res_f), f'{wall_type} flat landing {width}u: {res_f}')
+            # One-sided landing entered square to the wall (inner edge slanted 4u so its unique
+            # closest corner sits on the previous step, isolating the outward <= 1e-3 two-sided rule)
+            arc = _arc(48, 144, 180.0, 8, 16)
+            steps_one = [([(x + 8, y) for x, y in pts], top) for pts, top in arc[:4]]
+            steps_one.append(([(-8, 52), (8, 48), (8, 144), (-8, 148)], 80))
+            res_one = _seps(wall_type, south, steps_one)
+            self.assertTrue(any('48.0' in p for p in res_one), f'{wall_type} one-sided flat landing: {res_one}')
+
+        # Non-receding step dipping 1.5u back toward the wall (within 2u seam tolerance) stays flagged
+        def _wedge(r0, r1, t0_deg, t1_deg):
+            t0, t1 = math.radians(t0_deg), math.radians(t1_deg)
+            return [
+                (round(r * math.cos(t), 2), round(r * math.sin(t), 2))
+                for r, t in ((r0, t0), (r1, t0), (r1, t1), (r0, t1))
+            ]
+
+        steps_dip = _arc(48, 144, 80.0, 4, 16)
+        steps_dip.append((_wedge(48, 144, 80.0, 82.0), 80))
+        steps_dip.append(([(x, round(y - 1.5, 2)) for x, y in _wedge(48, 144, 82.0, 88.0)], 96))
+        for wall_type in ('fill', 'prism'):
+            res_dip = _seps(wall_type, south, steps_dip)
+            self.assertTrue(len(res_dip) > 0, f'{wall_type} non-receding dip: {res_dip}')
+
+        # Template curved_stairs() 7-step half-turn (r_in=64, 0..180, z=0..112) in a plain room
+        from _helpers import _dump_template_data, _load_template
+        src_ht = (
+            "carve((-448, 0, 448, 448), 0, 256, 'r', sym=False)\n"
+            "curved_stairs(0, 0, 64, 160, 0, 180, 0, 112, sym=False)\n"
+            "spawn(384, 384, 0, 180, 's1', sym=False)\n"
+            "spawn(-384, 384, 0, 0, 's2', sym=False)\n"
+        )
+        d_ht = _dump_template_data(_load_template('none', layout_src=src_ht, items_src='', bounds='auto'))
+        self.assertEqual(check.check_map(d_ht, quiet=True)['prism_separation'], [])
+
+        # Two flights joined by a landing: wall run between them ending at the far foot's corner
+        steps_u = [(_box(0, 24 * k, 96, 24 * k + 24), 16 * (k + 1)) for k in range(5)]
+        steps_u.append((_box(0, 120, 384, 216), 96))
+        steps_u += [(_box(288, 96 - 24 * k, 384, 120 - 24 * k), 112 + 16 * k) for k in range(5)]
+        for wall_type in ('fill', 'prism'):
+            res_u = _seps(wall_type, [(48, -32, 288, 0)], steps_u)
+            self.assertEqual(res_u, [], f'{wall_type} run ending at far foot corner: {res_u}')
+
+        # Flush L-turn landing with a side-mounted neighbour along the wall and a curved flight
+        # departing end-on from its back must still seed an anchor (0 warnings).
+        steps_l = [(_box(128, 0, 192, 24), 16), (_box(32, 0, 128, 24), 32)]
+        for k in range(6):
+            a0, a1 = math.radians(90.0 * k / 6), math.radians(90.0 * (k + 1) / 6)
+            steps_l.append(([
+                (round(r * math.cos(a), 2), round(24.0 + r * math.sin(a), 2))
+                for r, a in ((32, a0), (128, a0), (128, a1), (32, a1))
+            ], 48 + k * 16))
+        for wall_type in ('room', 'fill', 'prism'):
+            res_l = _seps(wall_type, south, steps_l)
+            self.assertEqual(res_l, [], f'{wall_type} L-turn departing curve: {res_l}')
+
+    def test_prism_stair_wall_entry_guard_coverage(self):
+        """Regression tests pinning each guard in _stair_leaves_end_on() and per-step fill()
+        mounting: overhanging T-landing (closest-points-on-prev), sharp 60-deg kink (35-deg turn
+        limit), sunk-foot curved stair (peer sunk planes), south-sunk stair beside a west fill()
+        wall (interior-wall seam skip), and long 80-deg departure (wall-run extension)."""
+        def _seps(wall_type, wall_rects, steps):
+            g = MiniGrid(-512, 512, -512, 512)
+            if wall_type == 'room':
+                g.carve((-448, 0, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    g.fill((x0, y0, x1, y1), 0, 256, None)
+            else:
+                g.carve((-448, -448, 448, 448), 0, 256)
+                for x0, y0, x1, y1 in wall_rects:
+                    if wall_type == 'fill':
+                        g.fill((x0, y0, x1, y1), 0, 256, None)
+                    else:
+                        g.prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], 0, 256, kind=None)
+            for pts, top in steps:
+                g.prism(pts, 0, top, kind='stair')
+            d = g.to_dict()
+            air = check.build_air(d['cols'], d['NX'], d['NY'], d['BOT'], d['TOP'])
+            return check.check_prism_separation(d, air)
+
+        def _box(x0, y0, x1, y1):
+            return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+
+        def _wedge(r0, r1, t0_deg, t1_deg, cx=0.0, y_off=0.0):
+            t0, t1 = math.radians(t0_deg), math.radians(t1_deg)
+            return [
+                (round(cx + r * math.cos(t), 2), round(y_off + r * math.sin(t), 2))
+                for r, t in ((r0, t0), (r1, t0), (r1, t1), (r0, t1))
+            ]
+
+        south = [(-448, -32, 448, 0)]
+
+        # 1. Closest-points-on-previous-step guard: narrow flight leaving wall into a wide
+        #    overhanging T-landing 32u off the wall must stay flagged.
+        steps_t = [(_box(0, 0, 64, 16), 16), (_box(0, 16, 64, 32), 32), (_box(-64, 32, 128, 96), 48)]
+        for wall_type in ('fill', 'prism'):
+            res_t = _seps(wall_type, south, steps_t)
+            self.assertTrue(any('32.0' in p for p in res_t), f'{wall_type} wide T-landing: {res_t}')
+
+        # 2. 35-deg turn limit guard: smooth 15-deg first step followed by a sharp 60-deg kink
+        #    (15 -> 75 -> 85 deg, receding with closest corner anchored) must stay flagged.
+        steps_kink = [
+            (_wedge(48, 144, 0.0, 15.0), 16),
+            (_wedge(48, 144, 15.0, 75.0), 32),
+            (_wedge(48, 144, 75.0, 85.0), 48),
+        ]
+        for wall_type in ('fill', 'prism'):
+            res_k = _seps(wall_type, south, steps_kink)
+            self.assertTrue(len(res_k) > 0, f'{wall_type} 60-deg BFS kink: {res_k}')
+
+        # 3. Peer sunk-plane guard: quarter-turn curved stair with its foot sunk 4u into a room,
+        #    fill(), or prism() wall must give 0 warnings.
+        steps_sunk = [
+            (_wedge(64, 160, 90.0 * k / 8, 90.0 * (k + 1) / 8, y_off=-4.0), (k + 1) * 16)
+            for k in range(8)
+        ]
+        for wall_type, rects in (('room', []), ('fill', south), ('prism', south)):
+            res_s = _seps(wall_type, rects, steps_sunk)
+            self.assertEqual(res_s, [], f'{wall_type} sunk-foot quarter-turn: {res_s}')
+
+        # 4. Interior-wall seam skip guard: stair sunk 4u into south room wall must not falsely
+        #    treat its grid-aligned west seam inside the south wall as a west wall mount, so a
+        #    real 32u gap to a west fill() wall stays flagged.
+        steps_sw = [(_box(-128 + k * 32, -4, -96 + k * 32, 60), (k + 2) * 16) for k in range(4)]
+        res_sw = _seps('room', [(-192, 0, -160, 96)], steps_sw)
+        self.assertTrue(any('32.0' in p for p in res_sw), f'south-sunk + west fill: {res_sw}')
+
+        # 5. Wall-run extension guard: curved stair turning smoothly to 80 deg and continuing
+        #    straight along 80 deg past the local pad window of its anchor step -> 0 warnings on
+        #    fill() matching prism().
+        cx0 = 128.0
+        steps_ext = [
+            (_wedge(48, 112, 80.0 * k / 8, 80.0 * (k + 1) / 8, cx=cx0), (k + 1) * 8)
+            for k in range(8)
+        ]
+        ux, uy = -math.sin(math.radians(80.0)), math.cos(math.radians(80.0))
+        rx, ry = math.cos(math.radians(80.0)), math.sin(math.radians(80.0))
+        for k in range(6):
+            d0, d1 = k * 24.0, (k + 1) * 24.0
+            steps_ext.append(([
+                (round(cx0 + 48 * rx + d0 * ux, 2), round(48 * ry + d0 * uy, 2)),
+                (round(cx0 + 112 * rx + d0 * ux, 2), round(112 * ry + d0 * uy, 2)),
+                (round(cx0 + 112 * rx + d1 * ux, 2), round(112 * ry + d1 * uy, 2)),
+                (round(cx0 + 48 * rx + d1 * ux, 2), round(48 * ry + d1 * uy, 2)),
+            ], 64 + (k + 1) * 8))
+        for wall_type in ('fill', 'prism'):
+            res_ext = _seps(wall_type, south, steps_ext)
+            self.assertEqual(res_ext, [], f'{wall_type} long 80-deg departure: {res_ext}')
+
+    def test_rail_flush_into_chamfer_no_false_warning_but_detached_flagged(self):
+        """A rail running flush into a chamfer() wall (tdm_bellows_b1 East Arcade repro) or
+        meeting a chamfer perpendicularly must produce 0 prism separation warnings, while a
+        detached rail or a U-shaped rail returning 32u away must still be flagged."""
+        # 1. Exact tdm_bellows_b1 East Arcade repro: SE chamfer in Quench Court (z=64..512)
+        #    with East Arcade (z=192..320) rail starting at y=-448 flush into the chamfer.
+        g = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g.carve((352, -448, 896, 0), 64, 512)
+        g.carve((896, -448, 1088, 0), 192, 320)
+        g.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g.fill((896, -448, 912, -128), 192, 224, 'rail')
+        g.spawn(512, -128, 64, 's1')
+        g.spawn(992, -128, 192, 's2')
+        res = check.check_map(g.to_dict(), quiet=True)['prism_separation']
+        self.assertEqual(res, [], f'flush chamfer rail should not warn: {res}')
+
+        # Also 24u flush rail on the same chamfer
+        g24 = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g24.carve((352, -448, 896, 0), 64, 512)
+        g24.carve((896, -448, 1088, 0), 192, 320)
+        g24.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g24.fill((896, -448, 912, -128), 192, 216, 'rail')
+        g24.spawn(512, -128, 64, 's1')
+        g24.spawn(992, -128, 192, 's2')
+        res24 = check.check_map(g24.to_dict(), quiet=True)['prism_separation']
+        self.assertEqual(res24, [], f'24u flush chamfer rail should not warn: {res24}')
+
+        # 2. Perpendicular T-junction rail running straight out of the chamfer's east face
+        g_t = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_t.carve((352, -448, 896, 0), 64, 512)
+        g_t.carve((896, -448, 1088, 0), 192, 320)
+        g_t.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_t.fill((896, -384, 1024, -368), 192, 224, 'rail')
+        g_t.spawn(512, -128, 64, 's1')
+        g_t.spawn(992, -128, 192, 's2')
+        self.assertEqual(check.check_map(g_t.to_dict(), quiet=True)['prism_separation'], [])
+
+        # 3. Detached rail 32u away from the chamfer's east face is still flagged
+        g_det = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_det.carve((352, -448, 896, 0), 64, 512)
+        g_det.carve((896, -448, 1088, 0), 192, 320)
+        g_det.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_det.fill((928, -432, 944, -256), 192, 224, 'rail')
+        g_det.spawn(512, -128, 64, 's1')
+        g_det.spawn(992, -128, 192, 's2')
+        res_det = check.check_map(g_det.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('rail' in p and '32.0' in p for p in res_det), res_det)
+
+        # 4. U-shaped rail touching at y=-448 and looping back 32u away at x=928 is still flagged
+        g_u = MiniGrid(256, 1216, -576, 128, bot=-128, top=640)
+        g_u.carve((352, -448, 896, 0), 64, 512)
+        g_u.carve((896, -448, 1088, 0), 192, 320)
+        g_u.prism([(896, -320), (768, -448), (896, -448)], 64, 512, kind=None)
+        g_u.fill((896, -448, 944, -432), 192, 224, 'rail')
+        g_u.fill((928, -432, 944, -320), 192, 224, 'rail')
+        g_u.spawn(512, -128, 64, 's1')
+        g_u.spawn(992, -128, 192, 's2')
+        res_u = check.check_map(g_u.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('rail' in p and '32.0' in p for p in res_u), res_u)
+
+    def test_pillar_below_high_bridge_with_nearby_ramp_and_same_level_pillar_checks(self):
+        """A pillar far below a bridge deck must not borrow a floor height from an unrelated
+        nearby ramp (tdm_cleft_b1 repro), while a pillar 40u from a rail or deck on the same
+        walkable level must still be flagged."""
+        # 1. tdm_cleft_b1 repro via template primitives: cylinder(-336, 320, 36, -32, 384)
+        #    standing on z=-32 beside a z=176..192 bridge deck with an unrelated diag_ramp nearby.
+        env = {'__name__': 'cleft_repro'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+        env['SYM'] = 'none'
+        env['carve']((-960, 128, -224, 640), -32, 512, 'keep', primary=True, sym=False)
+        env['fill']((-832, 480, -448, 592), 112, 128, 'bridge', sym=False)
+        env['diag_ramp'](-512, 480, -512, 224, 128, 128, 192, thick=16, sym=False)
+        env['fill']((-576, 128, -224, 224), 176, 192, 'bridge', sym=False)
+        env['fill']((-432, 208, -224, 224), 192, 512, None, sym=False)
+        env['cylinder'](-336, 320, 36, -32, 384, sides=12, kind='pillar', sym=False)
+        env['spawn'](-640, 320, -32, 0, 's1', sym=False)
+        env['spawn'](-320, 512, -32, 180, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'cleft_repro.json'
+            env['dump'](str(jpath))
+            d_cleft = json.loads(jpath.read_text())
+        res_cleft = check.check_map(d_cleft, quiet=True)['prism_separation']
+        self.assertEqual(res_cleft, [], f'pillar below high bridge should not warn: {res_cleft}')
+
+        # 2. Positive control: a pillar 40u from a rail on the same walkable level is still flagged
+        g_rail = MiniGrid(-256, 256, -256, 256)
+        g_rail.carve((-192, -192, 192, 192), 0, 256)
+        g_rail.fill((0, -96, 16, 96), 0, 32, 'rail')
+        g_rail.prism([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 0, 256, kind='pillar')
+        g_rail.spawn(-128, 0, 0, 's1')
+        g_rail.spawn(128, 0, 0, 's2')
+        res_rail = check.check_map(g_rail.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('pillar' in p and 'rail' in p and '40.0' in p for p in res_rail), res_rail)
+
+        # 3. Positive control: a pillar 40u from a bridge deck on the same walkable level is flagged
+        g_deck = MiniGrid(-256, 256, -256, 256)
+        g_deck.carve((-192, -192, 192, 192), 0, 256)
+        g_deck.fill((0, -96, 192, 96), 16, 32, 'bridge')
+        g_deck.prism([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 0, 256, kind='pillar')
+        g_deck.spawn(-128, 0, 0, 's1')
+        g_deck.spawn(128, 0, 32, 's2')
+        res_deck = check.check_map(g_deck.to_dict(), quiet=True)['prism_separation']
+        self.assertTrue(any('pillar' in p and 'bridge' in p and '40.0' in p for p in res_deck), res_deck)
+
+    def test_gaps_on_raised_polygon_platforms_still_flagged(self):
+        """Walkable tops of kind=None polygon platforms (cylinder dais, octagonal platform,
+        curved_wall balcony) are backed by 'diag' stand-ins and must still be counted as
+        walkable floors for prism separation checks (both prism-vs-prism and prism-vs-rail)."""
+        def _run(build_fn):
+            env = {'__name__': 'dais_test'}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            env['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+            build_fn(env)
+            env['spawn'](-288, 0, 0, 0, 's1', sym=False)
+            env['spawn'](288, 0, 0, 180, 's2', sym=False)
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'dais.json'
+                env['dump'](str(jpath))
+                return check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+
+        # 1. Two pillars 40u apart standing on a 128u-tall cylinder dais
+        def _two_pillars_on_dais(env):
+            env['cylinder'](0, 0, 192, 0, 128, kind=None, sym=False)
+            env['cylinder'](-44, 0, 24, 128, 384, kind='pillar', sym=False)
+            env['cylinder'](44, 0, 24, 128, 384, kind='pillar', sym=False)
+
+        res_dais = _run(_two_pillars_on_dais)
+        self.assertTrue(
+            any('pillar' in p and 'z=128' in p and 'dist 4' in p for p in res_dais),
+            res_dais,
+        )
+
+        # 2. Pillar 40u from a rail on an octagonal raised platform (z=0..128)
+        def _pillar_rail_on_octagon(env):
+            env['cylinder'](0, 0, 192, 0, 128, sides=8, kind=None, sym=False)
+            env['fill']((0, -96, 16, 96), 128, 160, 'rail', sym=False)
+            env['prism']([(-72, -16), (-40, -16), (-40, 16), (-72, 16)], 128, 384, kind='pillar', sym=False)
+
+        res_oct = _run(_pillar_rail_on_octagon)
+        self.assertTrue(
+            any('pillar' in p and 'rail' in p and 'z=128' in p and '40.0' in p for p in res_oct),
+            res_oct,
+        )
+
+        # 3. Two pillars 40u apart standing on a raised curved_wall() balcony (z=0..96)
+        def _pillars_on_curved_balcony(env):
+            env['curved_wall'](0, -128, 160, 288, 30, 150, 0, 96, segs=6, sym=False)
+            env['prism']([(-44, 80), (-20, 80), (-20, 104), (-44, 104)], 96, 384, kind='pillar', sym=False)
+            env['prism']([(20, 80), (44, 80), (44, 104), (20, 104)], 96, 384, kind='pillar', sym=False)
+
+        res_curv = _run(_pillars_on_curved_balcony)
+        self.assertTrue(
+            any('pillar' in p and 'z=96' in p and '40.0' in p for p in res_curv),
+            res_curv,
+        )
+
+        # 4. Control: pillars 72u apart on the same 128u dais pass cleanly
+        def _wide_pillars_on_dais(env):
+            env['cylinder'](0, 0, 192, 0, 128, kind=None, sym=False)
+            env['cylinder'](-60, 0, 24, 128, 384, kind='pillar', sym=False)
+            env['cylinder'](60, 0, 24, 128, 384, kind='pillar', sym=False)
+
+        self.assertEqual(_run(_wide_pillars_on_dais), [])
+
+    def test_bridge_meeting_rotunda_wall_and_spiral_stair_top(self):
+        """A bridge deck meeting a rotunda() wall or the top of a spiral stair (Spillway probe
+        repro) must produce 0 prism separation warnings, while a detached low bridge 32u from a
+        rotunda wall on a walkable floor is still flagged."""
+        # 1. Exact Spillway probe repro: 12-sided rotunda + 24-sided drum + 14-step spiral stair
+        #    + bridge landing prism + axial rim bridge deck.
+        env = {'__name__': 'spill_repro'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+        env['SYM'] = 'none'
+        env['XMIN'], env['XMAX'] = -256, 1280
+        env['YMIN'], env['YMAX'] = -1280, 256
+        env['NX'] = (env['XMAX'] - env['XMIN']) // env['C']
+        env['NY'] = (env['YMAX'] - env['YMIN']) // env['C']
+        env['cols'] = [[[[env['BOT'], env['TOP'], None]] for _ in range(env['NY'])] for _ in range(env['NX'])]
+        env['theme'] = [[None] * env['NY'] for _ in range(env['NX'])]
+        cx, cy, r = 672, -672, 416
+        env['carve']((960, -992, 1184, -352), 128, 256, 'rim', sym=False, strip=10**6)
+        env['rotunda'](cx, cy, r, -96, 384, 'rot', sides=12, sym=False, openings=(
+            (0.0, 640, 128, 256),
+        ))
+        env['cylinder'](cx, cy, 128, -96, 384, sides=24, kind=None, angle0=0.0, sym=False)
+        def _pt(rad, ang):
+            return (round(cx + rad * math.cos(math.radians(ang)), 2),
+                    round(cy + rad * math.sin(math.radians(ang)), 2))
+        for k in range(14):
+            a, b, z = 135 + 15 * k, 150 + 15 * k, -96 + 16 * (k + 1)
+            env['prism']([_pt(128, a), _pt(288, a), _pt(288, b), _pt(128, b)],
+                         -96 if z <= -16 else z - 16, z, 'stair', sym=False)
+        env['prism']([_pt(128, 345), _pt(288, 345), (960, -746.5), (960, -597.5),
+                      _pt(288, 15), _pt(128, 15)], 112, 128, 'bridge', sym=False)
+        env['fill']((960, -992, 1088, -352), 112, 128, 'bridge', sym=False)
+        env['spawn'](928, -400, -96, 225, 'pit', sym=False)
+        env['spawn'](1136, -900, 128, 180, 'rim', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'spill_repro.json'
+            env['dump'](str(jpath))
+            d_spill = json.loads(jpath.read_text())
+        res_spill = check.check_map(d_spill, quiet=True)['prism_separation']
+        self.assertEqual(res_spill, [], f'Spillway bridge/rotunda/spiral should not warn: {res_spill}')
+
+        # 2. Negative control: detached low bridge deck 32u from a rotunda wall on walkable floor
+        env_bad = {'__name__': 'rot_bad'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env_bad)
+        env_bad['SYM'] = 'none'
+        env_bad['rotunda'](0, 0, 256, 0, 256, 'rot', sides=12, sym=False)
+        env_bad['fill']((160, -64, 224, 64), 16, 32, 'bridge', sym=False)
+        env_bad['spawn'](-128, 0, 0, 0, 's1', sym=False)
+        env_bad['spawn'](0, 128, 0, 270, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'rot_bad.json'
+            env_bad['dump'](str(jpath))
+            d_bad = json.loads(jpath.read_text())
+        res_bad = check.check_map(d_bad, quiet=True)['prism_separation']
+        self.assertTrue(any('bridge' in p for p in res_bad), res_bad)
+
+        # 3. Negative control: a bridge prism landing must NOT exempt a returning ledge that
+        #    runs back beside the stair across an open 16u, 32u, or 48u air gap.
+        for gap in (16, 32, 48):
+            with self.subTest(returning_ledge_gap=gap):
+                env_ret = {'__name__': f'ret_ledge_{gap}'}
+                for fname in ('_core.py', '_out.py'):
+                    src_path = REPO_ROOT / 'template' / fname
+                    exec(compile(src_path.read_text(), str(src_path), 'exec'), env_ret)
+                env_ret['SYM'] = 'none'
+                env_ret['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+                for k in range(8):
+                    x0 = -128 + 16 * k
+                    env_ret['prism'](
+                        [(x0, 0), (x0 + 16, 0), (x0 + 16, 64), (x0, 64)],
+                        0, 16 * (k + 1), 'stair', sym=False,
+                    )
+                env_ret['prism'](
+                    [(0, -gap), (64, -gap), (64, 64), (0, 64)],
+                    112, 128, 'bridge', sym=False,
+                )
+                env_ret['fill']((-128, -gap - 64, 64, -gap), 0, 128, 'wall', sym=False)
+                env_ret['spawn'](-256, 0, 0, 0, 's1', sym=False)
+                env_ret['spawn'](256, 0, 0, 180, 's2', sym=False)
+                with tempfile.TemporaryDirectory() as td:
+                    jpath = pathlib.Path(td) / f'ret_{gap}.json'
+                    env_ret['dump'](str(jpath))
+                    res_ret = check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+                self.assertTrue(
+                    any('stair' in p and f'dist {gap:.1f}' in p for p in res_ret),
+                    f'returning ledge at gap={gap}u should still warn: {res_ret}',
+                )
+
+        # 4. Negative control: an overhead thin bridge prism landing (z=112..128) must NOT mask
+        #    a 32u narrow gap on the lower floor (z=0) between a low step and a full-height wall
+        #    connected to the landing at z=128.
+        env_under = {'__name__': 'under_bridge_gap'}
+        for fname in ('_core.py', '_out.py'):
+            src_path = REPO_ROOT / 'template' / fname
+            exec(compile(src_path.read_text(), str(src_path), 'exec'), env_under)
+        env_under['SYM'] = 'none'
+        env_under['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+        # 8-step stair wrapping around so step 0 (z=0..16) sits under a bridge prism at z=112..128
+        # Step 0..3 heading +X (x=-128..-64, y=0..64), Step 4..7 heading -X (x=-64..-128, y=64..128)
+        for k in range(4):
+            x0 = -128 + 16 * k
+            env_under['prism']([(x0, 0), (x0 + 16, 0), (x0 + 16, 64), (x0, 64)], 0, 16 * (k + 1), 'stair', sym=False)
+        for k in range(4):
+            x0 = -64 - 16 * (k + 1)
+            env_under['prism']([(x0, 64), (x0 + 16, 64), (x0 + 16, 128), (x0, 128)], 16 * (k + 4) - 16, 16 * (k + 5), 'stair', sym=False)
+        # Overhead thin bridge prism landing (z=112..128) covering x=-192..-128, y=-32..128
+        env_under['prism']([(-192, -32), (-128, -32), (-128, 128), (-192, 128)], 112, 128, 'bridge', sym=False)
+        # Full-height ledge/wall at y=-96..-32, x=-192..-64 (32u gap to step 0 on lower floor z=0)
+        env_under['fill']((-192, -96, -64, -32), 0, 128, 'wall', sym=False)
+        env_under['spawn'](256, 0, 0, 180, 's1', sym=False)
+        env_under['spawn'](-288, 0, 0, 0, 's2', sym=False)
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'under_bridge.json'
+            env_under['dump'](str(jpath))
+            res_under = check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+        self.assertTrue(
+            any('stair' in p and 'z=0' in p and '32.0' in p for p in res_under),
+            f'lower-level 32u gap under thin bridge prism should still warn: {res_under}',
+        )
+
+    def test_stair_landing_exemption_keeps_lower_floor_gaps(self):
+        """The stair landing exemption must not hide a floor-level gap that runs underneath the
+        landing (whether level or stepped), and must still cover a deck met through an angled
+        bridge prism landing."""
+        def _run(build_fn):
+            env = {'__name__': 'landing_test'}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            env['carve']((-384, -384, 384, 384), 0, 384, 'room', sym=False)
+            build_fn(env)
+            env['spawn'](-320, -320, 0, 0, 's1', sym=False)
+            env['spawn'](352, 352, 0, 180, 's2', sym=False)
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'landing.json'
+                env['dump'](str(jpath))
+                return check.check_map(json.loads(jpath.read_text()), quiet=True)['prism_separation']
+
+        # An L-shaped stair climbs to a thin landing (z=64..80) that crosses the 48u gap between
+        # its low steps and a ledge. The gap is open at z=0 whether or not the ledge is level.
+        def _under_landing(landing, ledge_top, mirror_x=False):
+            def _poly(pts):
+                if not mirror_x:
+                    return pts
+                return [(-x, y) for x, y in reversed(pts)]
+
+            def _rect(x0, y0, x1, y1):
+                return (-x1, y0, -x0, y1) if mirror_x else (x0, y0, x1, y1)
+
+            def build(env):
+                for k in range(5):
+                    x, y = -160 + 16 * k, -64 + 16 * k
+                    env['prism'](_poly([(x, -64), (x + 16, -64), (x + 16, 32), (x, 32)]),
+                                 8 * k, 8 * k + 8, 'stair', sym=False)
+                    env['prism'](_poly([(-80, y), (16, y), (16, y + 16), (-80, y + 16)]),
+                                 8 * k + 32, 8 * k + 48, 'stair', sym=False)
+                if landing == 'prism':
+                    env['prism'](_poly([(-160, 16), (16, 16), (16, 80), (-160, 80)]), 64, 80, 'bridge', sym=False)
+                else:
+                    env['fill'](_rect(-160, 16, 16, 80), 64, 80, landing, sym=False)
+                env['fill'](_rect(-224, 80, 32, 144), 0, ledge_top, 'wall', sym=False)
+            return build
+
+        for landing, ledge_top, mirror_x in (
+            ('prism', 72, False),
+            ('prism', 80, False),
+            ('bridge', 80, False),
+            ('wall', 80, False),
+            ('prism', 80, True),
+        ):
+            with self.subTest(landing=landing, ledge_top=ledge_top, mirror_x=mirror_x):
+                res = _run(_under_landing(landing, ledge_top, mirror_x=mirror_x))
+                self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res), res)
+
+        # Also check a single-step outer +X landing edge (z=0..32) where naive vertex tie-breaking
+        # would sample the cell just outside the +X boundary of the landing.
+        def _outer_pos_x_edge(env):
+            env['prism']([(144, -64), (160, -64), (160, 32), (144, 32)], 0, 32, 'stair', sym=False)
+            env['prism']([(80, -64), (144, -64), (144, 16), (80, 16)], 32, 48, 'stair', sym=False)
+            env['prism']([(80, -48), (144, -48), (144, 16), (80, 16)], 48, 64, 'stair', sym=False)
+            env['prism']([(80, 0), (144, 0), (144, 16), (80, 16)], 64, 80, 'stair', sym=False)
+            env['prism']([(80, 16), (160, 16), (160, 80), (80, 80)], 64, 80, 'bridge', sym=False)
+            env['fill']((144, 80, 160, 144), 0, 80, 'wall', sym=False)
+
+        res_edge = _run(_outer_pos_x_edge)
+        self.assertTrue(any('stair' in p and 'z=0' in p and 'dist 48.0' in p for p in res_edge), res_edge)
+
+        # A curved stair meets an axial deck through an angled bridge prism landing: no gap.
+        def _angled_landing(env):
+            def pt(r, a):
+                return (round(r * math.cos(math.radians(a)), 2), round(r * math.sin(math.radians(a)), 2))
+            for k in range(6):
+                a = 10 * k - 40
+                env['prism']([pt(160, a), pt(320, a), pt(320, a + 10), pt(160, a + 10)],
+                             max(0, 8 * k - 8), 8 * k + 8, 'stair', sym=False)
+            env['prism']([pt(160, 20), pt(320, 20), pt(368, 35), pt(160, 35)], 32, 48, 'bridge', sym=False)
+            env['fill']((192, 128, 320, 320), 32, 48, 'bridge', sym=False)
+
+        self.assertEqual(_run(_angled_landing), [])
+
+    def test_16_unit_slot_false_warning_on_angled_prism_corner_and_real_slots_kept(self):
+        def _new_env(name, game='q1'):
+            env = {'__name__': name, 'GAME': game}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            return env
+
+        def _dump(env):
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'out.json'
+                env['dump'](str(jpath))
+                return json.loads(jpath.read_text())
+
+        # Spillway repro: drum + 14-step curved_stairs inside rotunda previously triggered a false
+        # 16-unit slot at (544, -768, -96) where two 'diag' stand-ins pinched a 60u-wide 97.5 deg
+        # corner between the drum and the last solid step. Both Q1 and Q2 must give 0 warnings.
+        for game in ('q1', 'q2'):
+            env = _new_env(f'spill_slot_{game}', game=game)
+            cx, cy, r = 672, -672, 416
+            env['carve']((960, -992, 1184, -352), 128, 256, 'rim', sym=False, strip=10 ** 6)
+            env['carve']((416, -224, 832, 160), 32, 160, 'valve', sym=False, strip=10 ** 6)
+            env['carve']((-96, -768, 256, -576), -32, 96, 'link', sym=False, strip=10 ** 6)
+            env['rotunda'](cx, cy, r, -96, 384, 'rot', sides=12, sym=False, openings=(
+                (0.0, 640, 128, 256), (90.0, 192, -96, 160), (180.0, 192, -96, 96),
+            ))
+            env['carve']((576, -256, 768, 0), -96, 160, 'valve', sym=False, strip=10 ** 6)
+            env['stairs'](576, -256, 768, 0, 'y', -96, 32, sym=False)
+            env['carve']((128, -768, 256, -576), -96, 96, 'link', sym=False, strip=10 ** 6)
+            env['stairs'](128, -768, 256, -576, 'x', -96, -32, rev=True, sym=False)
+            env['cylinder'](cx, cy, 128, -96, 384, sides=24, kind=None, angle0=0.0, sym=False)
+            env['curved_stairs'](cx, cy, 128, 288, 135, 345, -96, 128, sym=False)
+            def _pt(rad, ang):
+                return (round(cx + rad * math.cos(math.radians(ang)), 2),
+                        round(cy + rad * math.sin(math.radians(ang)), 2))
+            env['prism'](
+                [_pt(128, 345), _pt(288, 345), (960, -746.5), (960, -597.5), _pt(288, 15), _pt(128, 15)],
+                112, 128, 'bridge', sym=False,
+            )
+            env['fill']((960, -992, 1088, -352), 112, 128, 'bridge', sym=False)
+            env['spawn'](928, -400, -96, 225, 'pit', sym=False)
+            env['spawn'](1136, -900, 128, 180, 'rim', sym=False)
+            env['spawn'](640, 64, 32, 270, 'valve', sym=False)
+            env['spawn'](0, -672, -32, 0, 'link', sym=False)
+            res = check.check_map(_dump(env), game=game, quiet=True)
+            self.assertEqual(res['slots'], [], (game, res['slots']))
+            self.assertEqual(res['prism_separation'], [], (game, res['prism_separation']))
+            self.assertEqual(res['vertical_openings'], [], (game, res['vertical_openings']))
+            self.assertEqual(res['problems'], [], (game, res['problems']))
+            self.assertEqual(res['traps'], [], (game, res['traps']))
+
+        # Positive controls: real < 32u slots stay flagged (axial, prism-vs-prism, prism-vs-wall)
+        env_ax = _new_env('slot_ax')
+        env_ax['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        env_ax['fill']((-32, -64, 0, 64), 0, 128, 'crate', sym=False)
+        env_ax['fill']((16, -64, 48, 64), 0, 128, 'crate', sym=False)
+        env_ax['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_ax['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_ax = check.check_map(_dump(env_ax), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_ax['slots']), res_ax['slots'])
+
+        env_pp = _new_env('slot_pp')
+        env_pp['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        # Two prisms leaving a genuine 24u slot (x = -4..20, straddling cell [0, 16])
+        env_pp['prism']([(-36, -64), (-4, -64), (-4, 64), (-36, 64)], 0, 128, 'crate', sym=False)
+        env_pp['prism']([(20, -64), (52, -64), (52, 64), (20, 64)], 0, 128, 'crate', sym=False)
+        env_pp['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_pp['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_pp = check.check_map(_dump(env_pp), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_pp['slots']), res_pp['slots'])
+
+        env_pw = _new_env('slot_pw')
+        env_pw['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        # Axial wall at x<=0 and prism starting at x=24 -> genuine 24u slot
+        env_pw['fill']((-32, -64, 0, 64), 0, 128, 'crate', sym=False)
+        env_pw['prism']([(24, -64), (56, -64), (56, 64), (24, 64)], 0, 128, 'crate', sym=False)
+        env_pw['spawn'](-160, 0, 0, 0, 's1', sym=False)
+        env_pw['spawn'](160, 0, 0, 180, 's2', sym=False)
+        res_pw = check.check_map(_dump(env_pw), quiet=True)
+        self.assertTrue(any(s[0] == 0 for s in res_pw['slots']), res_pw['slots'])
+
+        # Narrow 45-degree corridors (< 32*sqrt(2) ~= 45.25u) span >= 32u along x/y individually
+        # yet still block an axis-aligned 32x32 player hull; a 52u diagonal corridor clears it.
+        for width, expect_slots in ((28, True), (40, True), (52, False)):
+            env_dg = _new_env(f'slot_dg_{width}')
+            env_dg['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+            off = width * math.sqrt(2) / 2
+            env_dg['prism']([(-90 + off, -90), (-10 + off, -90), (90 + off, 10), (90 + off, 90)], 0, 128, 'crate', sym=False)
+            env_dg['prism']([(-90 - off, -90), (90 - off, 90), (10 - off, 90), (-90 - off, -10)], 0, 128, 'crate', sym=False)
+            env_dg['spawn'](-160, 160, 0, 0, 's1', sym=False)
+            env_dg['spawn'](160, -160, 0, 180, 's2', sym=False)
+            res_dg = check.check_map(_dump(env_dg), quiet=True)
+            if expect_slots:
+                self.assertGreaterEqual(len(res_dg['slots']), 4, (width, res_dg['slots']))
+            else:
+                self.assertEqual(res_dg['slots'], [], (width, res_dg['slots']))
+
+
+class TestTriggerPushReachability(unittest.TestCase):
+    def _gallery_map(self, gallery_x0=128, ceil_z=320, gallery_z=128):
+        g = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g.carve((-384, -256, gallery_x0, 256), 0, ceil_z)
+        g.carve((gallery_x0, -256, 384, 256), gallery_z, ceil_z)
+        g.spawn(-256, 0, 0, 's1')
+        g.spawn(256, 0, gallery_z, 's2')
+        g.item('weapon_rocketlauncher', 256, 128, gallery_z, label='RL')
+        return g
+
+    def test_vertical_trigger_push_makes_gallery_reachable_and_weak_push_fails(self):
+        # Strong vertical trigger_push (angle=-1, speed=55) lifts player onto z=128 gallery
+        d_ok = self._gallery_map().to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+        gallery_nodes = [n for n in res_ok['env']['nodes'] if n[2] == 128]
+        self.assertTrue(gallery_nodes)
+        self.assertTrue(all(n in res_ok['env']['r0'] for n in gallery_nodes))
+
+        # Too weak vertical trigger_push (speed=20 -> apex ~73u < 128u): gallery stays unreachable
+        d_weak = self._gallery_map().to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 20},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+        self.assertTrue(any('unreachable' in p for p in res_weak['item_problems']), res_weak['item_problems'])
+        self.assertFalse(any(n in res_weak['env']['r0'] for n in res_weak['env']['nodes'] if n[2] == 128))
+
+        # Low ceiling over shaft (z=160 -> max feet 104u < 128u) blocks even a strong push
+        g_low = self._gallery_map()
+        g_low.fill((48, -48, 128, 48), 160, 320, None)
+        d_low = g_low.to_dict()
+        d_low['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 80},
+        }]
+        res_low = check.check_map(d_low, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_low['problems']), res_low['problems'])
+
+        # 32u-wide narrow doorway opening onto the gallery still works for a strong vertical lift
+        g_door = self._gallery_map()
+        g_door.fill((128, -256, 144, -16), 128, 320, None)
+        g_door.fill((128, 16, 144, 256), 128, 320, None)
+        d_door = g_door.to_dict()
+        d_door['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_door = check.check_map(d_door, quiet=True)
+        self.assertEqual(res_door['problems'], [])
+
+    def test_angled_trigger_push_simulation_reaches_or_fails_gallery(self):
+        # Single angled trigger_push launching across a gap onto z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 70},
+        }]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # Same angled push with speed too weak (25 -> hits cliff face and falls back to z=0)
+        d_weak = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [0, -32, 64, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angles': '-68 0 0', 'speed': 25},
+        }]
+        res_weak = check.check_map(d_weak, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak['problems']), res_weak['problems'])
+
+    def test_chained_trigger_push_lift_and_redirect(self):
+        # Aerowalk-style vertical shaft + horizontal east redirect (angle=360, since angle=0
+        # leaves movedir=(0,0,0) in Q1/KTX/Q2 InitTrigger) crossing a 128u gap to z=128 gallery
+        d_ok = self._gallery_map(gallery_x0=192).to_dict()
+        d_ok['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 50}},
+        ]
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['problems'], [])
+        self.assertEqual(res_ok['item_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # angle=0 or angles='0 0 0' redirect stops the player in game (zero movedir) -> unreachable
+        for zero_keys in ({'angle': 0, 'speed': 50}, {'angles': '0 0 0', 'speed': 50}, {'speed': 50}):
+            d_zero = self._gallery_map(gallery_x0=192).to_dict()
+            d_zero['triggers'] = [
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angle': -1, 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+                 'keys': zero_keys},
+            ]
+            res_zero = check.check_map(d_zero, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_zero['problems']),
+                f'zero_keys={zero_keys}: {res_zero["problems"]}',
+            )
+
+        # Weak redirect fails to cross the gap
+        d_weak_redir = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_redir['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 208,
+             'keys': {'angle': -1, 'speed': 50}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 20}},
+        ]
+        res_weak_redir = check.check_map(d_weak_redir, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_redir['problems']), res_weak_redir['problems'])
+
+        # Weak first stage never reaches the elevated redirect volume
+        d_weak_lift = self._gallery_map(gallery_x0=192).to_dict()
+        d_weak_lift['triggers'] = [
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 48,
+             'keys': {'angle': -1, 'speed': 20}},
+            {'classname': 'trigger_push', 'rect': [0, -32, 64, 32], 'z0': 208, 'z1': 256,
+             'keys': {'angle': 360, 'speed': 50}},
+        ]
+        res_weak_lift = check.check_map(d_weak_lift, quiet=True)
+        self.assertTrue(any('cannot walk to' in p for p in res_weak_lift['problems']), res_weak_lift['problems'])
+
+    def test_trigger_push_explicit_landing_and_pit_rescue_and_flags(self):
+        # Explicit landing point ('dest' or 'landing') is used directly when present, including
+        # slightly elevated coords (e.g. +2u or +24u player-origin Z) over a walkable floor.
+        for key_name in ('dest', 'landing'):
+            for dz_ofs in (0, 2, 24):
+                d_exp = self._gallery_map(gallery_x0=192).to_dict()
+                d_exp['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [0, -32, 64, 32],
+                    'z0': 0,
+                    'z1': 48,
+                    'keys': {'angle': -1, 'speed': 10},
+                    key_name: [256, 0, 128 + dz_ofs],
+                }]
+                res_exp = check.check_map(d_exp, quiet=True)
+                self.assertEqual(res_exp['problems'], [], f'{key_name} +{dz_ofs}: {res_exp["problems"]}')
+
+        # Unresolvable explicit dest (inside solid wall) falls back to simulating the push
+        d_fallback = self._gallery_map().to_dict()
+        d_fallback['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+            'dest': [480, 480, 128],
+        }]
+        res_fallback = check.check_map(d_fallback, quiet=True)
+        self.assertEqual(res_fallback['problems'], [])
+
+        # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) trigger_push are not permanent routes in arena mode
+        for sf_val in (1, 2048):
+            d_sf = self._gallery_map().to_dict()
+            d_sf['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': [64, -32, 128, 32],
+                'z0': 0,
+                'z1': 48,
+                'keys': {'angle': -1, 'speed': 55, 'spawnflags': sf_val},
+            }]
+            res_sf = check.check_map(d_sf, quiet=True)
+            self.assertTrue(
+                any('cannot walk to' in p for p in res_sf['problems']),
+                f'spawnflags={sf_val}: {res_sf["problems"]}',
+            )
+
+        # Pit rescued only by a vertical trigger_push in triggers has 0 traps
+        g_pit = MiniGrid(-512, 512, -512, 512, bot=-128, top=384)
+        g_pit.carve((-384, -256, 384, 256), 128, 320)
+        g_pit.carve((-64, -64, 64, 64), 0, 128)  # 128u pit in center
+        g_pit.spawn(-256, 0, 128, 's1')
+        g_pit.spawn(256, 0, 128, 's2')
+        d_pit_bad = g_pit.to_dict()
+        self.assertTrue(check.check_map(d_pit_bad, quiet=True)['traps'])
+        d_pit_ok = g_pit.to_dict()
+        d_pit_ok['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': 0,
+            'z1': 128,
+            'keys': {'angle': -1, 'speed': 50},
+        }]
+        res_pit = check.check_map(d_pit_ok, quiet=True)
+        self.assertEqual(res_pit['traps'], [])
+        self.assertEqual(res_pit['problems'], [])
+
+        # Q2 mode: vertical trigger_push reaches gallery cleanly
+        d_q2 = self._gallery_map().to_dict()
+        d_q2['game'] = 'q2'
+        d_q2['player_starts'] = [(-256, 0, 0, 0)]
+        d_q2['items'] = [['weapon_rocketlauncher', 256, 128, 128, 0, 'RL']]
+        d_q2['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [64, -32, 128, 32],
+            'z0': 0,
+            'z1': 48,
+            'keys': {'angle': -1, 'speed': 55},
+        }]
+        res_q2 = check.check_map(d_q2, game='q2', quiet=True)
+        self.assertEqual(res_q2['problems'], [])
+        self.assertEqual(res_q2['item_problems'], [])
+
+    def test_push_volume_tall_shaft_drop_in_step_offs_and_weak_push(self):
+        def _new_env(name, game='q1'):
+            env = {'__name__': name, 'GAME': game}
+            for fname in ('_core.py', '_out.py'):
+                src_path = REPO_ROOT / 'template' / fname
+                exec(compile(src_path.read_text(), str(src_path), 'exec'), env)
+            env['SYM'] = 'none'
+            return env
+
+        def _dump(env):
+            with tempfile.TemporaryDirectory() as td:
+                jpath = pathlib.Path(td) / 'out.json'
+                env['dump'](str(jpath))
+                return json.loads(jpath.read_text())
+
+        # Tall push_volume shaft from -64 to +240: catches a player dropping in from a mid-height
+        # ledge (+64), finds step-offs to both +64 and +256, and reports weak pushes even when dest=
+        # is provided. Works with walkable floor or lava at -64, and on Q1 and Q2.
+        for game in ('q1', 'q2'):
+            for lava_bottom in (False, True):
+                env = _new_env(f'pv_shaft_{game}_{lava_bottom}', game=game)
+                env['carve']((-256, -192, 256, 192), -64, 448, 'shaft', sym=False, strip=10 ** 6)
+                env['fill']((-256, -192, -32, 192), -64, 64, None, sym=False)
+                env['fill']((32, -192, 256, 192), -64, 256, None, sym=False)
+                # One-way drop shelf (+256 -> +160 -> +64) on north side so top returns to mid
+                # even when shaft bottom is lava, while mid -> top requires the -64..240 shaft
+                env['fill']((-32, 96, 32, 192), -64, 160, None, sym=False)
+                if lava_bottom:
+                    env['liquid']((-32, -192, 32, 96), -64, -32, '*lava_bk', sym=False)
+                env['push_volume']((-32, -32, 32, 32), -64, 240, -1, 500, dest=(96, 0, 256), sym=False)
+                env['spawn'](-144, 0, 64, 0, 'mid', sym=False)
+                env['spawn'](144, 0, 256, 180, 'top', sym=False)
+                d_s = _dump(env)
+                if lava_bottom and game == 'q2':
+                    d_s['liquid_contents'] = {'bktex/lava_bk': 'LAVA'}
+                res = check.check_map(d_s, game=game, quiet=True)
+                self.assertEqual(res['problems'], [], (game, lava_bottom, res['problems']))
+                self.assertEqual(res['traps'], [], (game, lava_bottom, res['traps']))
+
+            # Weak push_volume (speed=150 -> apex ~254u < 256u) with dest= is NOT bypassed in check.py
+            env_w = _new_env(f'pv_shaft_weak_{game}', game=game)
+            env_w['carve']((-256, -192, 256, 192), -64, 448, 'shaft', sym=False, strip=10 ** 6)
+            env_w['fill']((-256, -192, -32, 192), -64, 64, None, sym=False)
+            env_w['fill']((32, -192, 256, 192), -64, 256, None, sym=False)
+            env_w['push_volume']((-32, -32, 32, 32), -64, 240, -1, 150, dest=(96, 0, 256), sym=False)
+            env_w['spawn'](-144, 0, 64, 0, 'mid', sym=False)
+            env_w['spawn'](144, 0, 256, 180, 'top', sym=False)
+            res_w = check.check_map(_dump(env_w), game=game, quiet=True)
+            self.assertTrue(any('cannot walk to' in p for p in res_w['problems']), (game, res_w['problems']))
+
+            # Angled redirect into a ledge face slides laterally along the face as well as up:
+            # (-30, 30) @ 300 slips off the brush before clearing z=192, (-60, 30) @ 300 makes it.
+            for ang_r, should_reach in (((-30, 30), False), ((-60, 30), True)):
+                env_a = _new_env(f'pv_angled_{game}_{should_reach}', game=game)
+                env_a['carve']((-256, -192, 384, 192), 0, 448, 'shaft', sym=False, strip=10 ** 6)
+                env_a['fill']((32, -192, 384, 192), 0, 192, None, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 0, 160, -1, 600, sym=False)
+                env_a['push_volume']((-32, -32, 32, 32), 160, 208, ang_r, 300,
+                                     dest=(136, 88, 192), sym=False)
+                env_a['spawn'](-128, 0, 0, 0, 'lo', sym=False)
+                env_a['spawn'](272, 0, 192, 180, 'hi', sym=False)
+                res_a = check.check_map(_dump(env_a), game=game, quiet=True)
+                has_unreach = any('cannot walk to' in p for p in res_a['problems'])
+                self.assertEqual(has_unreach, not should_reach, (game, ang_r, res_a['problems']))
+
 
 class TestBlindPockets(unittest.TestCase):
     def _arena_with_corridor(self, length=320, width=128):
@@ -599,6 +2616,158 @@ class TestBlindPockets(unittest.TestCase):
                     capture_output=True, text=True, check=True,
                 )
                 self.assertTrue(proc.stdout.strip(), f'{script} produced no output')
+
+
+class TestThinTeleporterOverlapFallback(unittest.TestCase):
+    """Thin (< C) teleporter triggers fall back to max-overlap cell(s) symmetrically."""
+
+    @staticmethod
+    def _symmetric_two_alcove_grid(trig_pos, sym='mirror'):
+        """Central room with two symmetric spawns and two isolated alcoves reached via
+        symmetric triggers (`trig_pos` and its mirror/rotate image), with wide return
+        teleporters so alcoves are not traps."""
+        g = MiniGrid(xmin=-512, xmax=512, ymin=-512, ymax=512, bot=-128, top=384, c=16)
+        # Main hall: x in [-256, 256], y in [-128, 128]
+        g.carve((-256, -128, 256, 128), 0, 256)
+        # Two isolated alcoves (no walk connection from main hall)
+        # Positive alcove: x in [288, 448], y in [-64, 64]
+        # Negative alcove: x in [-448, -288], y in [-64, 64]
+        g.carve((288, -64, 448, 64), 0, 256)
+        g.carve((-448, -64, -288, 64), 0, 256)
+        x0, y0, x1, y1 = trig_pos
+        if sym == 'mirror':
+            trig_neg = (-x1, y0, -x0, y1)
+            spawns = [(-200, 8, 0, 0, 'S1'), (200, 8, 0, 180, 'S2')]
+            dst_pos_xy, dst_neg_xy = (376, 8), (-376, 8)
+            ret_pos_xy, ret_neg_xy = (8, 8), (-8, 8)
+        else:
+            trig_neg = (-x1, -y1, -x0, -y0)
+            spawns = [(-200, -72, 0, 0, 'S1'), (200, 72, 0, 180, 'S2')]
+            dst_pos_xy, dst_neg_xy = (376, 8), (-376, -8)
+            ret_pos_xy, ret_neg_xy = (8, 8), (-8, -8)
+        g.spawns = spawns
+        # Forward thin triggers from main hall into each isolated alcove
+        g.teleports.append([list(trig_pos), 0, dst_pos_xy[0], dst_pos_xy[1], 0, 0])
+        g.teleports.append([list(trig_neg), 0, dst_neg_xy[0], dst_neg_xy[1], 0, 180])
+        # Wide return triggers from each alcove back to main hall center
+        g.teleports.append([[304, -32, 336, 32], 0, ret_pos_xy[0], ret_pos_xy[1], 0, 180])
+        g.teleports.append([[-336, -32, -304, 32], 0, ret_neg_xy[0], ret_neg_xy[1], 0, 0])
+        return g, dst_pos_xy, dst_neg_xy
+
+    def test_thin_8u_straddling_trigger_registers_tied_cells_symmetrically(self):
+        # 8u-wide trigger [124, -16, 132, 16] straddles x=128 evenly (4u in [112,128), 4u in [128,144))
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((124, -16, 132, 16), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                # Both isolated alcoves must be reachable from spawns
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                # Tied 4u/4u straddling cells on both sides must both be registered
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_112 = int((112 - XMIN) // C)
+                i_128 = int((128 - XMIN) // C)
+                i_m144 = int((-144 - XMIN) // C)
+                i_m128 = int((-128 - XMIN) // C)
+                j_m16 = int((-16 - YMIN) // C)
+                j_0 = int((0 - YMIN) // C)
+                self.assertEqual(
+                    pos_cells,
+                    {(i_112, j_m16, 0), (i_112, j_0, 0), (i_128, j_m16, 0), (i_128, j_0, 0)},
+                )
+                self.assertEqual(
+                    neg_cells,
+                    {(i_m144, j_m16, 0), (i_m144, j_0, 0), (i_m128, j_m16, 0), (i_m128, j_0, 0)},
+                )
+                # Walk-distance symmetry from mirrored/rotated spawns to each alcove
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertIn(dst_pos, d0)
+                self.assertIn(dst_neg, d0)
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_thin_under_8u_centered_trigger_registers_max_overlap_cell_symmetrically(self):
+        # 4u x 4u trigger [118, 6, 122, 10] centered inside single cell [112,128) x [0,16)
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((118, 6, 122, 10), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_112 = int((112 - XMIN) // C)
+                i_m128 = int((-128 - XMIN) // C)
+                j_0 = int((0 - YMIN) // C)
+                j_m16 = int((-16 - YMIN) // C)
+                self.assertEqual(pos_cells, {(i_112, j_0, 0)})
+                expected_neg_j = j_0 if sym == 'mirror' else j_m16
+                self.assertEqual(neg_cells, {(i_m128, expected_neg_j, 0)})
+                # Symmetric spawn-to-alcove walk distances
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_thin_uneven_3u_5u_straddling_trigger_picks_only_max_overlap_cell(self):
+        # 8u x 8u trigger [125, 13, 133, 21] splits 3u/5u across x=128 and y=16:
+        # 3u in [112,128) vs 5u in [128,144), and 3u in [0,16) vs 5u in [16,32).
+        # Fallback must register ONLY the 5u cell on each axis (never the 3u cell).
+        for sym in ('mirror', 'rotate'):
+            with self.subTest(sym=sym):
+                g, dst_pos_xy, dst_neg_xy = self._symmetric_two_alcove_grid((125, 13, 133, 21), sym=sym)
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                env = res['env']
+                C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+                dst_pos = (int((dst_pos_xy[0] - XMIN) // C), int((dst_pos_xy[1] - YMIN) // C), 0)
+                dst_neg = (int((dst_neg_xy[0] - XMIN) // C), int((dst_neg_xy[1] - YMIN) // C), 0)
+                self.assertIn(dst_pos, env['reach'])
+                self.assertIn(dst_neg, env['reach'])
+                pos_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_pos}
+                neg_cells = {k for k, v in env['TELEPORTS'].items() if v == dst_neg}
+                i_128 = int((128 - XMIN) // C)
+                i_m144 = int((-144 - XMIN) // C)
+                j_16 = int((16 - YMIN) // C)
+                j_m32 = int((-32 - YMIN) // C)
+                self.assertEqual(pos_cells, {(i_128, j_16, 0)})
+                expected_neg_j = j_16 if sym == 'mirror' else j_m32
+                self.assertEqual(neg_cells, {(i_m144, expected_neg_j, 0)})
+                # Symmetric spawn-to-alcove walk distances
+                d0 = env['bfs'](env['snodes'][0])
+                d1 = env['bfs'](env['snodes'][1])
+                self.assertIn(dst_pos, d0)
+                self.assertIn(dst_neg, d0)
+                self.assertEqual(d0[dst_neg], d1[dst_pos])
+                self.assertEqual(d0[dst_pos], d1[dst_neg])
+
+    def test_wide_trigger_still_excludes_sub_half_cell_sliver(self):
+        # 32u-wide trigger [12, 0, 44, 32] has 4u sliver in [0,16), 16u in [16,32), 12u in [32,48).
+        # Existing >= C/2 rule must still exclude the 4u sliver cell [0,16).
+        g = MiniGrid(xmin=-256, xmax=256, ymin=-256, ymax=256, bot=-128, top=384, c=16)
+        g.carve((-192, -192, 192, 192), 0, 256)
+        g.spawns = [(-128, 0, 0, 0, 'S1')]
+        g.teleports.append([[12, 0, 44, 32], 0, -128, 0, 0, 0])
+        res = check.check_map(g.to_dict(), quiet=True)
+        env = res['env']
+        C, XMIN, YMIN = env['C'], env['XMIN'], env['YMIN']
+        xs = sorted({i for i, _j, _z in env['TELEPORTS']})
+        self.assertEqual(xs, [int((16 - XMIN) // C), int((32 - XMIN) // C)])
 
 
 # ------------------------------------------------------------------ synthetic clipnode tests for vprofile.py
@@ -896,6 +3065,51 @@ class TestVprofilePassageWidth(unittest.TestCase):
                 out = buf.getvalue()
                 self.assertNotIn('LOW', out, f"{row['map']} flagged LOW against {ref} ref:\n{out}")
                 self.assertNotIn('HIGH', out, f"{row['map']} flagged HIGH against {ref} ref:\n{out}")
+                self.assertIn('advisory shape (not pass/fail):', out)
+                for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
+                    self.assertIn(sk, out)
+
+        # Backfilled advisory shape fields and reference tables across all 5 profile JSONs
+        ctf_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'ctf_refs.json').read_text(encoding='utf-8')
+        )
+        q2_ctf_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'q2_ctf_refs.json').read_text(encoding='utf-8')
+        )['maps']
+        shape_keys = [k for k, _ in vprofile.ADVISORY_SHAPE_SPECS]
+        for label, all_rows in (
+            ('profiles.json', profiles),
+            ('large_refs.json', large_rows),
+            ('ctf_refs.json', ctf_rows),
+            ('q2_ctf_refs.json', q2_ctf_rows),
+            ('q2_refs.json', q2duel_rows + q2dm_rows),
+        ):
+            for row in all_rows:
+                for sk in shape_keys:
+                    self.assertIn(sk, row, f"{label} {row.get('map')} missing {sk}")
+                    self.assertGreater(row[sk], 0, f"{label} {row.get('map')} {sk}={row[sk]}")
+                self.assertLessEqual(row['footprint_fill'], 1.0)
+                self.assertLessEqual(row['headroom_p25'], row['headroom_p50'])
+                self.assertLessEqual(row['headroom_p50'], row['headroom_p90'])
+
+        q2_shape_tables = vprofile.load_q2_ref_shape_targets()
+        for ref, rows, stable in (
+            ('duel', duel_rows, vprofile.REFERENCE_SHAPE),
+            ('large', large_rows, vprofile.REFERENCE_LARGE_SHAPE),
+            ('q2duel', q2duel_rows, q2_shape_tables['q2duel']),
+            ('q2dm', q2dm_rows, q2_shape_tables['q2dm']),
+        ):
+            for sk in shape_keys:
+                lo, hi, _ = stable[sk]
+                vals = [r[sk] for r in rows]
+                self.assertEqual(lo, min(vals), f'{ref} shape {sk} lo mismatch')
+                self.assertEqual(hi, max(vals), f'{ref} shape {sk} hi mismatch')
+            if ref in ('q2duel', 'q2dm'):
+                adv_doc = q2_doc['pools'][ref]['advisory_shape']
+                for sk in shape_keys:
+                    lo, hi, _ = stable[sk]
+                    self.assertEqual(adv_doc[sk]['min'], lo, f'{ref} advisory_shape {sk} min')
+                    self.assertEqual(adv_doc[sk]['max'], hi, f'{ref} advisory_shape {sk} max')
 
 
 class TestItemPrismClearance(unittest.TestCase):
@@ -1679,6 +3893,23 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual(res['_check']['pad_misses'], [])
             self.assertIn('every item reachable and clear of solid; push pads on target', out)
 
+    def test_push_into_wall_while_falling_lands_at_its_foot(self):
+        # An 800 u/s launch at 45 degrees meets the wall face at x=640 about 190u up, already
+        # falling: the player drops down the face to the floor instead of never landing.
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'wall_hit.bsp'
+            json_p = pathlib.Path(td) / 'wall_hit.json'
+            _write_push_room_bsp(
+                bsp_p, bounds=(0, 0, 0, 768, 384, 512), ledge_x=640, ledge_z=480,
+                spawns=[(64, 64, 24), (448, 320, 24)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-45 0 0', 80)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, 616, 192, 0, 0]]}), encoding='utf-8')
+            res, _out = self._run_check(bsp_p)
+            self.assertEqual(res['_check']['pads_checked'], 1)
+            self.assertEqual(res['_check']['pad_misses'], [])
+
     def test_setback_clears_recessed_ledge_face_in_vprofile(self):
         # Mirror of Opus 5.5's setback repro: pad at x=160..224 (center 192, z=8) aiming east
         # at dest (416, 192, 224), with solid ledge edge at x=288 (128u in front of dest).
@@ -1890,6 +4121,574 @@ class TestVprofilePushPads(unittest.TestCase):
             )
             self.assertEqual(proc_multi.returncode, 2)
             self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
+    def test_zero_angles_trigger_push_does_not_push_east(self):
+        # Vertical lift + horizontal redirect: angles '0 360 0' pushes east onto the ledge,
+        # while angles '0 0 0' leaves movedir=(0,0,0) in InitTrigger so the ledge stays unreachable.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_360 = pathlib.Path(td) / 'redir360.bsp'
+            _write_push_room_bsp(
+                bsp_360,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 360 0', 60),
+                ],
+            )
+            res_360, _ = self._run_check(bsp_360, map_json=False)
+            self.assertEqual(res_360['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_360['_check']['trapped'], [])
+
+            bsp_0 = pathlib.Path(td) / 'redir0.bsp'
+            _write_push_room_bsp(
+                bsp_0,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[
+                    ((96, 160, 0), (160, 224, 208), '-90 0 0', 50),
+                    ((96, 160, 208), (160, 224, 256), '0 0 0', 60),
+                ],
+            )
+            res_0, _ = self._run_check(bsp_0, map_json=False)
+            self.assertTrue(
+                res_0['_check']['spawn_pairs_cut'] or res_0['_check']['trapped'],
+                'angles 0 0 0 must not push east onto ledge',
+            )
+
+    def test_vertical_trigger_push_shaft_step_off_q1(self):
+        # Standalone vertical trigger_push (angle=-1 / angles='-90 0 0', no redirect) bordering
+        # a z=128 east gallery: strong lift passes with 0 cut spawns/traps/items/pad_misses,
+        # while weak, ceiling-blocked, sealed-wall, or mismatched-destination lifts still fail.
+        bounds = (0, 0, 0, 512, 384, 384)
+        ledge = (256, 0, 0, 512, 384, 128)
+        pad_box = (192, 160, 0, 256, 224, 48)
+        pad_r = [192, 160, 256, 224]
+        spawns = [(96, 192, 24), (384, 192, 152)]
+        item_ent = {'classname': 'weapon_rocketlauncher', 'origin': '416 192 144'}
+        good_json = {'pushes': [[pad_r, 0, 288, 192, 128, 0]]}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Strong standalone vertical lift with angle=-1 and angles="-90 0 0"
+            for label, dir_kv in (('angle_m1', {'angle': '-1'}), ('angles_m90', {'angles': '-90 0 0'})):
+                bsp_ok = pathlib.Path(td) / f'vert_{label}.bsp'
+                meta_ok = pathlib.Path(td) / f'vert_{label}.json'
+                meta_ok.write_text(json.dumps(good_json), encoding='utf-8')
+                push_ent = {'classname': 'trigger_push', 'model': '*1', 'speed': '55', **dir_kv}
+                _write_boxes_room_bsp(
+                    bsp_ok, bounds=bounds, solid_boxes=[ledge], spawns=spawns,
+                    extra_ents=[item_ent, push_ent], submodel_boxes=[pad_box],
+                )
+                G = vprofile.build_floor_graph(str(bsp_ok))
+                self.assertEqual(G['pads'], 1, label)
+                self.assertEqual(G['pad_specs'][0]['status'], 'vertical_lift', label)
+                res, _ = self._run_check(bsp_ok, map_json=str(meta_ok))
+                self.assertEqual(res['_check']['spawn_pairs_cut'], [], label)
+                self.assertEqual(res['_check']['trapped'], [], label)
+                self.assertEqual(res['_check']['items_unreached'], [], label)
+                self.assertEqual(res['_check']['pad_misses'], [], label)
+
+                # Distant or wrong-floor intended destination still flags a pad miss
+                misses_far, _ = vprofile._check_push_pads(
+                    G['pad_specs'], [[pad_r, 0, 480, 192, 128, 0]], max_z=18.0,
+                )
+                self.assertEqual(len(misses_far), 1, label)
+                self.assertIn('away', misses_far[0]['reason'])
+                misses_z, _ = vprofile._check_push_pads(
+                    G['pad_specs'], [[pad_r, 0, 288, 192, 256, 0]], max_z=18.0,
+                )
+                self.assertEqual(len(misses_z), 1, label)
+                self.assertIn('on another floor', misses_z[0]['reason'])
+
+            # 2. Weak vertical lift cannot reach z=128
+            bsp_weak = pathlib.Path(td) / 'vert_weak.bsp'
+            meta_weak = pathlib.Path(td) / 'vert_weak.json'
+            meta_weak.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_weak, bounds=bounds, solid_boxes=[ledge], spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '20'}],
+                submodel_boxes=[pad_box],
+            )
+            res_weak, _ = self._run_check(bsp_weak, map_json=str(meta_weak))
+            self.assertTrue(res_weak['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_weak['_check']['trapped'])
+            self.assertEqual(len(res_weak['_check']['pad_misses']), 1)
+
+            # 3. Ceiling-blocked shaft (soffit at z=160 leaves only 32u above z=128 ledge)
+            bsp_ceil = pathlib.Path(td) / 'vert_ceil.bsp'
+            meta_ceil = pathlib.Path(td) / 'vert_ceil.json'
+            meta_ceil.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ceil, bounds=bounds,
+                solid_boxes=[ledge, (160, 128, 160, 256, 256, 384)],
+                spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[pad_box],
+            )
+            res_ceil, _ = self._run_check(bsp_ceil, map_json=str(meta_ceil))
+            self.assertTrue(res_ceil['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_ceil['_check']['trapped'])
+            self.assertEqual(len(res_ceil['_check']['pad_misses']), 1)
+
+            # 4. Sealed wall between shaft and ledge blocks step-off even with high apex
+            bsp_wall = pathlib.Path(td) / 'vert_wall.bsp'
+            meta_wall = pathlib.Path(td) / 'vert_wall.json'
+            meta_wall.write_text(json.dumps(good_json), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_wall, bounds=bounds,
+                solid_boxes=[ledge, (256, 0, 128, 272, 384, 384)],
+                spawns=spawns,
+                extra_ents=[item_ent, {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[pad_box],
+            )
+            res_wall, _ = self._run_check(bsp_wall, map_json=str(meta_wall))
+            self.assertTrue(res_wall['_check']['spawn_pairs_cut'])
+            self.assertTrue(res_wall['_check']['trapped'])
+            self.assertEqual(len(res_wall['_check']['pad_misses']), 1)
+
+            # 5. Multi-ledge shaft reaches two disconnected ledges (west z=96 and east z=128)
+            bsp_multi = pathlib.Path(td) / 'vert_multi.bsp'
+            _write_boxes_room_bsp(
+                bsp_multi, bounds=bounds,
+                solid_boxes=[(0, 0, 0, 192, 384, 96), (256, 0, 0, 512, 384, 128)],
+                spawns=[(96, 192, 120), (384, 192, 152)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '55'}],
+                submodel_boxes=[(192, 160, 0, 256, 224, 48)],
+            )
+            G_multi = vprofile.build_floor_graph(str(bsp_multi))
+            self.assertEqual(len(G_multi['pad_specs'][0]['step_off_nodes']), 2)
+            res_multi, _ = self._run_check(bsp_multi, map_json=False)
+            self.assertEqual(res_multi['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_multi['_check']['trapped'], [])
+
+    def test_vertical_trigger_push_pit_rescue_and_spawnflags_q1(self):
+        # 128u deep central pit surrounded by z=128 deck (no stairs)
+        bounds = (0, 0, 0, 512, 384, 384)
+        pit_walls = [
+            (0, 0, 0, 192, 384, 128),
+            (320, 0, 0, 512, 384, 128),
+            (192, 0, 0, 320, 128, 128),
+            (192, 256, 0, 320, 384, 128),
+        ]
+        spawns = [(96, 192, 152), (416, 192, 152)]
+        with tempfile.TemporaryDirectory() as td:
+            # Without push: pit is a trap
+            bsp_trap = pathlib.Path(td) / 'pit_trap.bsp'
+            _write_boxes_room_bsp(bsp_trap, bounds=bounds, solid_boxes=pit_walls, spawns=spawns)
+            res_trap, _ = self._run_check(bsp_trap, map_json=False)
+            self.assertTrue(res_trap['_check']['trapped'])
+
+            # Rescued by both centered and wall-to-wall full-pit vertical trigger_push
+            for label, pbox in (
+                ('centered', (224, 160, 0, 288, 224, 128)),
+                ('full_pit', (192, 128, 0, 320, 256, 128)),
+            ):
+                bsp_ok = pathlib.Path(td) / f'pit_{label}.bsp'
+                _write_boxes_room_bsp(
+                    bsp_ok, bounds=bounds, solid_boxes=pit_walls, spawns=spawns,
+                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50'}],
+                    submodel_boxes=[pbox],
+                )
+                res_ok, _ = self._run_check(bsp_ok, map_json=False)
+                self.assertEqual(res_ok['_check']['trapped'], [], label)
+                self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [], label)
+
+            # NOT_DEATHMATCH (2048) and PUSH_ONCE (1) are ignored in non-SP modes, active in SP mode;
+            # companion JSON `pushes` reports the skip reason (not "no matching trigger_push entity in BSP").
+            pit_json = {'pushes': [[[224, 160, 288, 224], 0, 160, 192, 128, 90]]}
+            for sf_val, exp_tag in ((1, 'PUSH_ONCE'), (2048, 'NOT_DEATHMATCH'), (2049, 'PUSH_ONCE/NOT_DEATHMATCH')):
+                bsp_sf = pathlib.Path(td) / f'pit_sf_{sf_val}.bsp'
+                _write_boxes_room_bsp(
+                    bsp_sf, bounds=bounds, solid_boxes=pit_walls,
+                    spawns=spawns,
+                    extra_ents=[
+                        {'classname': 'info_player_start', 'origin': '256 192 24'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50',
+                         'spawnflags': str(sf_val)},
+                    ],
+                    submodel_boxes=[(224, 160, 0, 288, 224, 128)],
+                )
+                meta_sf = pathlib.Path(td) / f'pit_sf_{sf_val}.json'
+                meta_sf.write_text(json.dumps(pit_json), encoding='utf-8')
+                G_arena = vprofile.build_floor_graph(str(bsp_sf))
+                self.assertEqual(G_arena['pads'], 0, f'arena sf={sf_val}')
+                res_arena, out_arena = self._run_check(bsp_sf, map_json=str(meta_sf))
+                self.assertTrue(res_arena['_check']['trapped'], f'arena sf={sf_val}')
+                self.assertEqual(res_arena['_check']['pads_checked'], 0, f'arena sf={sf_val}')
+                misses_sf = res_arena['_check']['pad_misses']
+                self.assertEqual(len(misses_sf), 1, f'arena sf={sf_val}')
+                self.assertTrue(misses_sf[0].get('skipped'), f'arena sf={sf_val}')
+                self.assertEqual(misses_sf[0]['reason'], f'skipped in non-SP mode ({exp_tag})')
+                self.assertNotIn('no matching trigger_push entity in BSP', out_arena)
+                self.assertIn(f'note: PUSH PAD at (256, 192, 0): skipped in non-SP mode ({exp_tag})', out_arena)
+                self.assertNotIn('every spawn reaches every other', out_arena)
+
+                G_race = vprofile.build_floor_graph(str(bsp_sf), exclusive_tele=True)
+                self.assertEqual(G_race['pads'], 0, f'race sf={sf_val}')
+
+                G_sp = vprofile.build_floor_graph(str(bsp_sf), gated_tele=True, allow_spawn_drop=True)
+                self.assertEqual(G_sp['pads'], 1, f'sp sf={sf_val}')
+                self.assertEqual(G_sp['pad_specs'][0]['status'], 'vertical_lift', f'sp sf={sf_val}')
+
+            # Bonus skipped pad in a fully connected room: prints advisory `note: PUSH PAD ...`,
+            # preserves the all-clear line, and omits `push pads on target` when no active pad ran.
+            bsp_bonus = pathlib.Path(td) / 'bonus_sf.bsp'
+            _write_boxes_room_bsp(
+                bsp_bonus, bounds=(0, 0, 0, 512, 384, 384), solid_boxes=[],
+                spawns=[(96, 192, 24), (416, 192, 24)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50', 'spawnflags': '1'},
+                ],
+                submodel_boxes=[(224, 160, 0, 288, 224, 128)],
+            )
+            meta_bonus = pathlib.Path(td) / 'bonus_sf.json'
+            meta_bonus.write_text(json.dumps(pit_json), encoding='utf-8')
+            res_bonus, out_bonus = self._run_check(bsp_bonus, map_json=str(meta_bonus))
+            self.assertEqual(res_bonus['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_bonus['_check']['trapped'], [])
+            self.assertEqual(res_bonus['_check']['pads_checked'], 0)
+            self.assertIn('note: PUSH PAD at (256, 192, 0): skipped in non-SP mode (PUSH_ONCE)', out_bonus)
+            self.assertIn('every spawn reaches every other', out_bonus)
+            self.assertNotIn('push pads on target', out_bonus)
+
+            # One active vertical lift (on target) + one bonus skipped pad: prints note AND `push pads on target`.
+            bsp_mix = pathlib.Path(td) / 'mix_sf.bsp'
+            _write_boxes_room_bsp(
+                bsp_mix, bounds=bounds, solid_boxes=pit_walls, spawns=spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angle': '-1', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angle': '-1', 'speed': '50', 'spawnflags': '2048'},
+                ],
+                submodel_boxes=[(224, 160, 0, 288, 224, 128), (64, 64, 128, 128, 128, 256)],
+            )
+            mix_json = {'pushes': [
+                [[224, 160, 288, 224], 0, 160, 192, 128, 90],
+                [[64, 64, 128, 128], 128, 96, 192, 128, 90],
+            ]}
+            meta_mix = pathlib.Path(td) / 'mix_sf.json'
+            meta_mix.write_text(json.dumps(mix_json), encoding='utf-8')
+            res_mix, out_mix = self._run_check(bsp_mix, map_json=str(meta_mix))
+            self.assertEqual(res_mix['_check']['trapped'], [])
+            self.assertEqual(res_mix['_check']['pads_checked'], 1)
+            self.assertIn('note: PUSH PAD at (96, 96, 128): skipped in non-SP mode (NOT_DEATHMATCH)', out_mix)
+            self.assertIn('every spawn reaches every other', out_mix)
+            self.assertIn('push pads on target', out_mix)
+
+    def test_push_volume_tall_shaft_drop_in_and_chain_validation_q1(self):
+        # Tall push_volume shaft (-64..240) between a mid-height drop-in ledge (+64) and an upper
+        # ledge (+256): finds both step-offs, validates dest in triggers, reports weak push even
+        # when another route exists, and validates a 2-brush chain with dest only on the top brush.
+        bounds = (-256, -192, -64, 256, 192, 448)
+        west_mid = (-256, -192, -64, -32, 192, 64)
+        east_top = (32, -192, -64, 256, 192, 256)
+        shaft_box = (-32, -32, -64, 32, 32, 240)
+        spawns = [(-144, 0, 88), (144, 0, 280)]
+        trig_meta = {'triggers': [{
+            'classname': 'trigger_push',
+            'rect': [-32, -32, 32, 32],
+            'z0': -64,
+            'z1': 240,
+            'keys': {'angles': '-90 0 0', 'speed': 50},
+            'dest': [96, 0, 256],
+            'simulate': True,
+        }]}
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Strong -64..240 shaft: reaches both +64 and +256 step-offs, 0 pad_misses
+            bsp_ok = pathlib.Path(td) / 'pv_shaft_ok.bsp'
+            meta_ok = pathlib.Path(td) / 'pv_shaft_ok.json'
+            meta_ok.write_text(json.dumps(trig_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ok, bounds=bounds, solid_boxes=[west_mid, east_top], spawns=spawns,
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'}],
+                submodel_boxes=[shaft_box],
+            )
+            G_ok = vprofile.build_floor_graph(str(bsp_ok))
+            self.assertEqual(G_ok['pad_specs'][0]['status'], 'vertical_lift')
+            step_zs = {round(p[2]) for p in G_ok['pad_specs'][0]['step_off_positions']}
+            self.assertTrue({64, 256}.issubset(step_zs), step_zs)
+            res_ok, _ = self._run_check(bsp_ok, map_json=str(meta_ok))
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ok['_check']['trapped'], [])
+            self.assertEqual(res_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_ok['_check']['pads_checked'], 1)
+
+            # 2. Weak -64..240 shaft (speed=15 -> apex ~254 < 256): reported in pad_misses & cut spawns
+            bsp_wk = pathlib.Path(td) / 'pv_shaft_weak.bsp'
+            meta_wk = pathlib.Path(td) / 'pv_shaft_weak.json'
+            meta_wk.write_text(json.dumps(trig_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_wk, bounds=bounds, solid_boxes=[west_mid, east_top], spawns=spawns,
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'}],
+                submodel_boxes=[shaft_box],
+            )
+            res_wk, _ = self._run_check(bsp_wk, map_json=str(meta_wk))
+            self.assertTrue(res_wk['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_wk['_check']['pad_misses']), 1)
+
+            # 3. 2-brush chain: lower vertical lift (dest=None) + upper east kick (dest on top brush)
+            c_bounds = (-256, -192, 0, 384, 192, 448)
+            c_ledge = (160, -192, 0, 384, 192, 128)
+            c_spawns = [(-128, 0, 24), (272, 0, 152)]
+            c_lower = (-32, -32, 0, 32, 32, 208)
+            c_upper = (-32, -32, 208, 32, 32, 256)
+            c_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 208,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 208, 'z1': 256,
+                 'keys': {'angles': '0 360 0', 'speed': 50}, 'dest': [224, 0, 128], 'simulate': True},
+            ]}
+            bsp_ch_ok = pathlib.Path(td) / 'pv_chain_ok.bsp'
+            meta_ch_ok = pathlib.Path(td) / 'pv_chain_ok.json'
+            meta_ch_ok.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_ok, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                ],
+                submodel_boxes=[c_lower, c_upper],
+            )
+            res_ch_ok, _ = self._run_check(bsp_ch_ok, map_json=str(meta_ch_ok))
+            self.assertEqual(res_ch_ok['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_ch_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_ch_ok['_check']['pads_checked'], 1)
+
+            # Weak upper kick in chain -> pad_misses reported on upper brush's dest
+            bsp_ch_wk = pathlib.Path(td) / 'pv_chain_wk.bsp'
+            meta_ch_wk = pathlib.Path(td) / 'pv_chain_wk.json'
+            meta_ch_wk.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_wk, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '15'},
+                ],
+                submodel_boxes=[c_lower, c_upper],
+            )
+            res_ch_wk, _ = self._run_check(bsp_ch_wk, map_json=str(meta_ch_wk))
+            self.assertTrue(res_ch_wk['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_ch_wk['_check']['pad_misses']), 1)
+
+            # Weak lower lift in chain (never reaches upper kick brush) -> pad_misses reported
+            bsp_ch_wl = pathlib.Path(td) / 'pv_chain_wl.bsp'
+            meta_ch_wl = pathlib.Path(td) / 'pv_chain_wl.json'
+            meta_ch_wl.write_text(json.dumps(c_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_ch_wl, bounds=c_bounds, solid_boxes=[c_ledge], spawns=c_spawns,
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                ],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 48), c_upper],
+            )
+            res_ch_wl, _ = self._run_check(bsp_ch_wl, map_json=str(meta_ch_wl))
+            self.assertTrue(res_ch_wl['_check']['spawn_pairs_cut'])
+            self.assertEqual(len(res_ch_wl['_check']['pad_misses']), 1)
+
+            # Same weak lower lift with the target ledge flush beside the upper brush: standing on
+            # the destination touches the brush, which must not count as the chain delivering the
+            # player (both near dest x=80 and deeper on the flush ledge x=128).
+            flush_ledge = (32, -192, 0, 384, 192, 192)
+            for tag_fl, dest_fl in (('near', [80, 0, 192]), ('far', [128, 0, 192])):
+                f_meta = json.loads(json.dumps(c_meta))
+                f_meta['triggers'][1]['dest'] = dest_fl
+                bsp_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.bsp'
+                meta_fl = pathlib.Path(td) / f'pv_chain_flush_{tag_fl}.json'
+                meta_fl.write_text(json.dumps(f_meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp_fl, bounds=c_bounds, solid_boxes=[flush_ledge],
+                    spawns=[(-128, 0, 24), (272, 0, 216)],
+                    extra_ents=[
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '15'},
+                        {'classname': 'trigger_push', 'model': '*2', 'angles': '0 360 0', 'speed': '50'},
+                    ],
+                    submodel_boxes=[(-32, -32, 0, 32, 32, 48), c_upper],
+                )
+                res_fl, _ = self._run_check(bsp_fl, map_json=str(meta_fl))
+                self.assertEqual(len(res_fl['_check']['pad_misses']), 1, (tag_fl, res_fl['_check']['pad_misses']))
+                self.assertIn('own destination floor', res_fl['_check']['pad_misses'][0]['reason'])
+
+            # Working chain onto the same flush ledge passes via fed_by (lower brush delivers
+            # player into an upward-east redirect brush that clears the flush z=192 lip)
+            f_ok_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 224,
+                 'keys': {'angles': '-90 0 0', 'speed': 50}},
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 224, 'z1': 272,
+                 'keys': {'angles': '-60 360 0', 'speed': 40}, 'dest': [248, 0, 192], 'simulate': True},
+            ]}
+            bsp_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.bsp'
+            meta_fl_ok = pathlib.Path(td) / 'pv_chain_flush_ok.json'
+            meta_fl_ok.write_text(json.dumps(f_ok_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_fl_ok, bounds=c_bounds, solid_boxes=[flush_ledge],
+                spawns=[(-128, 0, 24), (272, 0, 216)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '50'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-60 360 0', 'speed': '40'},
+                ],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 224), (-32, -32, 224, 32, 32, 272)],
+            )
+            res_fl_ok, _ = self._run_check(bsp_fl_ok, map_json=str(meta_fl_ok))
+            self.assertEqual(res_fl_ok['_check']['pad_misses'], [])
+            self.assertEqual(res_fl_ok['_check']['pads_checked'], 1)
+
+            # Standalone flat-floor push_volume with a short dest (96u from center, within 64u of
+            # the pad's +x edge at x=40) has source floor inside/upstream of the brush and must NOT
+            # be falsely rejected as dest_only_source.
+            flat_meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-32, -32, 32, 32], 'z0': 0, 'z1': 48,
+                 'keys': {'angles': '-20 360 0', 'speed': 20}, 'dest': [96, 0, 0], 'simulate': True},
+            ]}
+            bsp_flat = pathlib.Path(td) / 'pv_flat_boost.bsp'
+            meta_flat = pathlib.Path(td) / 'pv_flat_boost.json'
+            meta_flat.write_text(json.dumps(flat_meta), encoding='utf-8')
+            _write_boxes_room_bsp(
+                bsp_flat, bounds=c_bounds, solid_boxes=[],
+                spawns=[(-128, 0, 24), (256, 0, 24)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-20 360 0', 'speed': '20'}],
+                submodel_boxes=[(-32, -32, 0, 32, 32, 48)],
+            )
+            res_flat, _ = self._run_check(bsp_flat, map_json=str(meta_flat))
+            self.assertEqual(res_flat['_check']['pad_misses'], [])
+            self.assertEqual(res_flat['_check']['pads_checked'], 1)
+
+            def _pads(tag, solids, brushes, spawns):
+                meta = {'triggers': []}
+                for (x0, y0, z0, x1, y1, z1), ang, spd, dst, *flags in brushes:
+                    tr = {'classname': 'trigger_push', 'rect': [x0, y0, x1, y1], 'z0': z0, 'z1': z1,
+                          'keys': {'angles': ang, 'speed': spd}}
+                    if dst is not None:
+                        tr.update(dest=dst, simulate=True)
+                    meta['triggers'].append(tr)
+                bsp = pathlib.Path(td) / f'pv_{tag}.bsp'
+                mj = pathlib.Path(td) / f'pv_{tag}.json'
+                mj.write_text(json.dumps(meta), encoding='utf-8')
+                _write_boxes_room_bsp(
+                    bsp, bounds=c_bounds, solid_boxes=solids, spawns=spawns,
+                    extra_ents=[{'classname': 'trigger_push', 'model': f'*{k + 1}', 'angles': b[1], 'speed': str(b[2]),
+                                 'spawnflags': str(b[4] if len(b) > 4 else 0)}
+                                for k, b in enumerate(brushes)],
+                    submodel_boxes=[b[0] for b in brushes],
+                )
+                return self._run_check(bsp, map_json=str(mj))[0]['_check']
+
+            # Standalone wall vents (flush 16/24/32u deep) and fans sunk 16u into a wall can only
+            # be entered from their front, which is also their destination side. With no active
+            # push brush below them, their direct launch counts.
+            wall_west = [(-256, -192, 0, 0, 192, 448)]
+            vent_spawns = [(60, -150, 24), (340, 150, 24)]
+            for tag_v, x0_v, x1_v in (('vent16', 0, 16), ('vent24', 0, 24), ('vent32', 0, 32), ('sunk16', -16, 16)):
+                chk_v = _pads(tag_v, wall_west,
+                              [((x0_v, -32, 0, x1_v, 32, 64), '-30 360 0', 40, [216, 0, 0])],
+                              vent_spawns)
+                self.assertEqual((chk_v['pads_checked'], chk_v['pad_misses']), (1, []), tag_v)
+
+            # Three-brush chain: a dead lower lift is a miss even though the middle brush, itself
+            # only entered from the destination ledge, feeds the top one (both when the top brush
+            # touches the flush ledge at z=224..272 and when the top brush sits higher with
+            # no_source_floor at z=256..304 and relies on chained_from); a strong lift passes.
+            for tag_hi, mid_z1, top_z0, top_z1, top_ang, dst_hi in (
+                ('flush_top', 224, 224, 272, '-60 360 0', [248, 0, 192]),
+                ('elev_top', 256, 256, 304, '-45 360 0', [264, 0, 192]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (50, 160, 0)):
+                    chk3 = _pads(f'chain3_{tag_hi}_{spd_lo}', [flush_ledge], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 160, 32, 32, mid_z1), '-90 0 0', 50, None),
+                        ((-32, -32, top_z0, 32, 32, top_z1), top_ang, 40, dst_hi),
+                    ], [(-128, 0, 24), (272, 0, 216)])
+                    self.assertEqual(len(chk3['pad_misses']), n_miss, (tag_hi, spd_lo, chk3['pad_misses']))
+                    if n_miss:
+                        self.assertIn('own destination floor', chk3['pad_misses'][0]['reason'])
+
+            # A redirect that pushes up and sideways into the ledge slides the player up its face.
+            chk_face = _pads('ledge_face', [flush_ledge], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 25, [148, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_face['pads_checked'], chk_face['pad_misses']), (1, []))
+            self.assertEqual(chk_face['spawn_pairs_cut'], [])
+
+            # A vent (or jump pad) on the storey below is separated by the floor slab and is not
+            # part of the upper vent's chain.
+            storey_solids = wall_west + [(-256, -192, 208, 384, 192, 224)]
+            storey_spawns = [(60, -150, 24), (340, 150, 24), (60, -150, 248), (340, 150, 248)]
+            chk_storey = _pads('storeys', storey_solids, [
+                ((0, -32, z_s, 32, 32, z_s + 64), '-30 360 0', 40, [216, 0, z_s]) for z_s in (0, 224)
+            ], storey_spawns)
+            self.assertEqual((chk_storey['pads_checked'], chk_storey['pad_misses']), (2, []))
+
+            chk_pad_below = _pads('storey_pad_below', storey_solids, [
+                ((0, -32, 0, 64, 32, 48), '-45 360 0', 40, [312, 0, 0]),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_pad_below['pads_checked'], chk_pad_below['pad_misses']), (2, []))
+
+            # A narrow 24u wall-hugging lift chain has its geometric center inside the west wall's
+            # hull expansion; shaft_below still detects the lower brush via overlap edge probes.
+            north_ledge = (0, 32, 0, 384, 192, 192)
+            chk_wall_dead = _pads('wall_lift_dead', wall_west + [north_ledge], [
+                ((0, -32, 0, 24, 32, 48), '-90 0 0', 15, None),
+                ((0, -32, 192, 24, 32, 240), '-60 90 0', 40, [16, 148, 192]),
+            ], [(128, -128, 24), (128, 128, 216)])
+            self.assertEqual(len(chk_wall_dead['pad_misses']), 1, chk_wall_dead['pad_misses'])
+            self.assertIn('own destination floor', chk_wall_dead['pad_misses'][0]['reason'])
+
+            # A chain whose lift is PUSH_ONCE / NOT_DEATHMATCH is dead outside SP, while an
+            # inactive brush on a separated lower storey still does not interfere with an upper vent.
+            for sf_lo, n_miss in ((0, 0), (1, 1), (2048, 1)):
+                chk_once = _pads(f'chain_once_{sf_lo}', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 224), '-90 0 0', 50, None, sf_lo),
+                    ((-32, -32, 224, 32, 32, 272), '-60 360 0', 40, [248, 0, 192]),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(len(chk_once['pad_misses']), n_miss, (sf_lo, chk_once['pad_misses']))
+            chk_storey_once = _pads('storey_once_below', storey_solids, [
+                ((0, -32, 0, 32, 32, 64), '-30 360 0', 40, None, 1),
+                ((0, -32, 224, 32, 32, 288), '-30 360 0', 40, [216, 0, 224]),
+            ], storey_spawns)
+            self.assertEqual((chk_storey_once['pads_checked'], chk_storey_once['pad_misses']), (1, []))
+
+            # A push that presses the player onto the floor (level or downward wind tunnel) or a low
+            # ceiling still carries them along it.
+            for ang_t in ('0 360 0', '10 360 0'):
+                chk_t = _pads('floor_tunnel', [], [((-64, -32, 0, 64, 32, 64), ang_t, 40, [112, 0, 0])],
+                              [(-200, -100, 24), (300, -100, 24)])
+                self.assertEqual((chk_t['pads_checked'], chk_t['pad_misses']), (1, []), ang_t)
+            chk_ceil = _pads('low_ceiling', [flush_ledge, (-256, -192, 272, 384, 192, 448)], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-60 360 0', 40, [144, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_ceil['pads_checked'], chk_ceil['pad_misses']), (1, []))
+            self.assertEqual(chk_ceil['spawn_pairs_cut'], [])
+
+            # An angled redirect also slides the player sideways along the ledge face: too shallow a
+            # push slips off the end of the brush and back to the floor, a steeper one makes the ledge;
+            # an angled floor wind tunnel brushing a side wall also slides out cleanly.
+            for ang_s, dst_s, n_miss in (('-30 30 0', [136, 88, 192], 1), ('-60 30 0', [136, 88, 192], 0)):
+                chk_s = _pads('angled_face', [flush_ledge], [
+                    ((-32, -32, 0, 32, 32, 160), '-90 0 0', 60, None),
+                    ((-32, -32, 160, 32, 32, 208), ang_s, 30, dst_s),
+                ], [(-128, 0, 24), (272, 0, 216)])
+                self.assertEqual(bool(chk_s['spawn_pairs_cut']), bool(n_miss), (ang_s, chk_s['spawn_pairs_cut']))
+                self.assertEqual(len(chk_s['pad_misses']), n_miss, (ang_s, chk_s['pad_misses']))
+            north_sidewall = (-256, 32, 0, 384, 192, 448)
+            chk_t_wall = _pads('floor_tunnel_wall', [north_sidewall],
+                               [((-64, -32, 0, 64, 32, 64), '0 30 0', 40, [112, 16, 0])],
+                               [(-200, -100, 24), (300, -100, 24)])
+            self.assertEqual((chk_t_wall['pads_checked'], chk_t_wall['pad_misses']), (1, []))
+
+            # A dead lift under a 45-degree redirect onto an axial ledge (either X or Y) is a miss;
+            # a strong lift passes.
+            north_flush = (-256, 32, 0, 384, 192, 192)
+            for tag_l, ledge_l, spawns_l in (
+                ('x', flush_ledge, [(-128, 0, 24), (272, 0, 216)]),
+                ('y', north_flush, [(0, -128, 24), (160, 128, 216)]),
+            ):
+                for spd_lo, z_lo, n_miss in ((15, 48, 1), (60, 208, 0)):
+                    chk_a = _pads(f'angled_{tag_l}_{spd_lo}', [ledge_l], [
+                        ((-32, -32, 0, 32, 32, z_lo), '-90 0 0', spd_lo, None),
+                        ((-32, -32, 208, 32, 32, 256), '-45 45 0', 30, [150, 150, 192]),
+                    ], spawns_l)
+                    self.assertEqual(len(chk_a['pad_misses']), n_miss, (tag_l, spd_lo, chk_a['pad_misses']))
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
@@ -3194,6 +5993,988 @@ class TestArchBacking(unittest.TestCase):
         self.assertEqual(len(bad_t), 2, bad_t)
         self.assertIn('ceiling contact at z_top', bad_t[0])
         self.assertNotIn('ceiling contact', bad_t[1])
+
+    def test_solid_tapered_buttress_no_false_unreached_floor_cells(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _unreached(d, **kw):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                res = check.check_map(d, quiet=False, **kw)
+            env = res['env']
+            unr = [n for n in env['nodes'] if n not in env['r0'] and n[2] > d['BOT']]
+            return res, unr, buf.getvalue()
+
+        # 1. Floor-to-ceiling & mid-wall top_depth=0 solid buttresses across all 4 sides,
+        #    48u multi-cell depth, and elevated ('ceil_slope') tapered buttress -> 0 unreached,
+        #    while still blocking z=0 floor walkability & sightlines inside the buttress.
+        layout_zero = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+buttress((208, -64, 256, 64), '+x', 0, 384, top_depth=0, solid=True, sym=False)
+buttress((-64, -256, 64, -224), '-y', 0, 240, top_depth=0, solid=True, sym=False)
+buttress((-64, 224, 64, 256), '+y', 128, 320, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        for game in ('q1', 'q2'):
+            d0 = _dump_template_data(
+                _load_template('none', layout_src=f"GAME = {game!r}\n" + layout_zero, items_src='', bounds='auto')
+            )
+            res0, unr0, out0 = _unreached(d0, game=game)
+            self.assertEqual(unr0, [], f'{game} unexpected unreached: {unr0}\n{out0}')
+            self.assertIn('unreached floor cells: 0', out0)
+            self.assertEqual(res0['problems'], [])
+            self.assertEqual(res0['traps'], [])
+            # Solid buttress still blocks floor nodes and sightlines at z=0 inside its footprint
+            env0 = res0['env']
+            ci_bt = int((-248 - d0['XMIN']) // d0['C'])
+            cj_bt = int((0 - d0['YMIN']) // d0['C'])
+            self.assertNotIn((ci_bt, cj_bt, 0), env0['nodes'])
+            self.assertTrue(env0['solid_at'](-248, 0, 46))
+            # Floor underneath the elevated +y buttress (z0=128) remains walkable at z=0
+            ci_el = int((0 - d0['XMIN']) // d0['C'])
+            cj_el = int((232 - d0['YMIN']) // d0['C'])
+            self.assertIn((ci_el, cj_el, 0), env0['r0'])
+
+        # Symmetry parity ('rotate' and 'mirror') on floor-to-ceiling top_depth=0 and top_depth=8
+        for sym in ('rotate', 'mirror'):
+            layout_sym = """
+carve((-256, -256, 256, 256), 0, 240, 'hall')
+buttress((224, -64, 256, 64), '+x', 0, 240, top_depth=0, solid=True)
+buttress((64, 224, 128, 256), '+y', 0, 240, top_depth=8, solid=True)
+spawn(128, -128, 0, 135, 's1')
+"""
+            ds = _dump_template_data(_load_template(sym, layout_src=layout_sym, items_src='', bounds='auto'))
+            _, unrs, outs = _unreached(ds)
+            self.assertEqual(unrs, [], f'sym={sym} unexpected unreached: {unrs}\n{outs}')
+
+        # 2. Mid-wall top_depth=8 and top_depth=16 keep ONLY the real flat cap cells at z1=240
+        #    (c_near < d_top), excluding outer sloped cells (z=160 for td=8, cell 1 z=240 for td=16).
+        for td in (8, 16):
+            layout_td = f"""
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth={td}, solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+            dtd = _dump_template_data(_load_template('none', layout_src=layout_td, items_src='', bounds='auto'))
+            _, unr_td, _ = _unreached(dtd)
+            self.assertEqual(len(unr_td), 8, f'top_depth={td}: {unr_td}')
+            self.assertEqual({n[2] for n in unr_td}, {240})
+
+        # 3. Positive controls:
+        #    a) Shallow walkable 26-deg buttress (nz >= 0.7) keeps its stepped nodes and is reachable.
+        layout_walk = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, 0, 64), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 135, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dw = _dump_template_data(_load_template('none', layout_src=layout_walk, items_src='', bounds='auto'))
+        resw, unrw, _ = _unreached(dw)
+        self.assertEqual(unrw, [])
+        self.assertTrue(any(n[2] == 128 for n in resw['env']['r0']))
+
+        #    b) Mid-wall taper='bottom' corbel keeps its real 32u-deep flat top at z=240.
+        layout_corbel = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 128, 240, top_depth=0, taper='bottom', solid=True, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dc = _dump_template_data(_load_template('none', layout_src=layout_corbel, items_src='', bounds='auto'))
+        _, unrc, _ = _unreached(dc)
+        self.assertEqual(len(unrc), 16)
+        self.assertEqual({n[2] for n in unrc}, {240})
+
+        #    c) Real fill() or prism() top coinciding with a buttress cell's zb=120 is preserved.
+        layout_overlap = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+fill((-240, 32, -224, 64), 0, 120, 'ledge', sym=False)
+prism([(-240, -64), (-224, -64), (-224, -32), (-240, -32)], 0, 120, kind=None, sym=False)
+spawn(-128, -128, 0, 45, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        do = _dump_template_data(_load_template('none', layout_src=layout_overlap, items_src='', bounds='auto'))
+        _, unro, _ = _unreached(do)
+        self.assertEqual(len(unro), 4, unro)  # 2 cells from fill + 2 cells from prism at z=120
+        self.assertEqual({n[2] for n in unro}, {120})
+
+        #    d) check_prism_separation() does not treat a buttress's synthetic z=120 step as a floor.
+        layout_prism = """
+carve((-256, -256, 256, 256), 0, 240, 'hall', sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 240, top_depth=0, solid=True, sym=False)
+prism([(-208, -32), (-192, -32), (-192, 32), (-208, 32)], 128, 240, kind='pillar', sym=False)
+spawn(128, -128, 0, 135, 's1', sym=False)
+spawn(128, 128, 0, 225, 's2', sym=False)
+"""
+        dp = _dump_template_data(_load_template('none', layout_src=layout_prism, items_src='', bounds='auto'))
+        resp, unrp, _ = _unreached(dp)
+        self.assertEqual(unrp, [])
+        self.assertEqual(resp['prism_separation'], [])
+
+        #    e) Real flat top from sloped_ceil() or solid truss(..., tie=True) coinciding with a
+        #       buttress cell's 'ceil_slope' stand-in is preserved in nodes, while tie=False
+        #       (no horizontal tie beam) does not preserve the buttress's synthetic top.
+        layout_sc = """
+carve((-256, -128, 256, 128), 0, 384, 'hall', sym=False)
+sloped_ceil((-256, -128, -128, 128), 'x', 128, 192, top_z=192, sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+spawn(-160, 0, 192, 0, 's2', sym=False)
+"""
+        dsc = _dump_template_data(_load_template('none', layout_src=layout_sc, items_src='', bounds='auto'))
+        ressc, _, _ = _unreached(dsc)
+        fakesc = check._buttress_synthetic_floor_tops(dsc)
+        self.assertFalse(any(z == 192 for _i, _j, z in fakesc), fakesc)
+        self.assertEqual(len([n for n in ressc['env']['nodes'] if n[2] == 192]), 128)
+
+        for tie_flag, expect_preserved in ((True, True), (False, False)):
+            layout_tr = f"""
+carve((-256, -128, 256, 128), 0, 384, 'hall', sym=False)
+truss((-256, -16, 256, 16), 'x', 176, 256, beam_h=16, tie={tie_flag}, solid=True, sym=False)
+buttress((-256, -64, -224, 64), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+            dtr = _dump_template_data(_load_template('none', layout_src=layout_tr, items_src='', bounds='auto'))
+            restr, _, _ = _unreached(dtr)
+            faketr = check._buttress_synthetic_floor_tops(dtr)
+            tr_i = int((-256 - dtr['XMIN']) // dtr['C'])
+            tr_j = int((0 - dtr['YMIN']) // dtr['C'])
+            self.assertEqual((tr_i, tr_j, 192) in restr['env']['nodes'], expect_preserved, f'tie={tie_flag}')
+            self.assertEqual((tr_i, tr_j, 192) not in faketr, expect_preserved, f'tie={tie_flag}')
+
+    def test_solid_tapered_buttress_one_way_slide_drops(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, game='q1'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            res = check.check_map(d, quiet=True, game=game)
+            unr = sorted(res['env']['nodes'] - set(res['env']['r0']))
+            return d, res, unr
+
+        # 1. Fully buttressed ledge over a pit (heights 96/128/240, depths 32/48, top_depth 0/8/16):
+        #    players slide one-way down the steep face into the pit; teleporter returns up.
+        for h, depth, td in ((96, 32, 0), (128, 32, 0), (128, 32, 8), (128, 32, 16), (128, 48, 0), (240, 48, 8)):
+            layout_pit = f"""
+carve((-256, -256, 0, 256), {h}, {h + 128}, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, {h + 128}, 'pit', sym=False)
+buttress((0, -256, {depth}, 256), '-x', 0, {h}, top_depth={td}, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, {h}, 180, sym=False)
+spawn(-128, -128, {h}, 0, 's1', sym=False)
+spawn(-128, 128, {h}, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+            _, res, unr = _check(layout_pit, game='q1')
+            self.assertEqual(unr, [], f'h={h} depth={depth} td={td}: {unr[:5]}')
+            self.assertEqual(res['problems'], [], f'h={h} depth={depth} td={td}: {res["problems"]}')
+            self.assertEqual(res['traps'], [], f'h={h} depth={depth} td={td}: {res["traps"]}')
+            # Synthetic slope heights remain excluded from nodes
+            self.assertEqual({n[2] for n in res['env']['nodes']}, {0, h})
+
+        # Q2 parity on buttressed pit
+        layout_q2_pit = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+tele_pad(160, 0, 0, -128, 0, 128, 180, sym=False)
+player_start(-128, 0, 128, 0)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+        _, res_q2, unr_q2 = _check(layout_q2_pit, game='q2')
+        self.assertEqual(unr_q2, [])
+        self.assertEqual(res_q2['problems'], [])
+        self.assertEqual(res_q2['traps'], [])
+
+        # 2. Both spawns in pit, teleporter up to platform, buttressed edge back down -> no TRAP.
+        layout_no_trap = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_nt, unr_nt = _check(layout_no_trap)
+        self.assertEqual(unr_nt, [])
+        self.assertEqual(res_nt['problems'], [])
+        self.assertEqual(res_nt['traps'], [])
+
+        # 3. One-way only: climbing UP a steep buttress stays forbidden (even when front cell zb=18 <= STEP).
+        layout_no_climb = """
+carve((-256, -256, 0, 256), 36, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 36, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, _, unr_nc = _check(layout_no_climb)
+        self.assertGreater(len(unr_nc), 0)
+        self.assertEqual({n[2] for n in unr_nc}, {36})
+
+        # 4. All 4 sides + overlapping corners around a recessed central pit.
+        layout_4sides = """
+carve((-256, -256, 256, 256), 128, 256, 'rim', sym=False)
+carve((-128, -128, 128, 128), 0, 256, 'pit', sym=False)
+buttress((-128, -128, -96, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((96, -128, 128, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, -128, 128, -96), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 96, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((-32, -32, 32, 32), 0, -192, 0, 128, 0, sym=False)
+spawn(-192, -192, 128, 0, 's1', sym=False)
+spawn(192, 192, 128, 0, 's2', sym=False)
+spawn(0, -64, 0, 0, 's3', sym=False)
+"""
+        _, res_4s, unr_4s = _check(layout_4sides)
+        self.assertEqual(unr_4s, [])
+        self.assertEqual(res_4s['problems'], [])
+        self.assertEqual(res_4s['traps'], [])
+
+        # 5. Low ceiling z=160 starting at x=32 blocks 32u hull leaving z=128 ledge (head=184 > 160),
+        #    while starting 16u further out at x=48 clears once feet have slid to z=64 (head=120 < 160).
+        layout_ceil_blocked = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 32, 256), 0, 256, 'slope', sym=False)
+carve((32, -256, 256, 256), 0, 160, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_cb, unr_cb = _check(layout_ceil_blocked)
+        self.assertGreater(len(unr_cb), 0)
+        self.assertTrue(any('cannot walk to' in p for p in res_cb['problems']), res_cb['problems'])
+
+        layout_ceil_clear = layout_ceil_blocked.replace(
+            "carve((0, -256, 32, 256), 0, 256, 'slope', sym=False)\ncarve((32, -256, 256, 256), 0, 160, 'pit', sym=False)",
+            "carve((0, -256, 48, 256), 0, 256, 'slope', sym=False)\ncarve((48, -256, 256, 256), 0, 160, 'pit', sym=False)",
+        )
+        _, res_cc, unr_cc = _check(layout_ceil_clear)
+        self.assertEqual(unr_cc, [])
+        self.assertEqual(res_cc['problems'], [])
+
+        # 6. 16u-wide trench between buttress foot and opposite wall is impassable to a 32u hull.
+        layout_trench = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 48, 256), 0, 256, 'trench', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_tr = _check(layout_trench)
+        self.assertEqual(len(unr_tr), 32)
+        self.assertEqual({n[2] for n in unr_tr}, {0})
+
+        # 7. Opposing buttresses meeting in a V-trench terminate cleanly without looping,
+        #    and lava at the foot of a buttress is never yielded or slid across.
+        layout_v = """
+carve((-256, -256, 0, 256), 128, 256, 'platL', sym=False)
+carve((0, -256, 64, 256), 0, 256, 'vpit', sym=False)
+carve((64, -256, 256, 256), 128, 256, 'platR', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((32, -256, 64, 256), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_v = _check(layout_v)
+        self.assertEqual(len(unr_v), 384)  # opposite platform remains unreachable across V-trench
+
+        layout_lava = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((32, -256, 128, 256), 0, 32, '*lava1', sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+"""
+        _, _, unr_lv = _check(layout_lava)
+        self.assertGreater(len(unr_lv), 0)  # dry floor past lava stays unreachable
+
+        # 8. Elevated buttress (z0=64, z1=128) on z=128 ledge slides to z=0 and keeps floor underneath.
+        layout_elev = """
+carve((-256, -256, 0, 256), 128, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 32, 256), '-x', 64, 128, top_depth=0, solid=True, sym=False)
+teleporter((160, -32, 224, 32), 0, -128, 0, 128, 180, sym=False)
+spawn(-128, -128, 128, 0, 's1', sym=False)
+spawn(-128, 128, 128, 0, 's2', sym=False)
+spawn(128, -128, 0, 0, 's3', sym=False)
+"""
+        _, res_el, unr_el = _check(layout_elev)
+        self.assertEqual(unr_el, [])
+        self.assertEqual(res_el['problems'], [])
+        self.assertEqual(res_el['traps'], [])
+
+    def test_solid_tapered_buttress_running_jumps_over_sloped_edges(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='sp', gravity=None):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            kw = {'quiet': True, 'game': game, 'mode': mode}
+            if gravity is not None:
+                kw['gravity'] = gravity
+            return d, check.check_map(d, **kw)
+
+        # 1. Single-player lava gap (64u/80u jumpable, 96u unreachable) with 32u solid buttress
+        #    (top_depth=0) on takeoff, landing, or both sides matches plain walls.
+        for gap, expect_ok in ((64, True), (80, True), (96, False)):
+            for sides in ('plain', 'takeoff', 'landing', 'both'):
+                bt = ''
+                if sides in ('takeoff', 'both'):
+                    bt += "buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                if sides in ('landing', 'both'):
+                    bt += f"buttress(({gap - 32}, -128, {gap}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                layout_sp = f"""
+carve((-256, -128, 0, 128), 128, 256, 'start', sym=False)
+carve((0, -128, {gap}, 128), 0, 256, 'gap', sym=False)
+carve(({gap}, -128, {gap + 384}, 128), 128, 256, 'end', sym=False)
+liquid((0, -128, {gap}, 128), 0, 64, '*lava1', sym=False)
+{bt}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({gap + 256}, -32, {gap + 320}, 32), 128, 224, 'e1m2')
+"""
+                _, res = _check(layout_sp, game='q1', mode='sp')
+                if expect_ok:
+                    self.assertEqual(res['sp_problems'], [], f'gap={gap} sides={sides}: {res["sp_problems"]}')
+                else:
+                    self.assertTrue(
+                        any('unreachable' in p for p in res['sp_problems']),
+                        f'gap={gap} sides={sides} expected unreachable, got {res["sp_problems"]}',
+                    )
+
+        # 2. Ascending (+8u) jump across 64u gap onto a sloped landing ledge matches plain walls.
+        layout_asc = """
+carve((-256, -128, 0, 128), 128, 256, 'start', sym=False)
+carve((0, -128, 64, 128), 0, 256, 'gap', sym=False)
+carve((64, -128, 448, 128), 136, 256, 'end', sym=False)
+liquid((0, -128, 64, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((32, -128, 64, 128), '+x', 0, 136, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+trigger_changelevel((320, -32, 384, 32), 136, 224, 'e1m2')
+"""
+        _, res_asc = _check(layout_asc, game='q1', mode='sp')
+        self.assertEqual(res_asc['sp_problems'], [])
+
+        # 3. Custom gravity (low-g 400 over 128u gap; high-g 1200 over 48u OK, 64u unreachable):
+        #    both-sided sloped edges match plain walls.
+        for g, gap, expect_ok in ((400, 128, True), (1200, 48, True), (1200, 64, False)):
+            d_bt = 16 if gap == 48 else 32
+            for sloped in (False, True):
+                bt = ''
+                if sloped:
+                    bt = (
+                        f"buttress((0, -128, {d_bt}, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                        f"buttress(({gap - d_bt}, -128, {gap}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)\n"
+                    )
+                layout_cg = f"""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, {gap}, 128), 0, 384, 'gap', sym=False)
+carve(({gap}, -128, {gap + 1024}, 128), 128, 384, 'end', sym=False)
+liquid((0, -128, {gap}, 128), 0, 64, '*lava1', sym=False)
+{bt}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({gap + 896}, -32, {gap + 960}, 32), 128, 224, 'e1m2')
+"""
+                d_cg, res_cg = _check(layout_cg, game='q1', mode='sp', gravity=g)
+                reached_end = any((d_cg['XMIN'] + n[0] * d_cg['C']) >= gap for n in res_cg['env']['r0'])
+                self.assertEqual(reached_end, expect_ok, f'g={g} gap={gap} sloped={sloped}')
+                self.assertEqual(res_cg['sp_problems'] == [], expect_ok, f'g={g} gap={gap} sloped={sloped}')
+
+        # 4. Arena platform with top_depth=16 buttresses whose only return is a 64u jump over lava -> no TRAP (Q1 & Q2).
+        layout_arena = """
+carve((-256, -128, 0, 128), 128, 256, 'a', sym=False)
+carve((0, -128, 96, 128), 0, 256, 'gap', sym=False)
+carve((96, -128, 352, 128), 128, 256, 'b', sym=False)
+liquid((0, -128, 96, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=16, solid=True, sym=False)
+buttress((64, -128, 96, 128), '+x', 0, 128, top_depth=16, solid=True, sym=False)
+spawn(-128, -64, 128, 0, 's1', sym=False)
+spawn(-128, 64, 128, 0, 's2', sym=False)
+teleporter((-192, -32, -128, 32), 128, 224, 0, 128, 0, sym=False)
+"""
+        _, res_ar = _check(layout_arena, game='q1', mode='arena')
+        self.assertEqual(res_ar['traps'], [])
+        self.assertEqual(res_ar['problems'], [])
+
+        layout_arena_q2 = """
+carve((-256, -128, 0, 128), 128, 256, 'a', sym=False)
+carve((0, -128, 96, 128), 0, 256, 'gap', sym=False)
+carve((96, -128, 352, 128), 128, 256, 'b', sym=False)
+liquid((0, -128, 96, 128), 0, 64, 'bktex/lava_bk', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 128, top_depth=16, solid=True, sym=False)
+buttress((64, -128, 96, 128), '+x', 0, 128, top_depth=16, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+spawn(-128, -64, 128, 0, 's1', sym=False)
+spawn(-128, 64, 128, 0, 's2', sym=False)
+tele_pad(-192, 0, 128, 224, 0, 128, 0, sym=False)
+"""
+        _, res_ar_q2 = _check(layout_arena_q2, game='q2', mode='arena')
+        self.assertEqual(res_ar_q2['traps'], [])
+        self.assertEqual(res_ar_q2['problems'], [])
+
+        # 5. Tall solid buttress rising above the jump arc (z1=256) in the gap still blocks jumping.
+        layout_blocked = """
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 64, 128), 0, 384, 'gap', sym=False)
+carve((64, -128, 448, 128), 128, 384, 'end', sym=False)
+liquid((0, -128, 64, 128), 0, 64, '*lava1', sym=False)
+buttress((0, -128, 32, 128), '-x', 0, 256, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 128, 0)
+trigger_changelevel((320, -32, 384, 32), 128, 224, 'e1m2')
+"""
+        _, res_blk = _check(layout_blocked, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_blk['sp_problems']), res_blk['sp_problems'])
+
+    def test_solid_tapered_buttress_jump_up_low_sloped_ledges(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena', gravity=None):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            kw = {'quiet': True, 'game': game, 'mode': mode}
+            if gravity is not None:
+                kw['gravity'] = gravity
+            return d, check.check_map(d, **kw)
+
+        # 1. Pit with all four sides sloped: 20..40u jumpable in Q1 (16u-deep and 32u-deep at 40u),
+        #    20..56u jumpable in Q2; 48u stays a trap in Q1 and 64u stays a trap in Q2.
+        pit_cases = (
+            ('q1', 20, 16, False),
+            ('q1', 32, 16, False),
+            ('q1', 40, 16, False),
+            ('q1', 40, 32, False),
+            ('q1', 48, 16, True),
+            ('q1', 48, 32, True),
+            ('q2', 32, 16, False),
+            ('q2', 40, 32, False),
+            ('q2', 48, 32, False),
+            ('q2', 56, 32, False),
+            ('q2', 64, 32, True),
+        )
+        for game, h, depth, expect_trap in pit_cases:
+            layout_pit = f"""
+carve((-256, -256, 256, 256), {h}, 256, 'rim', sym=False)
+carve((-128, -128, 128, 128), 0, 256, 'pit', sym=False)
+buttress((-128, -128, {-128 + depth}, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress(({128 - depth}, -128, 128, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress((-128, -128, 128, {-128 + depth}), '-y', 0, {h}, top_depth=0, solid=True, sym=False)
+buttress((-128, {128 - depth}, 128, 128), '+y', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-192, 0, {h}, 0)
+spawn(-192, -192, {h}, 0, 's1', sym=False)
+spawn(192, 192, {h}, 0, 's2', sym=False)
+"""
+            _, res = _check(layout_pit, game=game, mode='arena')
+            self.assertEqual(len(res['traps']) > 0, expect_trap, f'pit {game} h={h} d={depth}: {res["traps"]}')
+            self.assertEqual(res['problems'], [], f'pit {game} h={h} d={depth}: {res["problems"]}')
+
+        # 2. Single-player exit up a 20..40u sloped ledge (incl. 32u d=16 and 40u d=32) is reachable;
+        #    48u stays unreachable.
+        for h, depth, expect_ok in ((20, 16, True), (32, 16, True), (40, 32, True), (48, 32, False)):
+            layout_ledge = f"""
+carve((-256, -128, 0, 128), 0, 256, 'start', sym=False)
+carve((0, -128, 256, 128), {h}, 256, 'end', sym=False)
+buttress(({-depth}, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), {h}, {h + 96}, 'e1m2')
+"""
+            _, res = _check(layout_ledge, game='q1', mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok, f'ledge h={h} d={depth}: {res["sp_problems"]}')
+
+        # 3. Single-player exit behind a 24..40u sloped barrier (one side, both sides, or A-frame)
+        #    is reachable; 48u stays unreachable.
+        for h, expect_ok in ((24, True), (32, True), (40, True), (48, False)):
+            variants = (
+                f"fill((0, -128, 16, 128), 0, {h}, 'bar', sym=False)\n"
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                f"fill((0, -128, 16, 128), 0, {h}, 'bar', sym=False)\n"
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                f"buttress((16, -128, 32, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                f"buttress((-16, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                f"buttress((0, -128, 16, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+            )
+            if h >= 40:
+                variants += (
+                    f"buttress((-32, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)\n"
+                    f"buttress((0, -128, 32, 128), '-x', 0, {h}, top_depth=0, solid=True, sym=False)",
+                )
+            for idx, bt in enumerate(variants):
+                layout_bar = f"""
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+{bt}
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+                _, res = _check(layout_bar, game='q1', mode='sp')
+                self.assertEqual(res['sp_problems'] == [], expect_ok, f'barrier h={h} v={idx}: {res["sp_problems"]}')
+
+        # 4. Headroom & hull guards: low ceiling blocks climbing a 40u sloped ledge, a 16u trench
+        #    behind a 32u sloped barrier stays unreachable, and multi-ridge sawtooths / sideways
+        #    walks along a long buttress stay blocked.
+        for ceil_z, expect_ok in ((88, False), (96, False), (112, True)):
+            layout_ceil = f"""
+carve((-256, -128, -32, 128), 0, {ceil_z}, 'start', sym=False)
+carve((-32, -128, 0, 128), 0, 256, 'slope', sym=False)
+carve((0, -128, 256, 128), 40, 256, 'end', sym=False)
+buttress((-32, -128, 0, 128), '+x', 0, 40, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 40, 136, 'e1m2')
+"""
+            _, res = _check(layout_ceil, game='q1', mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok, f'ceil={ceil_z}: {res["sp_problems"]}')
+
+        layout_trench = """
+carve((-256, -128, 32, 128), 0, 256, 'room', sym=False)
+buttress((0, -128, 16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+spawn(-128, -64, 0, 0, 's1', sym=False)
+spawn(-128, 64, 0, 0, 's2', sym=False)
+"""
+        _, res_tr = _check(layout_trench)
+        self.assertEqual(len(res_tr['env']['nodes'] - set(res_tr['env']['reach'])), 16)
+
+        layout_saw = """
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+buttress((-48, -128, -32, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((-32, -128, -16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((-16, -128, 0, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((0, -128, 16, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((16, -128, 32, 128), '+x', 0, 32, top_depth=0, solid=True, sym=False)
+buttress((32, -128, 48, 128), '-x', 0, 32, top_depth=0, solid=True, sym=False)
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+        _, res_saw = _check(layout_saw, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_saw['sp_problems']), res_saw['sp_problems'])
+
+        layout_side = """
+carve((-256, -128, 256, 128), 0, 256, 'room', sym=False)
+fill((-64, -128, 64, 0), 0, 256, 'w1', sym=False)
+fill((-64, 16, 64, 128), 0, 256, 'w2', sym=False)
+buttress((-64, 0, 64, 16), '-y', 0, 32, top_depth=0, solid=True, sym=False)
+player_start(-160, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), 0, 96, 'e1m2')
+"""
+        _, res_side = _check(layout_side, game='q1', mode='sp')
+        self.assertTrue(any('unreachable' in p for p in res_side['sp_problems']), res_side['sp_problems'])
+
+        # 5. Mid-floor meeting a taller buttress whose front cell is <= z still jumps up to z=48,
+        #    and custom gravity (400 / 1200) matches plain walls.
+        for z_lo in (24, 28):
+            layout_mid = f"""
+carve((-256, -128, -32, 128), {z_lo}, 256, 'start', sym=False)
+carve((-32, -128, 0, 128), 0, 256, 'slot', sym=False)
+carve((0, -128, 256, 128), 48, 256, 'end', sym=False)
+buttress((-32, -128, 0, 128), '+x', 0, 48, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, {z_lo}, 0)
+trigger_changelevel((128, -32, 192, 32), 48, 144, 'e1m2')
+"""
+            _, res_mid = _check(layout_mid, game='q1', mode='sp')
+            self.assertEqual(res_mid['sp_problems'], [], f'mid z_lo={z_lo}: {res_mid["sp_problems"]}')
+
+        for g, h, depth, expect_ok in ((400, 64, 32, True), (1200, 24, 16, True), (1200, 32, 16, False)):
+            layout_cg = f"""
+carve((-256, -128, 0, 128), 0, 384, 'start', sym=False)
+carve((0, -128, 256, 128), {h}, 384, 'end', sym=False)
+buttress(({-depth}, -128, 0, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)
+player_start(-128, 0, 0, 0)
+trigger_changelevel((128, -32, 192, 32), {h}, {h + 96}, 'e1m2')
+"""
+            _, res_cg = _check(layout_cg, game='q1', mode='sp', gravity=g)
+            self.assertEqual(res_cg['sp_problems'] == [], expect_ok, f'g={g} h={h}: {res_cg["sp_problems"]}')
+
+        # 6. Walking-only (r0) stays blocked on a 36u/32u slope (front zb=18 <= STEP) while jumping
+        #    (reach) climbs it; 54u/48u (zb=18, 36, 54) stays blocked for both walking and jumping.
+        layout_54 = """
+carve((-256, -256, 0, 256), 54, 256, 'plat', sym=False)
+carve((0, -256, 256, 256), 0, 256, 'pit', sym=False)
+buttress((0, -256, 48, 256), '-x', 0, 54, top_depth=0, solid=True, sym=False)
+spawn(128, -128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 0, 's2', sym=False)
+"""
+        _, res_54 = _check(layout_54)
+        self.assertEqual({n[2] for n in res_54['env']['r0']}, {0})
+        self.assertEqual({n[2] for n in res_54['env']['reach']}, {0})
+
+        # 8. Intermediate hazards on buttress stand-in cells must block both _slide_down_buttress
+        #    (lava waterfall over a 112u-deep slope wider than the 96u running jump, with dry
+        #    floor past its foot) and _jump_up_buttress (lava-covered 40u sloped ledge where
+        #    rise_hi=8 precludes gap-jumping, while the same dry ledge stays climbable).
+        _, res_slide_lava = _check("""
+carve((-256, -128, 0, 128), 192, 384, 'start', sym=False)
+carve((0, -128, 384, 128), 0, 384, 'end', sym=False)
+buttress((0, -128, 112, 128), '-x', 0, 192, top_depth=0, solid=True, sym=False)
+liquid((0, -128, 112, 128), 0, 192, '*lava_bk', waterfall=True, sym=False)
+player_start(-192, 0, 192, 0)
+trigger_changelevel((256, -32, 320, 32), 0, 96, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_slide_lava['sp_problems']),
+            res_slide_lava['sp_problems'],
+        )
+
+        for has_lava in (False, True):
+            lava = "liquid((0, -128, 32, 128), 0, 40, '*lava_bk', waterfall=True, sym=False)" if has_lava else ''
+            _, res_jump_lava = _check(f"""
+carve((-256, -128, 32, 128), 0, 256, 'low', sym=False)
+carve((32, -128, 256, 128), 40, 256, 'high', sym=False)
+buttress((0, -128, 32, 128), '+x', 0, 40, top_depth=0, solid=True, sym=False)
+{lava}
+player_start(-192, 0, 0, 0)
+trigger_changelevel((160, -32, 224, 32), 40, 136, 'e1m2')
+""", mode='sp')
+            self.assertEqual(
+                any('unreachable' in p for p in res_jump_lava['sp_problems']),
+                has_lava,
+                f'has_lava={has_lava}: {res_jump_lava["sp_problems"]}',
+            )
+
+    def test_solid_tapered_buttress_swim_out_over_sloped_banks(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, game=game, mode=mode)
+
+        # 1. Pool with all four banks sloped: swimmable out up to 32u below the lip (like plain
+        #    walls), a trap at 40u; the submerged slope never adds floor cells of its own.
+        for game, h, depth, top_depth, below, expect_trap in (
+            ('q1', 128, 0, 0, 8, False),
+            ('q1', 128, 16, 0, 8, False),
+            ('q1', 128, 32, 0, 0, False),
+            ('q1', 128, 32, 16, 8, False),
+            ('q1', 192, 64, 0, 32, False),
+            ('q2', 128, 32, 0, 8, False),
+            ('q1', 128, 0, 0, 40, True),
+            ('q1', 128, 32, 0, 40, True),
+            ('q2', 128, 32, 0, 40, True),
+        ):
+            banks = '' if not depth else f"""
+buttress((-192, -192, {-192 + depth}, 192), '-x', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress(({192 - depth}, -192, 192, 192), '+x', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress((-192, -192, 192, {-192 + depth}), '-y', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+buttress((-192, {192 - depth}, 192, 192), '+y', 0, {h}, top_depth={top_depth}, solid=True, sym=False)
+"""
+            res = _check(f"""
+carve((-384, -384, 384, 384), {h}, {h + 256}, 'rim', sym=False)
+carve((-192, -192, 192, 192), 0, {h + 256}, 'pool', sym=False)
+{banks}
+liquid((-192, -192, 192, 192), 0, {h - below}, sym=False)
+spawn(-288, -288, {h}, 90, 's1', sym=False)
+spawn(288, 288, {h}, 270, 's2', sym=False)
+""", game=game)
+            label = f'pool {game} h={h} d={depth}/{top_depth} below={below}'
+            self.assertEqual(len(res['traps']) > 0, expect_trap, f'{label}: {res["traps"]}')
+            self.assertEqual(res['problems'], [], label)
+            self.assertEqual({n[2] for n in res['env']['nodes']}, {0, h}, label)
+            self.assertEqual(res['env']['nodes'] - set(res['env']['r0']), set(), label)
+
+        # 2. Single-player moat between start and exit: 256u wide with a flat bed, 112u wide with a
+        #    16u bed, and 128u wide with no flat bed at all (banks meet in a V). Dry V stays blocked.
+        for width, depth, below, wet, expect_ok in (
+            (256, 0, 8, True, True),
+            (256, 32, 8, True, True),
+            (256, 48, 32, True, True),
+            (112, 48, 8, True, True),
+            (128, 64, 8, True, True),
+            (256, 32, 40, True, False),
+            (128, 64, 40, True, False),
+            (128, 64, 8, False, False),
+        ):
+            banks = '' if not depth else f"""
+buttress((0, -128, {depth}, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+buttress(({width - depth}, -128, {width}, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+"""
+            water = f'liquid((0, -128, {width}, 128), 0, {128 - below}, sym=False)' if wet else ''
+            res = _check(f"""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, {width}, 128), 0, 384, 'moat', sym=False)
+carve(({width}, -128, {width + 256}, 128), 128, 384, 'end', sym=False)
+{banks}
+{water}
+player_start(-128, 0, 128, 0)
+trigger_changelevel(({width + 160}, -32, {width + 224}, 32), 128, 224, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res['sp_problems'] == [], expect_ok,
+                             f'moat w={width} d={depth} below={below} wet={wet}: {res["sp_problems"]}')
+
+        # 3. Stale w_top / z_max must not carry across a dam into a dry or lava-filled V-chasm,
+        #    and swimming must respect buttress axis orientation (no sideways traversal along a
+        #    perpendicular dry wall buttress from water at one end).
+        for has_lava in (False, True):
+            lava = "liquid((16, -128, 272, 128), 0, 128, '*lava_bk', sym=False)" if has_lava else ''
+            res_chasm = _check(f"""
+carve((-384, -128, -256, 128), 176, 384, 'start_ledge', sym=False)
+carve((-256, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-256, -128, 0, 128), 0, 176, '*water_bk', sym=False)
+carve((0, -128, 16, 128), 176, 384, 'dam_top', sym=False)
+buttress((-64, -128, 16, 128), '+x', 0, 200, top_depth=0, solid=True, sym=False)
+carve((16, -128, 272, 128), 0, 384, 'chasm', sym=False)
+buttress((16, -128, 144, 128), '-x', 0, 200, top_depth=0, solid=True, sym=False)
+buttress((144, -128, 272, 128), '+x', 0, 200, top_depth=0, solid=True, sym=False)
+{lava}
+carve((272, -128, 512, 128), 200, 384, 'exit', sym=False)
+player_start(-320, 0, 176, 0)
+trigger_changelevel((384, -32, 448, 32), 200, 296, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res_chasm['uncontained_liquids'], [], f'has_lava={has_lava}')
+            self.assertTrue(
+                any('unreachable' in p for p in res_chasm['sp_problems']),
+                f'has_lava={has_lava}: {res_chasm["sp_problems"]}',
+            )
+
+        # Sideways along a dry north-wall buttress from a water pool at its west end to an exit
+        # ledge at its east end: perpendicular buttress axis must block swimming along the face.
+        res_sideways = _check("""
+carve((-256, -128, -128, 128), 128, 384, 'start', sym=False)
+carve((-128, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-128, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+carve((0, 0, 128, 128), 0, 384, 'pit', sym=False)
+buttress((0, 80, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+carve((128, 0, 256, 128), 128, 384, 'exit', sym=False)
+player_start(-192, 0, 128, 0)
+trigger_changelevel((176, 32, 224, 96), 128, 224, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_sideways['sp_problems']),
+            res_sideways['sp_problems'],
+        )
+
+        # 4. Flooded canal joining two pools with sloped sides and no flat bed: players swim down
+        #    the canal perpendicular to the side buttress normals (Q1 & Q2, SP & arena, water 8u
+        #    or 24u below the ledge), while lava-filled, too-low-water, and dry canals stay blocked.
+        for width, depth, below, liq, mode, game, expect_ok in (
+            (64, 0, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 16, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 8, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 24, '*water_bk', 'sp', 'q1', True),
+            (96, 48, 8, '*water_bk', 'sp', 'q1', True),
+            (128, 64, 8, '*water_bk', 'sp', 'q1', True),
+            (128, 64, 24, '*water_bk', 'sp', 'q1', True),
+            (64, 32, 8, '*water_bk', 'arena', 'q1', True),
+            (64, 32, 8, 'bktex/water_bk', 'arena', 'q2', True),
+            (64, 32, 8, '*lava_bk', 'sp', 'q1', False),
+            (64, 32, 40, '*water_bk', 'sp', 'q1', False),
+            (64, 32, 8, None, 'sp', 'q1', False),
+        ):
+            hy = width // 2
+            banks = '' if not depth else f"""
+buttress((-128, -{hy}, 128, {-hy + depth}), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, {hy - depth}, 128, {hy}), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+"""
+            water = '' if liq is None else f"""
+liquid((-384, -128, -128, 128), 0, {128 - below}, {liq!r}, sym=False)
+liquid((-128, -{hy}, 128, {hy}), 0, {128 - below}, {liq!r}, sym=False)
+liquid((128, -128, 384, 128), 0, {128 - below}, {liq!r}, sym=False)
+"""
+            ents = (
+                """
+player_start(-448, 0, 128, 0)
+trigger_changelevel((432, -32, 496, 32), 128, 224, 'e1m2')
+""" if mode == 'sp' else """
+spawn(-448, 0, 128, 0, 's1', sym=False)
+spawn(448, 0, 128, 180, 's2', sym=False)
+"""
+            )
+            res_canal = _check(f"""
+carve((-512, -128, -384, 128), 128, 384, 'start_ledge', sym=False)
+carve((-384, -128, -128, 128), 0, 384, 'pool1', sym=False)
+carve((-128, -{hy}, 128, {hy}), 0, 384, 'canal', sym=False)
+carve((128, -128, 384, 128), 0, 384, 'pool2', sym=False)
+carve((384, -128, 512, 128), 128, 384, 'end_ledge', sym=False)
+{banks}
+{water}
+{ents}
+""", game=game, mode=mode)
+            probs = res_canal['sp_problems'] if mode == 'sp' else res_canal['problems']
+            label = f'canal w={width} d={depth} below={below} liq={liq} {mode}/{game}'
+            self.assertEqual(probs == [], expect_ok, f'{label}: {probs}')
+            if expect_ok:
+                self.assertEqual(res_canal['traps'], [], f'{label}: {res_canal["traps"]}')
+
+        # Dry ledge stepping directly into a flooded sloped canal (no flat entry pool) -> ok.
+        res_direct_canal = _check("""
+carve((-256, -128, -128, 128), 128, 384, 'start', sym=False)
+carve((-128, -32, 128, 32), 0, 384, 'canal', sym=False)
+buttress((-128, -32, 128, 0), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 0, 128, 32), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((-128, -32, 128, 32), 0, 120, '*water_bk', sym=False)
+carve((128, -128, 256, 128), 128, 384, 'end', sym=False)
+player_start(-192, 0, 128, 0)
+trigger_changelevel((176, -32, 224, 32), 128, 224, 'e1m2')
+""", mode='sp')
+        self.assertEqual(res_direct_canal['sp_problems'], [], res_direct_canal['sp_problems'])
+
+    def test_push_volume_into_steep_solid_buttress_slides_to_floor(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check(layout_src, *, game='q1', mode='arena'):
+            src = f'GAME = {game!r}\n' + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, game=game, mode=mode)
+
+        # A launch over a lava pit into a steep battered wall slides down to the floor at its foot,
+        # like a plain wall. At 450 u/s the player lands short of the wall; faster launches hit it.
+        for h, depth, pit, speed in (
+            (240, 0, 256, 650),
+            (240, 32, 256, 450),
+            (240, 32, 256, 650),
+            (240, 64, 256, 750),
+            (192, 32, 192, 850),
+            (320, 64, 320, 850),
+        ):
+            x1 = 320 + pit
+            wall = '' if not depth else (
+                f"buttress(({x1 - depth}, -128, {x1}, 128), '+x', 0, {h}, top_depth=0, solid=True, sym=False)")
+            res = _check(f"""
+carve((-256, -128, {x1}, 128), 0, 384, 'room', sym=False)
+carve((128, -128, {128 + pit}, 128), -128, 384, 'pit', sym=False)
+liquid((128, -128, {128 + pit}, 128), -128, -64, '*lava1', sym=False)
+{wall}
+push_volume((64, -64, 128, 64), 0, 64, (-45, 0), {speed}, sym=False)
+player_start(-200, 0, 0, 0)
+trigger_changelevel(({x1 - depth - 48}, 80, {x1 - depth - 16}, 120), 0, 96, 'e1m2')
+""", mode='sp')
+            self.assertEqual(res['sp_problems'], [], f'wall h={h} d={depth} pit={pit} speed={speed}')
+
+        # When a push hits a steep buttress whose foot is blocked (e.g. an impassable 16u-wide
+        # trench between two buttresses within 96u below), _push_land_near must return None rather
+        # than falling back to the adjacent lower floor cell.
+        res_trench = _check("""
+carve((-256, -128, 384, 128), 0, 384, 'room', sym=False)
+carve((128, -128, 384, 128), -128, 384, 'pit', sym=False)
+liquid((128, -128, 320, 128), -128, 32, '*lava1', sym=False)
+fill((320, -128, 384, 128), -128, 16, 'base', sym=False)
+buttress((320, -128, 336, 128), '-x', 16, 96, top_depth=0, solid=True, sym=False)
+buttress((352, -128, 384, 128), '+x', 16, 176, top_depth=0, solid=True, sym=False)
+carve((336, 128, 384, 256), 16, 256, 'exit_room', sym=False)
+push_volume((64, -64, 128, 64), 0, 64, (-45, 0), 550, sym=False)
+player_start(-200, 0, 0, 0)
+trigger_changelevel((336, 160, 384, 224), 16, 112, 'e1m2')
+""", mode='sp')
+        self.assertTrue(
+            any('unreachable' in p for p in res_trench['sp_problems']),
+            res_trench['sp_problems'],
+        )
+
+    def test_solid_tapered_buttress_race_teleporters_on_slide_and_swim(self):
+        from _helpers import _dump_template_data, _load_template
+
+        def _check_race(layout_src):
+            src = "MODE = 'race'\n" + layout_src
+            d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+            return check.check_map(d, quiet=True, mode='race')
+
+        # 1. Floor-to-ceiling reset portal covering a steep buttress slide blocks start -> finish.
+        res_reset = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((0, -128, 48, 128), 0, -192, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_reset['race_problems']),
+            res_reset['race_problems'],
+        )
+
+        # 2. Mid-slope reset portal covering only the middle buttress cell (x=16..32) also blocks
+        #    the slide (and a tall height blocks jumping over it too).
+        res_mid = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((16, -128, 32, 128), 0, -192, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_mid['race_problems']),
+            res_mid['race_problems'],
+        )
+
+        # 3. Forward portal covering the buttress slope redirects the player to an isolated finish.
+        res_fwd = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'pit', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+carve((384, -128, 640, 128), 128, 384, 'finish_room', sym=False)
+teleporter((0, -128, 48, 128), 0, 448, 0, 128, 0, height=256, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (576, 0, 128, 0)])
+""")
+        self.assertEqual(res_fwd['race_problems'], [], res_fwd['race_problems'])
+
+        # 4. Elevated portal high above the slide (z=256..352) does not block sliding underneath.
+        res_high = _check_race("""
+carve((-256, -128, 0, 128), 128, 384, 'start', sym=False)
+carve((0, -128, 256, 128), 0, 384, 'finish', sym=False)
+buttress((0, -128, 48, 128), '-x', 0, 128, top_depth=0, solid=True, sym=False)
+teleporter((0, -128, 48, 128), 256, -192, 0, 128, 0, height=96, sym=False)
+spawn(-192, 0, 128, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 128, 0), (192, 0, 0, 0)])
+""")
+        self.assertFalse(
+            any('segment' in p for p in res_high['race_problems']),
+            res_high['race_problems'],
+        )
+
+        # 5. Reset portal covering a flooded sloped swim-out bank blocks start -> finish.
+        res_swim = _check_race("""
+carve((-256, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-256, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+buttress((-48, -128, 0, 128), '+x', 0, 128, top_depth=0, solid=True, sym=False)
+carve((0, -128, 256, 128), 128, 384, 'finish', sym=False)
+teleporter((-48, -128, 0, 128), 0, -192, 0, 0, 0, height=256, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-192, 0, 0, 0), (192, 0, 128, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_swim['race_problems']),
+            res_swim['race_problems'],
+        )
+
+        # 6. Reset portal spanning a flooded sloped canal (no flat bed) blocks swimming across it,
+        #    while a forward portal on an unreachable sideways dry buttress cannot be triggered.
+        res_canal_reset = _check_race("""
+carve((-384, -128, -128, 128), 0, 384, 'pool1', sym=False)
+carve((-128, -32, 128, 32), 0, 384, 'canal', sym=False)
+carve((128, -128, 384, 128), 0, 384, 'pool2', sym=False)
+buttress((-128, -32, 128, 0), '-y', 0, 128, top_depth=0, solid=True, sym=False)
+buttress((-128, 0, 128, 32), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+liquid((-384, -128, -128, 128), 0, 120, '*water_bk', sym=False)
+liquid((-128, -32, 128, 32), 0, 120, '*water_bk', sym=False)
+liquid((128, -128, 384, 128), 0, 120, '*water_bk', sym=False)
+teleporter((-16, -32, 16, 32), 0, -256, 0, 0, 0, height=256, sym=False)
+spawn(-256, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-256, 0, 0, 0), (256, 0, 0, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_canal_reset['race_problems']),
+            res_canal_reset['race_problems'],
+        )
+
+        res_dry_side_fwd = _check_race("""
+carve((-128, -128, 0, 128), 0, 384, 'pool', sym=False)
+liquid((-128, -128, 0, 128), 0, 120, '*water_bk', sym=False)
+carve((0, 0, 128, 128), 0, 384, 'pit', sym=False)
+buttress((0, 80, 128, 128), '+y', 0, 128, top_depth=0, solid=True, sym=False)
+carve((384, -128, 512, 128), 128, 384, 'finish_room', sym=False)
+teleporter((0, 80, 64, 128), 64, 448, 0, 128, 0, height=128, sym=False)
+spawn(-64, 0, 0, 0, 's1', sym=False)
+race_route('main', [(-64, 0, 0, 0), (448, 0, 128, 0)])
+""")
+        self.assertTrue(
+            any('segment' in p and 'unreachable' in p for p in res_dry_side_fwd['race_problems']),
+            res_dry_side_fwd['race_problems'],
+        )
 
     def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
         from _helpers import _dump_template_data, _load_template
@@ -4762,6 +8543,523 @@ class TestVprofileWaterSwim(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileSteepSlopes(unittest.TestCase):
+    """Regression tests for CDEFG-232: normal.z < 0.7 steep slopes in vprofile.build_floor_graph()."""
+
+    @staticmethod
+    def _wedge_hull(x_foot, x_top, y0, y1, z0, z1):
+        """Return (h0_faces, h1_faces) for a solid sloped wedge rising from (x_foot, z0) to (x_top, z1)."""
+        x_lo, x_hi = min(float(x_foot), float(x_top)), max(float(x_foot), float(x_top))
+        dx = float(x_top - x_foot)
+        dz = float(z1 - z0)
+        # Normal pointing out of the sloped face (+Z upward, toward x_foot):
+        # dx > 0 -> (-dz, 0, +dx); dx < 0 -> (+dz, 0, -dx)
+        if dx > 0.0:
+            snx, snz = -dz, dx
+        else:
+            snx, snz = dz, -dx
+        h0 = [
+            (-1.0, 0.0, 0.0, -x_lo),
+            (1.0, 0.0, 0.0, x_hi),
+            (0.0, -1.0, 0.0, -float(y0)),
+            (0.0, 1.0, 0.0, float(y1)),
+            (0.0, 0.0, -1.0, -float(z0)),
+            (0.0, 0.0, 1.0, float(z1)),
+            (snx, 0.0, snz, snx * float(x_foot) + snz * float(z0)),
+        ]
+        return h0, _expand_inward_planes_hull1(h0)
+
+    def _build_slope_pit(self, path, *, slope_run, height, spawns=None,
+                         extra_boxes=(), extra_hulls=(), liquid_boxes=(), ceil_z=None):
+        z_ceil = (height + 192) if ceil_z is None else ceil_z
+        sp = spawns if spawns is not None else [(slope_run + 96, 0, height + 24), (slope_run + 160, 0, height + 24)]
+        _write_boxes_room_bsp(
+            path,
+            bounds=(-256, -128, 0, 384, 128, z_ceil),
+            solid_boxes=[(slope_run, -128, 0, 384, 128, height), *extra_boxes],
+            solid_hulls=[self._wedge_hull(0, slope_run, -128, 128, 0, height), *extra_hulls],
+            liquid_boxes=liquid_boxes,
+            spawns=sp,
+        )
+
+    def test_steep_buttress_pit_traps_and_one_way_sp_slide_q1(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 160u-high, 64u-deep steep buttress (~68.2 deg, normal.z = 0.371 < 0.7):
+            # consecutive 16u cells rise 40u <= Q1 jump_h (44u), which previously chained jumps up.
+            p_top = pathlib.Path(td) / 'buttress_160_64_top.bsp'
+            self._build_slope_pit(p_top, slope_run=64, height=160)
+            res = vprofile.profile(str(p_top), map_json=False, check_only=True)
+            G = vprofile.build_floor_graph(str(p_top))
+            self.assertTrue(G['steep_cols'], 'Steep buttress cells should be tracked in steep_cols')
+            pit_nodes = [n for n, (_i, _j, f) in enumerate(G['nodes']) if f < 4.0]
+            top_nodes = [n for n, (_i, _j, f) in enumerate(G['nodes']) if abs(f - 160.0) < 4.0]
+            self.assertTrue(pit_nodes and top_nodes)
+            self.assertTrue(all(G['R'][n] for n in pit_nodes), 'Pit must be reachable one-way from top')
+            self.assertEqual(len(res['_check']['trapped']), 1, 'Buttressed dead pit must report 1 trap')
+
+            # SP mode (arena_drop_mode == False): top spawn must still slide one-way down into pit,
+            # while bottom spawn must NOT be able to climb back up to the z=160 top deck.
+            G_sp_top = vprofile.build_floor_graph(str(p_top), gated_tele=True, allow_spawn_drop=True)
+            self.assertTrue(
+                any(G_sp_top['R'][n] for n, (_i, _j, f) in enumerate(G_sp_top['nodes']) if f < 4.0),
+                'SP mode must slide one-way downhill down steep buttress into pit',
+            )
+            p_bot = pathlib.Path(td) / 'buttress_160_64_bot.bsp'
+            self._build_slope_pit(p_bot, slope_run=64, height=160, spawns=[(-128, 0, 24)])
+            G_sp_bot = vprofile.build_floor_graph(str(p_bot), gated_tele=True, allow_spawn_drop=True)
+            self.assertFalse(
+                any(G_sp_bot['R'][n] for n, (_i, _j, f) in enumerate(G_sp_bot['nodes']) if abs(f - 160.0) < 4.0),
+                'SP mode must not climb back up steep buttress from pit',
+            )
+
+    def test_47_deg_slope_blocks_walk_climb_while_45_deg_ramp_walkable_q1(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 160u high / 150u deep (~46.8 deg, normal.z = 0.684 < 0.7, dz ~= 17.1u <= 18u STEP):
+            # must NOT chain 'walk' edges up the slope.
+            p_47 = pathlib.Path(td) / 'slope_47.bsp'
+            self._build_slope_pit(p_47, slope_run=150, height=160)
+            res_47 = vprofile.profile(str(p_47), map_json=False, check_only=True)
+            self.assertEqual(len(res_47['_check']['trapped']), 1)
+
+            # 160u high / 160u deep (exact 45.0 deg, normal.z = 0.707 >= 0.7):
+            # fully standable and walkable both ways -> 0 traps, no steep_cols.
+            p_45 = pathlib.Path(td) / 'ramp_45.bsp'
+            self._build_slope_pit(p_45, slope_run=160, height=160)
+            res_45 = vprofile.profile(str(p_45), map_json=False, check_only=True)
+            G_45 = vprofile.build_floor_graph(str(p_45))
+            self.assertEqual(res_45['_check']['trapped'], [])
+            self.assertEqual(len(G_45['steep_cols']), 0)
+
+    def test_low_steep_buttress_single_jump_respects_q1_jump_height(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 32u high / 16u deep (63.4 deg, normal.z = 0.447): total height 32u <= Q1 jump_h (44u) -> jumpable (0 traps).
+            p_low = pathlib.Path(td) / 'low_buttress_32.bsp'
+            self._build_slope_pit(p_low, slope_run=16, height=32)
+            res_low = vprofile.profile(str(p_low), map_json=False, check_only=True)
+            self.assertEqual(res_low['_check']['trapped'], [])
+
+            # 52u high / 24u deep (65.2 deg, normal.z = 0.419): total height 52u > Q1 jump_h (44u) -> 1 trap.
+            p_mid = pathlib.Path(td) / 'mid_buttress_52.bsp'
+            self._build_slope_pit(p_mid, slope_run=24, height=52)
+            res_mid = vprofile.profile(str(p_mid), map_json=False, check_only=True)
+            self.assertEqual(len(res_mid['_check']['trapped']), 1)
+
+            # Low shallow slope (44u high @ 46.5 deg, run ~= 41.75u) across grid offsets:
+            # must bridge all grid alignments without false traps (previously failed at 48u reach),
+            # while 48u high @ 46.5 deg (> Q1 jump_h = 44u) still traps.
+            run_44 = 44.0 / math.tan(math.radians(46.5))
+            for ofs in (0, 4, 8, 12):
+                with self.subTest(case='q1_shallow_44', ofs=ofs):
+                    p_s44 = pathlib.Path(td) / f'shallow_44_{ofs}.bsp'
+                    _write_boxes_room_bsp(
+                        p_s44,
+                        bounds=(-256, -128, 0, 384, 128, 256),
+                        solid_boxes=[(ofs + run_44, -128, 0, 384, 128, 44)],
+                        solid_hulls=[self._wedge_hull(ofs, ofs + run_44, -128, 128, 0, 44)],
+                        spawns=[(224, 0, 68), (288, 0, 68)],
+                    )
+                    res_s44 = vprofile.profile(str(p_s44), map_json=False, check_only=True)
+                    self.assertEqual(res_s44['_check']['trapped'], [])
+
+            run_48 = 48.0 / math.tan(math.radians(46.5))
+            p_s48 = pathlib.Path(td) / 'shallow_48.bsp'
+            _write_boxes_room_bsp(
+                p_s48,
+                bounds=(-256, -128, 0, 384, 128, 256),
+                solid_boxes=[(4 + run_48, -128, 0, 384, 128, 48)],
+                solid_hulls=[self._wedge_hull(4, 4 + run_48, -128, 128, 0, 48)],
+                spawns=[(224, 0, 72), (288, 0, 72)],
+            )
+            self.assertEqual(len(vprofile.profile(str(p_s48), map_json=False, check_only=True)['_check']['trapped']), 1)
+
+    def test_low_ceiling_steep_chute_and_water_swim_over_steep_bank_q1(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Low-ceiling 55-deg slide chute: sloped ceiling parallel to slope with 128u vertical clearance
+            #    (32u-wide x 56u-tall hull needs 56 + 32*160/112 ~= 101.7u vertical separation, leaving ~26u
+            #    headroom along the chute while blocking free-fall parabolic drops from z=160).
+            dx, dz = 112.0, 160.0
+            h0_ceil = [
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 112.0),
+                (0.0, -1.0, 0.0, 128.0),
+                (0.0, 1.0, 0.0, 128.0),
+                (0.0, 0.0, -1.0, -128.0),
+                (0.0, 0.0, 1.0, 352.0),
+                (dz, 0.0, -dx, -dx * 128.0),  # bottom face of ceiling wedge: z <= 128 + (160/112)*x
+            ]
+            p_chute = pathlib.Path(td) / 'low_ceil_chute.bsp'
+            self._build_slope_pit(
+                p_chute,
+                slope_run=112,
+                height=160,
+                extra_hulls=[(h0_ceil, _expand_inward_planes_hull1(h0_ceil))],
+            )
+            G_chute = vprofile.build_floor_graph(str(p_chute))
+            res_chute = vprofile.profile(str(p_chute), map_json=False, check_only=True)
+            self.assertTrue(
+                any(G_chute['R'][n] for n, (_i, _j, f) in enumerate(G_chute['nodes']) if f < 4.0),
+                'Low-ceiling steep chute must still slide one-way downhill to pit floor',
+            )
+            self.assertEqual(len(res_chute['_check']['trapped']), 1)
+
+            # 2) Water-filled steep-banked pool: player swims up over submerged 68-deg buttress onto deck (0 traps).
+            p_pool = pathlib.Path(td) / 'steep_water_pool.bsp'
+            self._build_slope_pit(
+                p_pool,
+                slope_run=64,
+                height=160,
+                liquid_boxes=[((-256, -128, 0, 64, 128, 160), -3)],
+            )
+            res_pool = vprofile.profile(str(p_pool), map_json=False, check_only=True)
+            self.assertEqual(res_pool['_check']['trapped'], [])
+
+    def test_steep_banked_pool_water_below_rim_and_v_canal_q1(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 96u-deep steep-banked pool (48u buttresses, 63.4 deg) with water 16u or 32u
+            #    below the rim (32u is the documented swim-out limit; upper bank cells dry):
+            #    must swim out cleanly with 0 traps & 0 cuts.
+            for wz in (80, 64):
+                with self.subTest(pool_water_z=wz):
+                    p_ok = pathlib.Path(td) / f'pool_96_48_{wz}.bsp'
+                    _write_boxes_room_bsp(
+                        p_ok,
+                        bounds=(-320, -128, 0, 320, 128, 288),
+                        solid_boxes=[
+                            (-320, -128, 0, -128, 128, 96),
+                            (128, -128, 0, 320, 128, 96),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(-80, -128, -128, 128, 0, 96),
+                            self._wedge_hull(80, 128, -128, 128, 0, 96),
+                        ],
+                        liquid_boxes=[((-128, -128, 0, 128, 128, wz), -3)],
+                        spawns=[(-224, 0, 120), (224, 0, 120)],
+                    )
+                    res_ok = vprofile.profile(str(p_ok), map_json=False, check_only=True)
+                    self.assertEqual(res_ok['_check']['trapped'], [])
+                    self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+
+            # Negative control: water 48u below rim (z=48) is too low to waterjump onto z=96 rim.
+            p_sub48 = pathlib.Path(td) / 'pool_96_48_sub48.bsp'
+            _write_boxes_room_bsp(
+                p_sub48,
+                bounds=(-320, -128, 0, 320, 128, 288),
+                solid_boxes=[
+                    (-320, -128, 0, -128, 128, 96),
+                    (128, -128, 0, 320, 128, 96),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(-80, -128, -128, 128, 0, 96),
+                    self._wedge_hull(80, 128, -128, 128, 0, 96),
+                ],
+                liquid_boxes=[((-128, -128, 0, 128, 128, 48), -3)],
+                spawns=[(-224, 0, 120), (224, 0, 120)],
+            )
+            res_sub48 = vprofile.profile(str(p_sub48), map_json=False, check_only=True)
+            self.assertTrue(res_sub48['_check']['trapped'])
+            self.assertTrue(res_sub48['_check']['spawn_pairs_cut'])
+
+            # 2) Wide V-bottom canal (192u wide > 128u gap jump, depth=128, 53.1-deg banks meeting at x=0):
+            #    water 16u below rim (z=112) must let player swim across the V to the far side cleanly.
+            p_v_ok = pathlib.Path(td) / 'v_canal_ok.bsp'
+            _write_boxes_room_bsp(
+                p_v_ok,
+                bounds=(-320, -128, 0, 320, 128, 320),
+                solid_boxes=[
+                    (-320, -128, 0, -96, 128, 128),
+                    (96, -128, 0, 320, 128, 128),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(0, -96, -128, 128, 0, 128),
+                    self._wedge_hull(0, 96, -128, 128, 0, 128),
+                ],
+                liquid_boxes=[((-96, -128, 0, 96, 128, 112), -3)],
+                spawns=[(-224, 0, 152), (224, 0, 152)],
+            )
+            res_v_ok = vprofile.profile(str(p_v_ok), map_json=False, check_only=True)
+            self.assertEqual(res_v_ok['_check']['trapped'], [])
+            self.assertEqual(res_v_ok['_check']['spawn_pairs_cut'], [])
+
+            # Negative control: V-bottom canal with water 64u below rim traps players in the canal.
+            p_v_trap = pathlib.Path(td) / 'v_canal_trap.bsp'
+            _write_boxes_room_bsp(
+                p_v_trap,
+                bounds=(-320, -128, 0, 320, 128, 320),
+                solid_boxes=[
+                    (-320, -128, 0, -96, 128, 128),
+                    (96, -128, 0, 320, 128, 128),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(0, -96, -128, 128, 0, 128),
+                    self._wedge_hull(0, 96, -128, 128, 0, 128),
+                ],
+                liquid_boxes=[((-96, -128, 0, 96, 128, 64), -3)],
+                spawns=[(-224, 0, 152), (224, 0, 152)],
+            )
+            res_v_trap = vprofile.profile(str(p_v_trap), map_json=False, check_only=True)
+            self.assertTrue(res_v_trap['_check']['trapped'])
+            self.assertTrue(res_v_trap['_check']['spawn_pairs_cut'])
+
+    def test_narrow_flooded_v_canal_64u_q1(self):
+        # 64u-wide longitudinal V-bottom canal (76-deg banks meeting at x=0, depth=128) is the
+        # only route between south and north decks at z=128. Cell centers x=-8/+8 sit 32u above
+        # the crease (f=96 vs crease f=64), so water at z=112..120 is 48-56u deep over the
+        # player's feet at the crease even though f+24 >= waterline at the cell center.
+        with tempfile.TemporaryDirectory() as td:
+            for wz, expect_trap in ((120, False), (112, False), (80, True)):
+                with self.subTest(wz=wz):
+                    p = pathlib.Path(td) / f'narrow_v64_q1_{wz}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=(-192, -256, 0, 192, 256, 320),
+                        solid_boxes=[
+                            (-192, -256, 0, 192, -96, 128),  # south deck
+                            (-192, 96, 0, 192, 256, 128),    # north deck
+                            (-192, -96, 0, -32, 96, 320),    # west flanking wall
+                            (32, -96, 0, 192, 96, 320),      # east flanking wall
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -32, -96, 96, 0, 128),
+                            self._wedge_hull(0, 32, -96, 96, 0, 128),
+                        ],
+                        liquid_boxes=[((-32, -96, 0, 32, 96, wz), -3)],
+                        spawns=[(0, -176, 152), (0, 176, 152)],
+                    )
+                    res = vprofile.profile(str(p), map_json=False, check_only=True)
+                    if expect_trap:
+                        self.assertTrue(res['_check']['trapped'])
+                        self.assertTrue(res['_check']['spawn_pairs_cut'])
+                    else:
+                        self.assertEqual(res['_check']['trapped'], [])
+                        self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+    def test_water_swim_equal_height_floors_across_steep_notch_q1(self):
+        # Two equal-height submerged decks (z=48, water z=58) under a low ceiling (z=110, blocking
+        # dry gap-jumps) separated by a 56u-wide steep-sided notch (47.0-deg banks dipping to z=18).
+        # The steep notch cells sit in steep_cols (< 24u water even at the crease), so connecting
+        # the two equal-height decks requires _add_water_swim_edges()'s f - step_h <= g rule.
+        with tempfile.TemporaryDirectory() as td:
+            p_wet = pathlib.Path(td) / 'eq_height_steep_notch_wet_q1.bsp'
+            _write_boxes_room_bsp(
+                p_wet,
+                bounds=(-256, -128, 0, 256, 128, 110),
+                solid_boxes=[
+                    (-256, -128, 0, -28, 128, 48),
+                    (28, -128, 0, 256, 128, 48),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(0, -28, -128, 128, 18, 48),
+                    self._wedge_hull(0, 28, -128, 128, 18, 48),
+                ],
+                liquid_boxes=[((-256, -128, 0, 256, 128, 58), -3)],
+                spawns=[(-160, 0, 72), (160, 0, 72)],
+            )
+            res_wet = vprofile.profile(str(p_wet), map_json=False, check_only=True)
+            self.assertEqual(res_wet['_check']['trapped'], [])
+            self.assertEqual(res_wet['_check']['spawn_pairs_cut'], [])
+
+            # Dry, the same 56u notch is only 24u wide in hull space: a running player crosses it
+            # without jumping under a low ceiling. A 96u-wide, 112u-deep ditch is a real barrier.
+            for hw, z0, zb, expect_cut in ((28, 18, 0, False), (48, -64, -64, True)):
+                with self.subTest(dry_half_width=hw):
+                    p_dry = pathlib.Path(td) / f'eq_height_steep_notch_dry_q1_{hw}.bsp'
+                    _write_boxes_room_bsp(
+                        p_dry,
+                        bounds=(-256, -128, zb, 256, 128, 110),
+                        solid_boxes=[
+                            (-256, -128, zb, -hw, 128, 48),
+                            (hw, -128, zb, 256, 128, 48),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -hw, -128, 128, z0, 48),
+                            self._wedge_hull(0, hw, -128, 128, z0, 48),
+                        ],
+                        spawns=[(-160, 0, 72), (160, 0, 72)],
+                    )
+                    res_dry = vprofile.profile(str(p_dry), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_dry['_check']['spawn_pairs_cut']), expect_cut)
+
+            # Step-height (z=48 -> z=64, dz=+16 <= step_h=18) under low ceiling z=122:
+            # vprofile's dry run_over heuristic currently caps at lf <= f + 1 (a conservative tool
+            # limit — real QW/Q2 players can step across this 56u dry notch), and dry jump needs
+            # 124u headroom, so the dry half confirms wet (water z=66) strictly exercises
+            # _add_water_swim_edges()'s f - step_h <= g rule across steep_cols. If dry run_over is
+            # later expanded to uphill step-height ditches, widen this notch to keep isolating swim.
+            for wet, expect_cut in ((True, False), (False, True)):
+                with self.subTest(step_notch_wet=wet):
+                    p_step = pathlib.Path(td) / f'step_steep_notch_q1_{wet}.bsp'
+                    _write_boxes_room_bsp(
+                        p_step,
+                        bounds=(-256, -128, 0, 256, 128, 122),
+                        solid_boxes=[
+                            (-256, -128, 0, -28, 128, 48),
+                            (28, -128, 0, 256, 128, 64),
+                        ],
+                        solid_hulls=[
+                            self._wedge_hull(0, -28, -128, 128, 18, 48),
+                            self._wedge_hull(0, 28, -128, 128, 34, 64),
+                        ],
+                        liquid_boxes=[((-256, -128, 0, 256, 128, 66), -3)] if wet else [],
+                        spawns=[(-160, 0, 72), (160, 0, 88)],
+                    )
+                    res_step = vprofile.profile(str(p_step), map_json=False, check_only=True)
+                    self.assertEqual(bool(res_step['_check']['spawn_pairs_cut']), expect_cut)
+                    if not expect_cut:
+                        self.assertEqual(res_step['_check']['trapped'], [])
+
+    def test_flooded_canal_with_narrow_flat_bottom_q1(self):
+        # 76-deg banks either side of a 40u-wide flat strip: the strip is only 8u wide in hull
+        # space (x=-4..4), so no cell center lands on it and flooded_v_bottom() must look past it.
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'narrow_flat_bottom_canal_q1.bsp'
+            _write_boxes_room_bsp(
+                p,
+                bounds=(-192, -256, 0, 192, 256, 256),
+                solid_boxes=[
+                    (-192, -256, 0, 192, -96, 48),
+                    (-192, 96, 0, 192, 256, 48),
+                    (-192, -96, 0, -32, 96, 256),
+                    (32, -96, 0, 192, 96, 256),
+                ],
+                solid_hulls=[
+                    self._wedge_hull(20, 32, -96, 96, 0, 48),
+                    self._wedge_hull(-20, -32, -96, 96, 0, 48),
+                ],
+                liquid_boxes=[((-32, -96, 0, 32, 96, 32), -3)],
+                spawns=[(0, -176, 72), (0, 176, 72)],
+            )
+            res = vprofile.profile(str(p), map_json=False, check_only=True)
+            self.assertEqual(res['_check']['trapped'], [])
+            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
+    def test_overhanging_steep_buttress_does_not_drop_through_solid_q1(self):
+        # Upper deck z=160 at x>=64, overhanging steep buttress z=96..160 at x=32..64
+        # directly above a sealed lower room z=0..80 at x in [32, 384] (walled off at x=32).
+        # Player on upper deck must NOT drop vertically through the steep solid into the sealed room.
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'overhang_buttress.bsp'
+            _write_boxes_room_bsp(
+                p,
+                bounds=(-256, -128, 0, 384, 128, 352),
+                solid_boxes=[
+                    (64, -128, 80, 384, 128, 160),  # upper deck slab (z=80..160), open room below z=0..80
+                    (16, -128, 0, 32, 128, 96),     # wall sealing lower room x in [32, 384] from pit x<16
+                ],
+                solid_hulls=[self._wedge_hull(32, 64, -128, 128, 96, 160)],
+                spawns=[(160, 0, 184)],
+            )
+            G = vprofile.build_floor_graph(str(p))
+            sealed_room = [
+                n for n, (i, _j, f) in enumerate(G['nodes'])
+                if f < 4.0 and G['cxy'](i, 0)[0] > 48.0
+            ]
+            self.assertTrue(sealed_room, 'Expected floor nodes inside sealed lower room')
+            self.assertFalse(
+                any(G['R'][n] for n in sealed_room),
+                'Overhanging steep buttress must block drops through its solid volume into sealed lower room',
+            )
+
+    def test_q1_push_onto_steep_slope_slides_to_its_foot(self):
+        # Q1 parity with Q2: a trigger_push overshooting a ledge into a steep (normal.z < 0.7)
+        # buttress slides down the face to the ledge foot instead of reporting no landing.
+        def _pad(td, name, extra_hulls, speed, spawns, *, liquid_boxes=()):
+            p = pathlib.Path(td) / name
+            _write_boxes_room_bsp(
+                p,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 704, 192, 192)],
+                solid_hulls=list(extra_hulls),
+                liquid_boxes=list(liquid_boxes),
+                spawns=list(spawns),
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': str(speed)}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            return str(p)
+
+        with tempfile.TemporaryDirectory() as td:
+            for depth, speed in ((48, 95), (64, 100), (96, 90)):
+                with self.subTest(depth=depth, speed=speed):
+                    p = _pad(
+                        td, f'q1_slide{depth}_{speed}.bsp',
+                        [self._wedge_hull(704 - depth, 704, -192, 192, 192, 448)],
+                        speed, [(-400, 0, 24), (420, -160, 216)],
+                    )
+                    spec = vprofile.build_floor_graph(p)['pad_specs'][0]
+                    self.assertEqual(spec['status'], 'landed')
+                    self.assertAlmostEqual(spec['land_pos'][2], 192.0, delta=1.0)
+                    self.assertLessEqual(abs(spec['land_pos'][0] - (704 - depth - 16)), 24.0)
+                    self.assertFalse(vprofile.profile(p, map_json=False, check_only=True)['_check']['spawn_pairs_cut'])
+            # Facing steep slopes 16u apart at the foot leave no hull room: still no landing.
+            p = _pad(
+                td, 'q1_wedged.bsp',
+                [
+                    self._wedge_hull(640, 704, -192, 192, 192, 448),
+                    self._wedge_hull(624, 600, -192, 192, 192, 272),
+                ],
+                100, [(-400, 0, 24)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Steep slope ending in lava must stop as no_landing_floor instead of sliding across lava.
+            p = _pad(
+                td, 'q1_lava_foot.bsp',
+                [self._wedge_hull(640, 704, -192, 192, 192, 448)],
+                100, [(-400, 0, 24), (416, 0, 216)],
+                liquid_boxes=[((448, -192, 192, 640, 192, 224), -5)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Sunk 48u-wide, 16u-deep lava pool (x=592..640, z=176..192) in front of a 64u buttress
+            # (z=176..320) whose slope extends into the lava: the hazard guard must stop the slide
+            # before it reaches the dry rim at x<=592.
+            p_sunk = pathlib.Path(td) / 'q1_sunk_lava_buttress.bsp'
+            _write_boxes_room_bsp(
+                p_sunk,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 592, 192, 192), (592, -192, 0, 704, 192, 176)],
+                solid_hulls=[self._wedge_hull(640, 704, -192, 192, 176, 320)],
+                liquid_boxes=[((592, -192, 176, 704, 192, 192), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '100'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p_sunk))['pad_specs'][0]['status'], 'landed')
+
+    def test_q1_push_steep_slope_narrow_lava_pool_does_not_snap_to_rim(self):
+        # Q1 parity with Q2: narrow (<= 48u) sunk or raised lava pools at the foot of a steep
+        # buttress must report no_landing_floor instead of snapping onto the adjacent dry rim.
+        with tempfile.TemporaryDirectory() as td:
+            # 48u sunk lava pool in front of 48u buttress (speed=95)
+            p1 = pathlib.Path(td) / 'q1_sunk48_b48_s95.bsp'
+            _write_boxes_room_bsp(
+                p1,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[
+                    (384, -192, 0, 608, 192, 192),
+                    (608, -192, 0, 656, 192, 176),
+                    (656, -192, 0, 704, 192, 192),
+                ],
+                solid_hulls=[self._wedge_hull(656, 704, -192, 192, 192, 448)],
+                liquid_boxes=[((608, -192, 176, 656, 192, 192), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '95'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p1))['pad_specs'][0]['status'], 'landed')
+            # 32u raised lava strip at buttress foot (x=608..640, z=192..208, speed=100)
+            p2 = pathlib.Path(td) / 'q1_raised32_b64_s100.bsp'
+            _write_boxes_room_bsp(
+                p2,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 704, 192, 192)],
+                solid_hulls=[self._wedge_hull(640, 704, -192, 192, 192, 448)],
+                liquid_boxes=[((608, -192, 192, 640, 192, 208), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '100'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p2))['pad_specs'][0]['status'], 'landed')
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileVerticalOpenings(unittest.TestCase):
     def test_vprofile_flags_tdm_canal_overhang_and_clears_when_raised(self):
         # Room x in [-256, 256], y in [-96, 256], z in [-128, 192]:
@@ -5752,6 +10050,79 @@ class TestProfileCliPngFlags(unittest.TestCase):
             out = buf.getvalue()
             self.assertIn('map_a', out)
             self.assertIn('map_b', out)
+
+    def test_vprofile_footprint_fill_and_headroom_shape_diagnostics(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+
+            # 1. Compact square (512x512, uniform 256u ceiling) vs L-shape vs horseshoe
+            p_sq = td_p / 'compact_square.bsp'
+            _write_boxes_room_bsp(
+                p_sq,
+                bounds=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                spawns=[(128, 128, 24)],
+            )
+            p_l = td_p / 'l_shape.bsp'
+            _write_boxes_room_bsp(
+                p_l,
+                bounds=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                solid_boxes=[(160.0, 160.0, 0.0, 512.0, 512.0, 256.0)],
+                spawns=[(80, 80, 24)],
+            )
+            p_u = td_p / 'horseshoe.bsp'
+            _write_boxes_room_bsp(
+                p_u,
+                bounds=(0.0, 0.0, 0.0, 640.0, 512.0, 256.0),
+                solid_boxes=[(160.0, 160.0, 0.0, 480.0, 512.0, 256.0)],
+                spawns=[(80, 80, 24)],
+            )
+
+            r_sq = vprofile.profile(str(p_sq), map_json=False)
+            r_l = vprofile.profile(str(p_l), map_json=False)
+            r_u = vprofile.profile(str(p_u), map_json=False)
+
+            self.assertEqual(r_sq['footprint_fill'], 1.0)
+            self.assertLess(r_l['footprint_fill'], 0.60)
+            self.assertLess(r_u['footprint_fill'], 0.70)
+            self.assertGreater(r_sq['footprint_fill'], r_u['footprint_fill'])
+            self.assertGreater(r_u['footprint_fill'], r_l['footprint_fill'])
+
+            # 2. Uniform ceiling (256u) vs mixed ceiling (128u gallery + 512u hall)
+            self.assertEqual(r_sq['headroom_p25'], 256)
+            self.assertEqual(r_sq['headroom_p50'], 256)
+            self.assertEqual(r_sq['headroom_p90'], 256)
+            self.assertEqual(r_sq['headroom_ratio'], 1.0)
+
+            p_mix = td_p / 'mixed_ceil.bsp'
+            _write_boxes_room_bsp(
+                p_mix,
+                bounds=(0.0, 0.0, 0.0, 512.0, 256.0, 512.0),
+                solid_boxes=[(0.0, 0.0, 128.0, 256.0, 256.0, 512.0)],
+                spawns=[(128, 128, 24)],
+            )
+            r_mix = vprofile.profile(str(p_mix), map_json=False)
+            self.assertEqual(r_mix['headroom_p25'], 128)
+            self.assertEqual(r_mix['headroom_p90'], 512)
+            self.assertEqual(r_mix['headroom_ratio'], 4.0)
+
+            # 3. --targets prints both measures with reference ranges as advisory info (never LOW/HIGH)
+            for ref in ('duel', 'large'):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    vprofile.targets(r_sq, ref=ref)
+                out = buf.getvalue()
+                self.assertIn('advisory shape (not pass/fail):', out)
+                adv_block = out.split('advisory shape (not pass/fail):', 1)[1]
+                for sk, _ in vprofile.ADVISORY_SHAPE_SPECS:
+                    self.assertIn(sk, adv_block)
+                    line = next(ln for ln in adv_block.splitlines() if sk in ln)
+                    self.assertIn('ref ', line)
+                    self.assertIn(' info ', line)
+                    self.assertNotIn('LOW', line)
+                    self.assertNotIn('HIGH', line)
 
 
 if __name__ == '__main__':

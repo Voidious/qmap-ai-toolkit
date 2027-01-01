@@ -951,30 +951,30 @@ def _cluster_cells(indices, nodes_reach, min_cells=8):
 REFERENCE_DUEL = {
     'sightline_3d_p90':           (936,   1236,  1550,  'down', '90th-pct 3D combat sightline (u)'),
     'sightline_3d_max':           (1176,  1585,  2000,  'down', 'longest 3D combat sightline (u)'),
-    'exposure_p90':               (0.246, 0.322, 0.420, 'down', '90th-pct visible-floor exposure share'),
+    'exposure_p90':               (0.246, 0.312, 0.420, 'down', '90th-pct visible-floor exposure share'),
     'overlooked_by_area_k_p90':   (89.3,  177.5, 240.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
-    'overlook_net_p05':           (-0.129, -0.072, -0.180, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
-    'overlook_net_p95':           (0.099, 0.134, 0.200, 'down', '95th-pct overlook asymmetry (perch tail)'),
+    'overlook_net_p05':           (-0.127, -0.072, -0.180, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
+    'overlook_net_p95':           (0.099, 0.135, 0.200, 'down', '95th-pct overlook asymmetry (perch tail)'),
     'killbox_share':              (0.061, 0.211, 0.300, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
-    'perch_share':                (0.040, 0.074, 0.140, 'down', 'floor share on uncountered perches'),
-    'disengage_p50_s':            (0.37,  0.50,  0.70,  'down', 'median disengage time to cover (s)'),
-    'disengage_p90_s':            (0.89,  1.25,  1.70,  'down', '90th-pct disengage time to cover (s)'),
+    'perch_share':                (0.036, 0.074, 0.140, 'down', 'floor share on uncountered perches'),
+    'disengage_p50_s':            (0.40,  0.49,  0.70,  'down', 'median disengage time to cover (s)'),
+    'disengage_p90_s':            (0.89,  1.24,  1.70,  'down', '90th-pct disengage time to cover (s)'),
     'disengage_overlooked_p90_s': (0.84,  1.16,  1.55,  'down', '90th-pct disengage from overlooked floor (s)'),
 }
 
 # Ten larger QW classics (skull, bravado, spinev2, ultrav, schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2).
 REFERENCE_LARGE = {
-    'sightline_3d_p90':           (979,   1310,  1700,  'down', '90th-pct 3D combat sightline (u)'),
+    'sightline_3d_p90':           (978,   1310,  1700,  'down', '90th-pct 3D combat sightline (u)'),
     'sightline_3d_max':           (1298,  1888,  2400,  'down', 'longest 3D combat sightline (u)'),
-    'exposure_p90':               (0.095, 0.302, 0.400, 'down', '90th-pct visible-floor exposure share'),
-    'overlooked_by_area_k_p90':   (65.0,  194.1, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
+    'exposure_p90':               (0.094, 0.302, 0.400, 'down', '90th-pct visible-floor exposure share'),
+    'overlooked_by_area_k_p90':   (62.5,  194.1, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
     'overlook_net_p05':           (-0.105, -0.022, -0.160, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
     'overlook_net_p95':           (0.027, 0.148, 0.220, 'down', '95th-pct overlook asymmetry (perch tail)'),
-    'killbox_share':              (0.026, 0.295, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
+    'killbox_share':              (0.018, 0.295, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
-    'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
-    'disengage_p90_s':            (0.91,  1.35,  1.95,  'down', '90th-pct disengage time to cover (s)'),
-    'disengage_overlooked_p90_s': (0.72,  1.27,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'disengage_p50_s':            (0.37,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
+    'disengage_p90_s':            (0.91,  1.36,  1.95,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.72,  1.09,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
 }
 
 REFERENCE_ALL = {
@@ -992,8 +992,8 @@ REFERENCE_ALL = {
 # Exact worst single-hotspot ceilings across each classic reference pool (matching the
 # per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
 # emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
-_HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=386.0, pc_overlooks_share=0.288)
-_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=251.1, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
+_HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=370.7, pc_overlooks_share=0.274)
+_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=251.1, kb_area_k=429.8, pc_overlooks_k=598.5, pc_overlooks_share=0.253)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,
@@ -2291,4 +2291,5 @@ numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':
+    numba_cache.canonicalize_main_module(globals())
     sys.exit(main())

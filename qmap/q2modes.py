@@ -126,7 +126,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 200,
         'spawn_median_spacing_u': (900, 1250),
         'area_k': (1700, 3600),
-        'travel_median_u': (1200, 1650),
+        'travel_median_u': (1200, 1800),
         'special_entities': 'None (vanilla info_player_deathmatch, info_player_start, info_player_intermission)',
     },
     'ffa': {
@@ -140,7 +140,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 200,
         'spawn_median_spacing_u': (800, 1250),
         'area_k': (1350, 3600),
-        'travel_median_u': (880, 1650),
+        'travel_median_u': (880, 1800),
         'special_entities': 'None (vanilla info_player_deathmatch, info_player_start, info_player_intermission)',
     },
     'ra2': {
@@ -182,7 +182,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 256,
         'spawn_median_spacing_u': (900, 1350),
         'area_k': (1700, 3600),
-        'travel_median_u': (1150, 1650),
+        'travel_median_u': (1150, 1800),
         'special_entities': 'Vanilla spawns (optional info_player_team1/2 fallback); needs >=64u thaw space (50u melee thaw) and non-sky grapple anchors within 1000u',
     },
 }
@@ -1216,4 +1216,6 @@ if HAS_NUMBA:
 
 
 if __name__ == '__main__':
+    if HAS_NUMBA:
+        numba_cache.canonicalize_main_module(globals())
     sys.exit(main())

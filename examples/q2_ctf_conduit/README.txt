@@ -16,8 +16,8 @@ REBUILD (byte-identical .map verified)
 
 DESIGN (deliberately compact mirror-symmetric 3-lane 4v4-6v6 Q2 CTF)
   - Intentionally more compact than stock q2ctf1-q2ctf5 in q2_ctf_refs.json
-    (11.8s walk / 11.4s grapple flag run and 1,548u median travel vs. 19.1-28.8s
-    walk and 2,213-3,190u median travel on q2ctf1-q2ctf5) to favor brisk 4v4-6v6
+    (11.8s walk / 11.4s grapple flag run and 1,548u median travel vs. 19.1-28.9s
+    walk and 2,280-3,166u median travel on q2ctf1-q2ctf5) to favor brisk 4v4-6v6
     pacing while testing full 3-lane route independence; adjust length after
     in-client playtesting if slower flag runs are preferred.
   - Three completely separate, solid-walled midfield lanes across x = 0 so no

@@ -916,8 +916,13 @@ def detail_pieces():
                             continue
                         n = max(lst, key=lambda n: min(n['c'], b) - max(n['f'], a))
                         t = textures(m, n['th'], None)[2]
-                        yo = ZONE_FLOOR.get(n['th'], 0) if m == 'ledge' else b
-                        faces.append((t, yo % 128))
+                        if m == 'ledge':
+                            yo = ZONE_FLOOR.get(n['th'], 0) % 128
+                        elif m == 'rail':
+                            yo = a % PERIOD['base']
+                        else:
+                            yo = b % 128
+                        faces.append((t, yo))
                     yield (i, j, a, b, m, textures(m, ztop or zside, None)[0],
                            textures(m, zbot or zside, None)[1], faces)
                     continue
@@ -1298,7 +1303,8 @@ def detail_pieces():
                   sface((0, 0, 1), (P[0][0], P[0][1], zb), top_tex, 0, 0)]
             for (ax, ay), n_, U, ni, uv_spec in faces_:
                 if kind is not None:
-                    tex, voff = textures(kind, (ni or {'th': tht})['th'], None)[2], z1 % 128
+                    tex = textures(kind, (ni or {'th': tht})['th'], None)[2]
+                    voff = z0 % PERIOD['base'] if kind == 'rail' else z1 % 128
                 elif ni is None or not (ni['f'] <= mid < ni['c']):
                     th2 = (ni or {'th': tht})['th']
                     tex, voff = textures('wall', th2, 'wall')[2], wall_anchor(th2) % WALL_PERIOD.get(zone(th2), 128)
@@ -2929,6 +2935,9 @@ def dump_data(path=None):
     lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
     if lmeta:
         payload['liquid_meta'] = lmeta
+    pmeta = {str(k): v for k, v in (PUSH_META.items() if 'PUSH_META' in globals() else ())}
+    if pmeta:
+        payload['push_meta'] = pmeta
     if q2:
         if pstart is not None:
             sx, sy, sz, sang = pstart[:4]
