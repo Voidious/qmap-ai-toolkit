@@ -5934,8 +5934,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         # Came down on a steep (normal.z < 0.7) slope with no floor in reach: slide
                         # down its face to the foot (matching check.py's _push_land_near()).
                         n_st = _trace_hit_normal(pos[0], pos[1], pos[2], nxt[0], nxt[1], nxt[2])
-                        if n_st is not None and n_st[2] >= trace.FLOOR_NORMAL_Z:
-                            break
                         if n_st is None or n_st[2] <= 0.0:
                             if n_st is not None:
                                 v = v - 1.01 * min(0.0, float(v @ n_st)) * n_st

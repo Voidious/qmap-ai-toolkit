@@ -353,6 +353,24 @@ class TestVprofileQ2(unittest.TestCase):
                 _solid(512, -192, 192, 560, 192, 224, contents=trace.CONTENTS_LAVA),
             ], 82, ('-400 0 24', '416 0 216'))
             self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Sunk 48u-wide, 16u-deep lava pool (x=592..640, z=176..192) in front of a 64u buttress
+            # (z=176..320) whose slope extends into the lava: the player enters lava while still on the
+            # steep face, so the hazard guard must stop the slide before reaching the dry rim at x<=592.
+            sunk_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '-400 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '420 0 216'},
+                {'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '100'},
+            ]
+            sunk_world = _room_shell(-512, -192, 0, 704, 192, 768) + [
+                _solid(384, -192, 0, 592, 192, 192),
+                _solid(592, -192, 0, 704, 192, 176),
+                _solid(592, -192, 176, 704, 192, 192, contents=trace.CONTENTS_LAVA),
+                _slope(640, 704, 176, 320),
+            ]
+            p = str(_write_q2_bsp(td, 'sunk_lava_buttress.bsp', sunk_world, sunk_ents,
+                                  submodels=[[_solid(-64, -32, 0, 0, 32, 16)]]))
+            self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
 
     def test_q2_high_placed_item_drops_to_floor(self):
         # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.

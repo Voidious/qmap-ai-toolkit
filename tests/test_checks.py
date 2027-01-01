@@ -9007,6 +9007,21 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                 liquid_boxes=[((448, -192, 192, 640, 192, 224), -5)],
             )
             self.assertNotEqual(vprofile.build_floor_graph(p)['pad_specs'][0]['status'], 'landed')
+            # Sunk 48u-wide, 16u-deep lava pool (x=592..640, z=176..192) in front of a 64u buttress
+            # (z=176..320) whose slope extends into the lava: the hazard guard must stop the slide
+            # before it reaches the dry rim at x<=592.
+            p_sunk = pathlib.Path(td) / 'q1_sunk_lava_buttress.bsp'
+            _write_boxes_room_bsp(
+                p_sunk,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 592, 192, 192), (592, -192, 0, 704, 192, 176)],
+                solid_hulls=[self._wedge_hull(640, 704, -192, 192, 176, 320)],
+                liquid_boxes=[((592, -192, 176, 704, 192, 192), -5)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '100'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertNotEqual(vprofile.build_floor_graph(str(p_sunk))['pad_specs'][0]['status'], 'landed')
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
