@@ -2005,6 +2005,11 @@ def format_report(res):
                 f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100*pc['max_overlooks']))}% floor, "
                 f"counter-overlook {int(round(100*pc['mean_overlooked_by']))}%)"
             )
+    if not res.get('ref_calibrated', True):
+        lines.append(
+            f"   note: --ref {res['ref']} is a {'QW' if is_q2 else 'Q2'} pool, so these band grades are not "
+            f"calibrated for this {'Q2' if is_q2 else 'QW'} map"
+        )
     if res['warnings']:
         lines.append("   WARNINGS:")
         for w in res['warnings']:
@@ -2027,6 +2032,11 @@ def format_diff_report(diff):
         f"killboxes: {diff['before_killboxes']} -> {diff['after_killboxes']} | "
         f"perches: {diff['before_perches']} -> {diff['after_perches']}",
     ])
+    if not diff.get('ref_calibrated', True):
+        lines.append(
+            f"   note: --ref {diff['ref']} is a {'QW' if is_q2 else 'Q2'} pool, so these band grades are not "
+            f"calibrated for this {'Q2' if is_q2 else 'QW'} map"
+        )
     metric_keys = list(ref_table.keys()) + (
         ['rail_sightline_share']
         if 'rail_sightline_share' in diff['deltas'] and 'rail_sightline_share' not in ref_table

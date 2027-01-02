@@ -455,6 +455,20 @@ class TestCombatProfileQ2(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn('auto-selected --ref q2duel', q2auto_buf.getvalue())
 
+            # A QW pool on a Q2 map (single and --diff) is graded, but flagged as uncalibrated
+            qw_ref_buf = io.StringIO()
+            with redirect_stdout(qw_ref_buf):
+                rc = combatprofile.main([str(b1), '--ref', 'duel'])
+            self.assertEqual(rc, 0)
+            self.assertIn('not calibrated for this Q2 map', qw_ref_buf.getvalue())
+            self.assertNotIn('not calibrated for this', q2dm_buf.getvalue())
+
+            q2_mismatched_diff_buf = io.StringIO()
+            with redirect_stdout(q2_mismatched_diff_buf):
+                rc = combatprofile.main(['--diff', str(b1), str(b2), '--ref', 'duel'])
+            self.assertEqual(rc, 0)
+            self.assertIn('not calibrated for this Q2 map', q2_mismatched_diff_buf.getvalue())
+
             # CLI overrides for --exposure-cut-ratio and --shelter-max-sightline
             override_json = Path(td) / 'combat_q2_override.json'
             obuf = io.StringIO()
@@ -499,9 +513,14 @@ class TestCombatProfileQ2(unittest.TestCase):
             if HAS_MATPLOTLIB:
                 self.assertTrue(diff_png.read_bytes().startswith(b'\x89PNG'))
 
-            # Cross-game diff refused cleanly
+            # Cross-game diff refused cleanly, and Q2 pool on a QW map prints uncalibrated note
             q1_bsp = Path(td) / 'q1.bsp'
             _write_synthetic_arena_bsp(q1_bsp, with_balcony=False)
+            q1_with_q2ref_buf = io.StringIO()
+            with redirect_stdout(q1_with_q2ref_buf):
+                rc = combatprofile.main([str(q1_bsp), '--ref', 'q2duel'])
+            self.assertEqual(rc, 0)
+            self.assertIn('not calibrated for this QW map', q1_with_q2ref_buf.getvalue())
             with self.assertRaisesRegex(ValueError, 'matching games'):
                 combatprofile.compare_profiles(
                     combatprofile.combat_profile(str(q1_bsp)),
