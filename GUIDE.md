@@ -2439,7 +2439,34 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `push_volume(rect, z0, z1, angles, speed, dest=None)` (launch speed in u/s, no floor pad) for
   tall push shafts players can enter partway up or multi-brush vertical+redirect chains (omit
   `dest` on lower brushes of a chain and put `dest=(dx, dy, dz)` on the final brush or standalone
-  shaft so `vprofile.py --check` validates the landing).
+  shaft so `vprofile.py --check` validates the landing). Keep three engine rules in mind when
+  authoring `push_volume()`:
+  - **Horizontal-velocity-overwrite snag hazard**: `trigger_push_touch` replaces the player's entire
+    velocity vector on every frame their `32×32×56` hull overlaps the brush. A straight-up
+    `angles=-1` shaft zeros `(vx, vy)` until the player's feet clear `z1`, so placing an upward
+    `push_volume()` flush (`< 32` u horizontally) beside an upper or mid-height drop-off ledge
+    (`z_ledge` in `(z0 + 48, z1]`) snags walk-offs, traps players mid-air, and captures drops from
+    mid-height balconies. Keep `z1` strictly below upper drop-off ledges (or set the shaft back
+    `>= 32` u horizontally / enclose with walls), leave clean exit headroom (`>= 32` u above `z1`
+    below the ceiling) or add an upper redirect brush on wide/tall shafts, and **prefer setback
+    angled `jumppad()`s for open-air single-ledge climbs** (their 48 u trigger ends well below upper
+    ledges and carries players cleanly across the lip). `check.py` warns on upward `push_volume()`s
+    within `< 32` u of an elevated drop-off ledge, and `vprofile.py --check` simulates multiple
+    entry offsets across each footprint (center + 4 inset edges/corners) to catch off-center eave
+    clips or missed redirects while warning on wide/tall standalone `angles=-1` shafts lacking a top
+    redirect or clean exit margin.
+  - **`> 180` u/s vertical unground threshold**: in both QuakeWorld (`pmove.c`) and Quake 2
+    (`p_move.c`, `PM_CatagorizePosition`), a grounded player is not ungrounded unless
+    `velocity[2] > 180` u/s. A floor-level upward push with `0 < vz <= 180` u/s (e.g. a straight-up
+    lift at `150–180` u/s or a shallow `(-30, 0)` vent at `300` u/s, `vz = 150`) stays pinned on the
+    floor and slides with ground friction instead of flying (intentional horizontal `vz == 0` pushes
+    and mid-air chain entries are unaffected). Use `vz > 180` u/s (typically `300–800` u/s) for any
+    floor-level lift or jump pad.
+  - **Gap-crossing horizontal tunnels**: a purely horizontal (`pitch = 0`) `push_volume()` spanning
+    a gap between equal-height ledges sinks a few units under gravity — Quake 2 (`PM_StepSlideMove`)
+    steps up `<= 18` u onto the far lip while airborne, whereas Quake 1 / QuakeWorld has no airborne
+    step-up and drops into the gap. Add a slight upward pitch (e.g. `(-5, yaw)`) so horizontal
+    gap-crossing tunnels clear cleanly in both Q1 and Q2.
 * Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
   `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`

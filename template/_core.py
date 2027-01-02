@@ -3469,7 +3469,13 @@ def push_volume(rect, z0, z1, angles, speed, dest=None, sym=True, push_once=Fals
     Supports tall vertical air-lift shafts (e.g. z0=-64, z1=240, angles=-1 or '-90 0 0'),
     horizontal wind tunnels, and multi-brush chains (vertical shaft + top redirect).
     `speed` is launch speed in u/s (written to trigger_push as speed / 10, matching jumppad()
-    and Q1/Q2 `velocity = movedir * speed * 10`).
+    and Q1/Q2 `velocity = movedir * speed * 10`). Grounded lifts require vertical velocity
+    `vz > 180 u/s` (QW/Q2 PM_CatagorizePosition unground threshold; intentional horizontal pushes
+    with `vz == 0` and mid-air chain brushes are unaffected). For horizontal pushes crossing a gap,
+    pitch slightly upward (e.g. `(-5, yaw)`) so Q1 (no airborne step-up) and Q2 both clear cleanly.
+    Keep `z1` clear of upper/mid drop-off ledges (>= 32u horizontal setback or `z1` below the ledge)
+    so `trigger_push_touch` does not zero horizontal velocity and snag walk-offs; prefer setback
+    angled `jumppad()`s for open-air single-ledge climbs.
     `angles` accepts a Quake angle scalar (-1 up, -2 down, or yaw degrees), a (pitch, yaw[, roll])
     tuple, or an angles string ('-90 0 0', '-70 90 0'). Pure east (0, 0, 0) is written as '0 360 0'
     so Q1/KTX/Q2 InitTrigger never skips SetMovedir.
@@ -3491,6 +3497,14 @@ def push_volume(rect, z0, z1, angles, speed, dest=None, sym=True, push_once=Fals
     if push_speed == int(push_speed):
         push_speed = int(push_speed)
     pitch, yaw, roll = _normalize_push_angles(angles)
+    vz_comp = math.sin(math.radians(-pitch)) * launch_speed
+    if 1e-6 < vz_comp <= 180.0:
+        print(
+            f'note: push_volume({bounds}, z={iz0}..{iz1}, angles={angles!r}, speed={launch_speed:g}) '
+            f'has vz={vz_comp:.1f} u/s <= 180 u/s — QW/Q2 PM_CatagorizePosition keeps grounded players '
+            f'on the floor unless vz > 180 u/s (ok only for mid-air chain entries)',
+            file=sys.stderr,
+        )
     pflags = _int_spawnflags(spawnflags) | (Q2_PUSH_ONCE if push_once else 0)
     dst0 = None
     if dest is not None:

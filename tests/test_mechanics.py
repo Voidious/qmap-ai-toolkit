@@ -1,5 +1,5 @@
 """Self-contained generated-map mechanics, clearance and runtime audit regressions."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import math
@@ -797,6 +797,17 @@ push_volume((64, 32, 128, 96), 240, 288, '0 180 0', 450)
             pv((0, 0, 64, 64), 64, 64, -1, 500, sym=False)
         with self.assertRaises(ValueError):
             pv((0, 0, 64, 64), 0, 64, -1, 500, dest=(10, 20), sym=False)
+
+        # 4. CDEFG-229: 0 < vz <= 180 u/s emits advisory stderr note; horizontal vz==0 & vz>180 stay quiet
+        buf_lo = io.StringIO()
+        with redirect_stderr(buf_lo):
+            pv((0, 0, 64, 64), 0, 64, -1, 160, sym=False)
+        self.assertIn('<= 180 u/s', buf_lo.getvalue())
+        buf_ok = io.StringIO()
+        with redirect_stderr(buf_ok):
+            pv((0, 0, 64, 64), 0, 64, 0, 400, sym=False)
+            pv((0, 0, 64, 64), 0, 64, -1, 500, sym=False)
+        self.assertEqual(buf_ok.getvalue(), '')
 
     def test_pick_spawns_avoids_push_volume(self):
         import pick_spawns
