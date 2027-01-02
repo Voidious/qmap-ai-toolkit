@@ -2574,6 +2574,35 @@ class TestTriggerPushReachability(unittest.TestCase):
                     res_t = check.check_map(d_t, game=gm, quiet=True)
                     self.assertEqual(bool(res_t['env']['TELEPORTS']), exp, (gap_w, spd_k, pitch, gm))
 
+        # Gap tunnels start from the near ledge even when the far ledge is lower (the lower floor sets
+        # f_start), a shallow trench under the gap is itself a source floor (including z0 reaching the
+        # trench with yaw=0), or the trigger ends short of the far wall over a head-grazing trench.
+        for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+            ('down16', 112, 0, 160, 112, 0, 360),
+            ('trench32', 128, 96, 160, 128, -5, 360),
+            ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+            ('trench32_short112', 128, 96, 112, 128, -5, 360),
+        ):
+            for gm in ('q1', 'q2'):
+                g_u = MiniGrid(-128, 288, -96, 96, bot=-64, top=256)
+                g_u.carve((-128, -96, 288, 96), 0, 256)
+                g_u.fill((-128, -96, 0, 96), 0, 128, None)
+                g_u.fill((160, -96, 288, 96), 0, far_z, None)
+                if trench_z:
+                    g_u.fill((0, -96, 160, 96), 0, trench_z, None)
+                g_u.spawn(-64, 0, 128, 's1')
+                d_u = g_u.to_dict()
+                if gm == 'q2':
+                    d_u['game'] = 'q2'
+                    d_u['player_starts'] = [(-64, 0, 128, 0)]
+                d_u['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [-32, -32, trig_x1, 32], 'z0': trig_z0, 'z1': 192,
+                    'keys': {'angles': f'{pitch} {yaw} 0', 'speed': 45},
+                }]
+                dests = check.check_map(d_u, game=gm, quiet=True)['env']['TELEPORTS'].values()
+                self.assertTrue(any(-128 + 16 * q[0] >= 160 and q[2] == far_z for q in dests), (lbl, gm))
+
         # CDEFG-241: check.py parity — vertical wall over narrow 48u lava pool does not snap to rim
         g_l = MiniGrid(-512, 704, -192, 192, bot=-64, top=768)
         g_l.carve((-512, -192, 704, 192), 0, 768)
@@ -9275,6 +9304,31 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                     crossed = (sp_g['status'] == 'landed' and sp_g['land_pos'] is not None
                                and sp_g['land_pos'][2] >= 120.0)
                     self.assertEqual(crossed, exp_cross, (gap_w, spd_k, pitch, sp_g))
+
+    def test_q1_push_gap_tunnel_lower_far_ledge_and_shallow_trench_start_on_near_ledge(self):
+        with tempfile.TemporaryDirectory() as td:
+            for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+                ('down16', 112, 0, 160, 112, 0, 360),
+                ('trench32', 128, 96, 160, 128, -5, 360),
+                ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+                ('trench32_short112', 128, 96, 112, 128, -5, 360),
+            ):
+                p = pathlib.Path(td) / f'q1_gap_{lbl}.bsp'
+                boxes = [(-128, -96, 0, 0, 96, 128), (160, -96, 0, 288, 96, far_z)]
+                if trench_z:
+                    boxes.append((0, -96, 0, 160, 96, trench_z))
+                _write_boxes_room_bsp(
+                    p,
+                    bounds=(-128, -96, 0, 288, 96, 256),
+                    solid_boxes=boxes,
+                    spawns=[(-64, 0, 152), (224, 0, far_z + 24)],
+                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} {yaw} 0', 'speed': '45'}],
+                    submodel_boxes=[(-32, -32, trig_z0, trig_x1, 32, 192)],
+                )
+                sp = vprofile.build_floor_graph(str(p))['pad_specs'][0]
+                self.assertEqual(sp['status'], 'landed', lbl)
+                self.assertGreater(sp['land_pos'][0], 160.0, lbl)
+                self.assertAlmostEqual(sp['land_pos'][2], far_z, delta=1.0, msg=lbl)
 
     def test_q1_push_multi_offset_eave_clip_and_standalone_shaft_warnings(self):
         # CDEFG-252: vprofile.py --check catches off-center entries clipping an eave / missing

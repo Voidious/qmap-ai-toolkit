@@ -6613,189 +6613,204 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if start_xy is None:
                 continue
 
-            hspd0 = math.hypot(v0[0], v0[1])
-            if (hspd0 > 1e-3 and f_start >= bz0 - 16.0
-                    and _push_ground_z(start_xy[0], start_xy[1], z_start, 2.0) is None):
-                # Horizontal/angled push suspended over a gap (e.g. a level gap-crossing tunnel):
-                # start from a grounded upstream ledge cell inside the trigger so the trajectory
-                # crosses the full gap from the upstream lip instead of spawning mid-gap at +0.5u
-                # above the floor.
+            def _upstream_ledge_start(min_f=None):
+                """Grounded upstream source cell at floor >= min_f (each at its own z), or None."""
+                hspd0 = math.hypot(v0[0], v0[1])
+                if hspd0 <= 1e-3:
+                    return None
+                floor_lo = bz0 - 16.0 if min_f is None else max(bz0 - 16.0, min_f)
                 ux_, uy_ = v0[0] / hspd0, v0[1] / hspd0
                 up_cands = []
                 for si_, sj_, sf_ in src:
-                    if sf_ != f_start:
+                    if sf_ < floor_lo:
                         continue
                     tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                    tz_ = float(sf_) + hull_z + 0.5
                     along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
-                    if along >= -1.0:
+                    if (along >= -1.0 or _push_hull_solid(tx_, ty_, tz_)
+                            or _push_ground_z(tx_, ty_, tz_, 2.0) is None
+                            or _in_trig_push(tx_, ty_, tz_) is None
+                            or not _push_horiz_clear(tx_, ty_, cx, cy, tz_)):
                         continue
-                    if _push_hull_solid(tx_, ty_, z_start):
-                        continue
-                    if _push_ground_z(tx_, ty_, z_start, 2.0) is None:
-                        continue
-                    if _in_trig_push(tx_, ty_, z_start) is None:
-                        continue
-                    if not _push_horiz_clear(tx_, ty_, start_xy[0], start_xy[1], z_start):
-                        continue
-                    lat = abs((tx_ - cx) * (-uy_) + (ty_ - cy) * ux_)
-                    up_cands.append((lat, -along, tx_, ty_))
-                if up_cands:
-                    up_cands.sort()
-                    start_xy = (up_cands[0][2], up_cands[0][3])
+                    lat = round(abs((ty_ - cy) * ux_ - (tx_ - cx) * uy_), 3)
+                    up_cands.append((lat, -along, tx_, ty_, tz_))
+                return min(up_cands)[2:] if up_cands else None
 
-            px, py, pz = start_xy[0], start_xy[1], z_start
-            vx, vy, vz = v0
-            land = None
-            max_pz = pz
-            moved_xy = False
-            was_airborne = False
-            push_ground_probe = 0.25 if is_q2 else 1.0
-            for tick_ in range(600):
-                pv = _in_trig_push(px, py, pz)
-                if pv is not None:
-                    vx, vy, vz = pv
-                if _push_in_hazard(px, py, pz):
-                    break
-                # CDEFG-229: QW/Q2 PM_CatagorizePosition — grounded player stays grounded unless
-                # velocity[2] > 180; mid-air entries apply vz normally.
-                probe_dn = 0.75 if tick_ == 0 else push_ground_probe
-                g_z = (
-                    _push_ground_z(px, py, pz, probe_dn)
-                    if (vz <= push_unground_vz and not (was_airborne and vz < -1.0))
-                    else None
-                )
-                if g_z is not None:
-                    pz = g_z
-                    vz = 0.0
-                    spd = math.hypot(vx, vy)
-                    if pv is None:
-                        if spd < 1.0:
-                            land = _push_land_near(px, py, pz)
-                            break
-                        ctrl = push_stopspeed if spd < push_stopspeed else spd
-                        new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
-                        if new_spd < 1.0:
-                            land = _push_land_near(px, py, pz)
-                            break
-                        scale = new_spd / spd
-                        vx *= scale
-                        vy *= scale
-                    elif spd >= 1.0:
-                        ctrl = push_stopspeed if spd < push_stopspeed else spd
-                        new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
-                        scale = new_spd / spd
-                        vx *= scale
-                        vy *= scale
-                    if abs(vx) > 1e-3 or abs(vy) > 1e-3:
-                        moved_xy = True
-                    else:
-                        if pv is None:
-                            land = _push_land_near(px, py, pz)
+            starts = [(start_xy[0], start_xy[1], z_start)]
+            if _push_ground_z(start_xy[0], start_xy[1], z_start, 2.0) is None:
+                up_s = _upstream_ledge_start()
+                if up_s is not None:
+                    starts = [up_s]
+            elif v0[2] <= push_unground_vz:
+                up_s = _upstream_ledge_start(min_f=float(f_start) + step_h + 1e-3)
+                if up_s is not None:
+                    # Pinned on a trench floor under a gap tunnel: also try the ledge above it.
+                    starts.append(up_s)
+            first_land_res = None
+            for start_idx, start_pos in enumerate(starts):
+                px, py, pz = start_pos
+                vx, vy, vz = v0
+                land = None
+                max_pz = pz
+                moved_xy = False
+                was_airborne = False
+                push_ground_probe = 0.25 if is_q2 else 1.0
+                for tick_ in range(600):
+                    pv = _in_trig_push(px, py, pz)
+                    if pv is not None:
+                        vx, vy, vz = pv
+                    if _push_in_hazard(px, py, pz):
                         break
-                    nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz
-                    if _push_hull_solid(nx_, ny_, nz_):
-                        step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
-                        if step_z is not None:
-                            px, py, pz = nx_, ny_, step_z
-                            if pz > max_pz:
-                                max_pz = pz
-                            continue
-                        if pv is not None:
-                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
-                                vy = 0.0
-                                px = nx_
-                            elif not _push_hull_solid(px, ny_, pz):
-                                vx = 0.0
-                                py = ny_
-                            elif not _push_hull_solid(nx_, py, pz):
-                                vy = 0.0
-                                px = nx_
-                            else:
-                                break
-                        else:
-                            land = _push_land_near(px, py, pz)
-                            break
-                    else:
-                        px, py = nx_, ny_
-                    if pz > max_pz:
-                        max_pz = pz
-                    continue
-
-                was_airborne = True
-                vz -= push_gravity * 0.01
-                nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz + vz * 0.01
-                if abs(vx) > 1e-3 or abs(vy) > 1e-3:
-                    moved_xy = True
-                if _push_hull_solid(nx_, ny_, nz_):
-                    vert_hit = _push_hull_solid(px, py, nz_)
-                    # Q2-only 18u airborne step-up (PM_StepSlideMove in pmove.c; never in Q1/QW).
-                    if is_q2 and (abs(vx) > 1e-3 or abs(vy) > 1e-3) and (
-                            not vert_hit or _push_hull_solid(nx_, ny_, pz)):
-                        step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
-                        if step_z is not None:
-                            px, py, pz = nx_, ny_, step_z
-                            if pz > max_pz:
-                                max_pz = pz
-                            if vz < 0.0 and _in_trig_push(px, py, pz) is None:
+                    # CDEFG-229: QW/Q2 PM_CatagorizePosition — grounded player stays grounded unless
+                    # velocity[2] > 180; mid-air entries apply vz normally.
+                    probe_dn = 0.75 if tick_ == 0 else push_ground_probe
+                    g_z = (
+                        _push_ground_z(px, py, pz, probe_dn)
+                        if (vz <= push_unground_vz and not (was_airborne and vz < -1.0))
+                        else None
+                    )
+                    if g_z is not None:
+                        pz = g_z
+                        vz = 0.0
+                        spd = math.hypot(vx, vy)
+                        if pv is None:
+                            if spd < 1.0:
                                 land = _push_land_near(px, py, pz)
                                 break
-                            continue
-                    if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
-                        if _push_in_hazard(px, py, pz) or _push_in_hazard(px, py, nz_):
+                            ctrl = push_stopspeed if spd < push_stopspeed else spd
+                            new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                            if new_spd < 1.0:
+                                land = _push_land_near(px, py, pz)
+                                break
+                            scale = new_spd / spd
+                            vx *= scale
+                            vy *= scale
+                        elif spd >= 1.0:
+                            ctrl = push_stopspeed if spd < push_stopspeed else spd
+                            new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                            scale = new_spd / spd
+                            vx *= scale
+                            vy *= scale
+                        if abs(vx) > 1e-3 or abs(vy) > 1e-3:
+                            moved_xy = True
+                        else:
+                            if pv is None:
+                                land = _push_land_near(px, py, pz)
                             break
-                        land = _push_land_near(px, py, pz)
-                        break
-                    if vert_hit:
-                        vz = 0.0
-                        if not _push_hull_solid(nx_, ny_, pz):
+                        nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz
+                        if _push_hull_solid(nx_, ny_, nz_):
+                            step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
+                            if step_z is not None:
+                                px, py, pz = nx_, ny_, step_z
+                                if pz > max_pz:
+                                    max_pz = pz
+                                continue
+                            if pv is not None:
+                                if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                elif not _push_hull_solid(px, ny_, pz):
+                                    vx = 0.0
+                                    py = ny_
+                                elif not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                else:
+                                    break
+                            else:
+                                land = _push_land_near(px, py, pz)
+                                break
+                        else:
                             px, py = nx_, ny_
+                        if pz > max_pz:
+                            max_pz = pz
+                        continue
+
+                    was_airborne = True
+                    vz -= push_gravity * 0.01
+                    nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz + vz * 0.01
+                    if abs(vx) > 1e-3 or abs(vy) > 1e-3:
+                        moved_xy = True
+                    if _push_hull_solid(nx_, ny_, nz_):
+                        vert_hit = _push_hull_solid(px, py, nz_)
+                        # Q2-only 18u airborne step-up (PM_StepSlideMove in pmove.c; never in Q1/QW).
+                        if is_q2 and (abs(vx) > 1e-3 or abs(vy) > 1e-3) and (
+                                not vert_hit or _push_hull_solid(nx_, ny_, pz)):
+                            step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
+                            if step_z is not None:
+                                px, py, pz = nx_, ny_, step_z
+                                if pz > max_pz:
+                                    max_pz = pz
+                                if vz < 0.0 and _in_trig_push(px, py, pz) is None:
+                                    land = _push_land_near(px, py, pz)
+                                    break
+                                continue
+                        if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
+                            if _push_in_hazard(px, py, pz) or _push_in_hazard(px, py, nz_):
+                                break
+                            land = _push_land_near(px, py, pz)
+                            break
+                        if vert_hit:
+                            vz = 0.0
+                            if not _push_hull_solid(nx_, ny_, pz):
+                                px, py = nx_, ny_
+                            elif pv is not None:
+                                if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                elif not _push_hull_solid(px, ny_, pz):
+                                    vx = 0.0
+                                    py = ny_
+                                elif not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                else:
+                                    vx = vy = 0.0
                         elif pv is not None:
-                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
                                 vy = 0.0
-                                px = nx_
-                            elif not _push_hull_solid(px, ny_, pz):
+                                px, pz = nx_, nz_
+                            elif not _push_hull_solid(px, ny_, nz_):
                                 vx = 0.0
-                                py = ny_
-                            elif not _push_hull_solid(nx_, py, pz):
+                                py, pz = ny_, nz_
+                            elif not _push_hull_solid(nx_, py, nz_):
                                 vy = 0.0
-                                px = nx_
+                                px, pz = nx_, nz_
                             else:
                                 vx = vy = 0.0
-                    elif pv is not None:
-                        if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
-                            vy = 0.0
-                            px, pz = nx_, nz_
-                        elif not _push_hull_solid(px, ny_, nz_):
-                            vx = 0.0
-                            py, pz = ny_, nz_
-                        elif not _push_hull_solid(nx_, py, nz_):
-                            vy = 0.0
-                            px, pz = nx_, nz_
+                                pz = nz_
                         else:
+                            # Advance flush to the vertical wall before dropping down its face so
+                            # narrow hazard pools at the wall foot aren't bypassed by a coarse tick.
+                            lo_t, hi_t = 0.0, 1.0
+                            for _ in range(6):
+                                mt = 0.5 * (lo_t + hi_t)
+                                if _push_hull_solid(px + (nx_ - px) * mt, py + (ny_ - py) * mt, pz):
+                                    hi_t = mt
+                                else:
+                                    lo_t = mt
+                            wx_, wy_ = px + (nx_ - px) * lo_t, py + (ny_ - py) * lo_t
                             vx = vy = 0.0
-                            pz = nz_
-                    else:
-                        # Advance flush to the vertical wall before dropping down its face so
-                        # narrow hazard pools at the wall foot aren't bypassed by a coarse tick.
-                        lo_t, hi_t = 0.0, 1.0
-                        for _ in range(6):
-                            mt = 0.5 * (lo_t + hi_t)
-                            if _push_hull_solid(px + (nx_ - px) * mt, py + (ny_ - py) * mt, pz):
-                                hi_t = mt
+                            if not _push_hull_solid(wx_, wy_, nz_):
+                                px, py, pz = wx_, wy_, nz_
                             else:
-                                lo_t = mt
-                        wx_, wy_ = px + (nx_ - px) * lo_t, py + (ny_ - py) * lo_t
-                        vx = vy = 0.0
-                        if not _push_hull_solid(wx_, wy_, nz_):
-                            px, py, pz = wx_, wy_, nz_
-                        else:
-                            px, py = wx_, wy_
+                                px, py = wx_, wy_
+                        if pz > max_pz:
+                            max_pz = pz
+                        continue
+                    px, py, pz = nx_, ny_, nz_
                     if pz > max_pz:
                         max_pz = pz
-                    continue
-                px, py, pz = nx_, ny_, nz_
-                if pz > max_pz:
-                    max_pz = pz
+                if land is not None and land not in src_set:
+                    if (start_idx == 0 and len(starts) > 1
+                            and f_start < bz0 - 16.0 and land[2] <= f_start + step_h):
+                        first_land_res = (land, max_pz, moved_xy)
+                        continue
+                    if first_land_res is not None and land[2] <= f_start + step_h:
+                        land, max_pz, moved_xy = first_land_res
+                    break
+                if first_land_res is not None:
+                    land, max_pz, moved_xy = first_land_res
 
             if land is not None and land not in src_set:
                 for s in src:

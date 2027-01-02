@@ -6147,42 +6147,56 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if start_cands:
                 start_cands.sort()
                 pos[0], pos[1] = start_cands[0][1], start_cands[0][2]
-        hspd0 = math.hypot(float(v0[0]), float(v0[1]))
-        if (hspd0 > 1e-3 and not S1(*pos) and f_start >= float(M['mn'][2]) - 16.0
-                and _grounded_floor_z(float(pos[0]), float(pos[1]), float(pos[2]), 2.0) is None):
-            # Horizontal/angled push suspended over a gap (e.g. a level gap-crossing tunnel):
-            # start from a grounded upstream ledge cell inside the trigger so the trajectory
-            # crosses the full gap from the upstream lip instead of spawning mid-gap at +1u
-            # above the floor. Ignore brushes whose source cells are only downstream or far
-            # below the brush (e.g. mid-air top redirects fed by a vertical shaft).
+        def _upstream_ledge_start(min_f=None):
+            """Grounded upstream source cell at floor >= min_f (each at its own z), or None."""
+            hspd0 = math.hypot(float(v0[0]), float(v0[1]))
+            if hspd0 <= 1e-3:
+                return None
+            floor_lo = float(M['mn'][2]) - 16.0 if min_f is None else max(float(M['mn'][2]) - 16.0, min_f)
             ux_, uy_ = float(v0[0]) / hspd0, float(v0[1]) / hspd0
-            up_cands = []
+            cands = []
             for s in src:
-                if abs(F[s] - f_start) > 0.5:
+                if F[s] < floor_lo or F[s] < f_start - 0.5:
                     continue
-                si_, sj_, _ = nodes[s]
-                tx_, ty_ = cxy_col(si_, sj_)
+                tx_, ty_ = cxy_col(nodes[s][0], nodes[s][1])
+                tz_ = float(F[s]) + hull_z + 1.0
                 along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
-                if along >= -1.0:
+                if (along >= -1.0 or S1(tx_, ty_, tz_) or _grounded_floor_z(tx_, ty_, tz_, 2.0) is None
+                        or in_push_idx(np.array([tx_, ty_, tz_], float))[1] is None
+                        or not _trace_clear_box(tx_, ty_, tz_, cx, cy, tz_)):
                     continue
-                if S1(tx_, ty_, float(pos[2])):
-                    continue
-                if _grounded_floor_z(tx_, ty_, float(pos[2]), 2.0) is None:
-                    continue
-                if in_push_idx(np.array([tx_, ty_, float(pos[2])], float))[1] is None:
-                    continue
-                if not _trace_clear_box(tx_, ty_, float(pos[2]), float(pos[0]), float(pos[1]), float(pos[2])):
-                    continue
-                lat = abs((tx_ - cx) * (-uy_) + (ty_ - cy) * ux_)
-                up_cands.append((lat, -along, tx_, ty_))
-            if up_cands:
-                up_cands.sort()
-                pos[0], pos[1] = up_cands[0][2], up_cands[0][3]
+                lat = round(abs((ty_ - cy) * ux_ - (tx_ - cx) * uy_), 3)
+                cands.append((lat, -along, tx_, ty_, tz_))
+            return min(cands)[2:] if cands else None
+
+        if not S1(*pos) and _grounded_floor_z(float(pos[0]), float(pos[1]), float(pos[2]), 2.0) is None:
+            up_s = _upstream_ledge_start()
+            if up_s is not None:
+                pos[0], pos[1], pos[2] = up_s
         start_x, start_y, start_z = float(pos[0]), float(pos[1]), float(pos[2])
         start_clear = not S1(start_x, start_y, start_z)
         land, hit_solid, max_pz, moved_xy, touched_pushes = _sim_push_launch(
             start_x, start_y, start_z, p_idx, v0,
         )
+        src_set = set(src)
+        if v0[2] <= push_unground_vz and (
+                land is None or land in src_set
+                or (f_start < float(M['mn'][2]) - 16.0 and float(F[land]) <= f_start + step)):
+            # Pinned on a trench floor under a gap tunnel: players also enter from the ledge above it.
+            up_s = _upstream_ledge_start(min_f=f_start + step + 1e-3)
+            if up_s is not None:
+                res_u = _sim_push_launch(*up_s, p_idx, v0)
+                u_land = res_u[0]
+                use_u = (
+                    (land is None and u_land is not None)
+                    or (land in src_set and u_land is not None and u_land not in src_set)
+                    or (land is not None and land not in src_set and u_land is not None
+                        and u_land not in src_set and float(F[u_land]) > f_start + step)
+                )
+                if use_u:
+                    start_x, start_y, start_z = up_s
+                    start_clear = True
+                    land, hit_solid, max_pz, moved_xy, touched_pushes = res_u
 
         # Multi-offset footprint simulation (CDEFG-252): simulate 4 inset edges/corners across
         # the push footprint so --check catches off-center entries that miss upper redirect brushes
@@ -6236,7 +6250,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     touched_pushes=sorted(o_touched),
                 ))
 
-        src_set = set(src)
         step_off_nodes = []
         step_off_positions = []
         apex_feet = None

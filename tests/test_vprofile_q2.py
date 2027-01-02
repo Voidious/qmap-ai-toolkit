@@ -538,6 +538,34 @@ class TestVprofileQ2(unittest.TestCase):
                 self.assertEqual(sp_g['status'], 'landed', (gap_w, spd_k))
                 self.assertAlmostEqual(sp_g['land_pos'][2], 128.0, delta=1.0, msg=(gap_w, spd_k))
 
+            # 3b. Gap tunnels with a lower far ledge or shallow trench start on the near ledge
+            for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+                ('down16', 112, 0, 160, 112, 0, 360),
+                ('trench32', 128, 96, 160, 128, -5, 360),
+                ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+                ('trench32_short112', 128, 96, 112, 128, -5, 360),
+            ):
+                solids_u = _room_shell(-128, -96, 0, 288, 96, 256) + [
+                    _solid(-128, -96, 0, 0, 96, 128),
+                    _solid(160, -96, 0, 288, 96, far_z),
+                ]
+                if trench_z:
+                    solids_u.append(_solid(0, -96, 0, 160, 96, trench_z))
+                p_u = _write_q2_bsp(
+                    td, f'q2_gap_{lbl}.bsp', solids_u,
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-64 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': f'224 0 {far_z + 24}'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} {yaw} 0', 'speed': '45'},
+                    ],
+                    submodels=[[_solid(-32, -32, trig_z0, trig_x1, 32, 192)]],
+                )
+                sp_u = vprofile.build_floor_graph(str(p_u))['pad_specs'][0]
+                self.assertEqual(sp_u['status'], 'landed', lbl)
+                self.assertGreater(sp_u['land_pos'][0], 160.0, lbl)
+                self.assertAlmostEqual(sp_u['land_pos'][2], far_z, delta=1.0, msg=lbl)
+
             # 4. Multi-offset eave clip on a 96x128 two-brush chain + standalone shaft warning
             meta = {'triggers': [
                 {'classname': 'trigger_push', 'rect': [-48, -64, 48, 64], 'z0': 0, 'z1': 192,
