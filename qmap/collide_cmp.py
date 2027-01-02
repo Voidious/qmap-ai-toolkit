@@ -36,7 +36,8 @@ Usage: python3 collide_cmp.py old.map new.map [--step 8] [--game auto|q1|q2] [--
 Optional `--declared changes.json` audits diffs against named axis-aligned boxes: reports
 added/removed voxels per declared box and exits 0 only if every differing voxel across all
 compared classes falls inside a declared box (exit 1 if any undeclared diff exists, exit 2 on
-invalid input or budget refusal). Accepted JSON shapes:
+invalid input, budget refusal, or unresolved geometry outside declared boxes smaller than --step).
+Accepted JSON shapes:
   - Mapping: `{"box_name": [x0, y0, z0, x1, y1, z1]}` or `{"box_name": [[x0, y0, z0], [x1, y1, z1]]}`
     or `{"box_name": {"min": [x0, y0, z0], "max": [x1, y1, z1], "classes": ["solid", "proj"]}}`
   - List: `[{"name": "box_name", "box": [x0, y0, z0, x1, y1, z1]}]` (or `"min"`/`"max"`).
@@ -1213,6 +1214,118 @@ def _filter_declared_for_class(declared, kind):
     return [box for box in declared if box['classes'] is None or kind in box['classes']]
 
 
+def _subtract_aabb(piece, box, tol=1e-4):
+    """Subtract axis-aligned `box` from axis-aligned `piece`, returning remainder sub-boxes."""
+    plo, phi = piece
+    blo, bhi = box
+    if (phi[0] <= blo[0] + tol or bhi[0] <= plo[0] + tol or
+            phi[1] <= blo[1] + tol or bhi[1] <= plo[1] + tol or
+            phi[2] <= blo[2] + tol or bhi[2] <= plo[2] + tol):
+        return [piece]
+    ix0, ix1 = max(plo[0], blo[0]), min(phi[0], bhi[0])
+    iy0, iy1 = max(plo[1], blo[1]), min(phi[1], bhi[1])
+    iz0, iz1 = max(plo[2], blo[2]), min(phi[2], bhi[2])
+    out = []
+    if plo[0] < ix0 - tol:
+        out.append(((plo[0], plo[1], plo[2]), (ix0, phi[1], phi[2])))
+    if ix1 < phi[0] - tol:
+        out.append(((ix1, plo[1], plo[2]), (phi[0], phi[1], phi[2])))
+    if plo[1] < iy0 - tol:
+        out.append(((ix0, plo[1], plo[2]), (ix1, iy0, phi[2])))
+    if iy1 < phi[1] - tol:
+        out.append(((ix0, iy1, plo[2]), (ix1, phi[1], phi[2])))
+    if plo[2] < iz0 - tol:
+        out.append(((ix0, iy0, plo[2]), (ix1, iy1, iz0)))
+    if iz1 < phi[2] - tol:
+        out.append(((ix0, iy0, iz1), (ix1, iy1, phi[2])))
+    return out
+
+
+def _piece_intersects_brush(piece, brush, tol=1e-4):
+    """True unless a single half-space plane of convex `brush` separates it from `piece`."""
+    if brush[3]:
+        return True
+    plo, phi = piece
+    N, D = brush[2]
+    for n, d in zip(N, D):
+        vmin = (
+            float(n[0]) * (plo[0] if n[0] > 0 else phi[0])
+            + float(n[1]) * (plo[1] if n[1] > 0 else phi[1])
+            + float(n[2]) * (plo[2] if n[2] > 0 else phi[2])
+        )
+        if vmin > float(d) + tol:
+            return False
+    return True
+
+
+def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN_PLANE_GAP):
+    """Return `(gap, rem_comps)` if differing geometry outside `class_boxes` has features
+    strictly thinner than `step` (so `--declared` cannot certify 0 undeclared diffs), else
+    `(None, rem_comps)`.
+
+    1. Differing brushes fully covered by the union of `class_boxes` are skipped (they cannot
+       create an undeclared diff).
+    2. Remaining brushes are checked with `_min_parallel_plane_gap()`; a gap `< step` cannot be
+       certified at `step` (`<`, not `<=`, so e.g. 8u features at step 8 still pass).
+    3. Any remaining brush overlapping a declared box whose remainder piece outside the declared
+       boxes has thickness in `[min_delta, step)` also triggers refusal (catching e.g. a 19u
+       plinth protruding 3u past a 16u declared box).
+    """
+    remaining = []
+    min_protrusion = None
+    floor = min_delta - 1e-9
+    for brush in diff_brushes:
+        blo = (float(brush[0][0]), float(brush[0][1]), float(brush[0][2]))
+        bhi = (float(brush[1][0]), float(brush[1][1]), float(brush[1][2]))
+        pieces = [(blo, bhi)]
+        overlapped_any = False
+        for box in class_boxes:
+            dlo, dhi = box['lo'], box['hi']
+            if (bhi[0] <= dlo[0] + 1e-4 or dhi[0] <= blo[0] + 1e-4 or
+                    bhi[1] <= dlo[1] + 1e-4 or dhi[1] <= blo[1] + 1e-4 or
+                    bhi[2] <= dlo[2] + 1e-4 or dhi[2] <= blo[2] + 1e-4):
+                continue
+            overlapped_any = True
+            next_pieces = []
+            for piece in pieces:
+                next_pieces.extend(_subtract_aabb(piece, (dlo, dhi)))
+            pieces = next_pieces
+            if not pieces:
+                break
+        if pieces and not brush[3]:
+            pieces = [p for p in pieces if _piece_intersects_brush(p, brush)]
+        if not pieces:
+            continue
+        remaining.append(brush)
+        if overlapped_any:
+            for plo, phi in pieces:
+                thick = min(phi[0] - plo[0], phi[1] - plo[1], phi[2] - plo[2])
+                if thick >= floor and (min_protrusion is None or thick < min_protrusion):
+                    min_protrusion = thick
+    if not remaining:
+        return None, []
+    rem_comps = merge_boxes([(b[0], b[1]) for b in remaining])
+    rem_gap = _min_parallel_plane_gap(remaining, rem_comps, min_delta=min_delta)
+    candidates = [g for g in (rem_gap, min_protrusion) if g is not None]
+    if not candidates:
+        return None, rem_comps
+    finest = min(candidates)
+    if finest < step - 1e-6:
+        return finest, rem_comps
+    return None, rem_comps
+
+
+def _format_step_recommendation(comps, rec):
+    _, rec_voxels, rec_max_slice = roi_grid(comps, rec)
+    if rec_max_slice > MAX_SLICE:
+        over = f'{rec_max_slice / (1024 ** 2):.1f} MiB/slice, over {MAX_SLICE / (1024 ** 2):.1f} MiB limit'
+        return False, over
+    if rec_voxels > MAX_TOTAL_VOXELS:
+        over = f'{rec_voxels / 1e9:.2f}G voxels, over {MAX_TOTAL_VOXELS / 1e9:g}G limit'
+        return False, over
+    return True, None
+
+
 def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
     """Finest parallel-plane gap (>= min_delta) between differing brushes in the same merged ROI
     whose AABBs overlap within the gap along the plane normal.
@@ -1282,15 +1395,19 @@ def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
 def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out=None):
     """Voxel-compare one content class's space between the two maps.
     Returns (differed, status, message, roi_specs) where status is 'exact', 'voxel', 'declared',
-    'differ', or 'unresolved'. Exits 2 if --step cannot be resolved within the memory/time budget.
+    'differ', 'unresolved', or 'unresolved_declared'. Exits 2 if --step cannot be resolved within
+    the memory/time budget.
 
     When `declared` is provided (list of boxes from `load_declared()`), reports added/removed
-    voxels per applicable box and marks `differed=False, status='declared'` when every differing
-    voxel falls inside at least one declared box (or `differed=True, status='differ'` otherwise).
+    voxels per applicable box and marks `differed=False, status='declared'` only when every
+    differing voxel falls inside at least one declared box AND no unresolved geometry (`< step`)
+    lies outside declared boxes; returns `status='unresolved_declared'` when undeclared geometry
+    is too thin for `step` to certify, or `differed=True, status='differ'` when undeclared diffs
+    are found.
     """
     class_boxes = _filter_declared_for_class(declared, kind) if declared is not None else None
 
-    def _record_zero_audit():
+    def _record_zero_audit(unresolved_gap=None):
         if audit_out is not None and class_boxes is not None:
             audit_out.clear()
             audit_out.update({
@@ -1299,6 +1416,7 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
                 'undeclared_added': 0,
                 'undeclared_removed': 0,
                 'undeclared_samples': [],
+                'unresolved_gap': unresolved_gap,
                 'boxes': {box['name']: {'added': 0, 'removed': 0} for box in class_boxes},
             })
 
@@ -1493,6 +1611,11 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
                     f'{differs}: {total_diff} voxels (step={step:g}, {len(roi_specs)} ROI(s){caveat}), e.g. {sample_pts}',
                     roi_specs)
         undeclared_total = undeclared_added + undeclared_removed
+        ugap, ucomps = (
+            _undeclared_unresolved_gap(diff_brushes, class_boxes, step)
+            if undeclared_total == 0
+            else (None, [])
+        )
         if audit_out is not None:
             audit_out.clear()
             audit_out.update({
@@ -1501,15 +1624,31 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
                 'undeclared_added': undeclared_added,
                 'undeclared_removed': undeclared_removed,
                 'undeclared_samples': list(undeclared_samples),
+                'unresolved_gap': ugap,
                 'boxes': {
                     box['name']: {'added': box_added[idx], 'removed': box_removed[idx]}
                     for idx, box in enumerate(class_boxes)
                 },
             })
-        if undeclared_total == 0:
+        if undeclared_total == 0 and ugap is None:
             lines = [
                 f'{differs} (all declared): {total_diff} voxels '
                 f'(+{total_added}/-{total_removed}, step={step:g}, {len(roi_specs)} ROI(s){caveat})'
+            ]
+        elif undeclared_total == 0 and ugap is not None:
+            ugap_s = f'{ugap:g}'
+            uunit = 'unit' if ugap_s == '1' else 'units'
+            urec = ugap / 2.0
+            urec_fits, urec_over = _format_step_recommendation(ucomps, urec)
+            utail = (f'rerun with --step {urec:g}' if urec_fits
+                     else f'resolving at --step {urec:g} needs {urec_over}; compare a narrower pair')
+            print(f'WARNING: {label}: cannot certify --declared: geometry outside declared boxes '
+                  f'has features down to {ugap_s} {uunit} (< step {step:g}; {utail})',
+                  file=sys.stderr, flush=True)
+            lines = [
+                f'{differs} (cannot certify declared): {total_diff} voxels '
+                f'(+{total_added}/-{total_removed}, step={step:g}, {len(roi_specs)} ROI(s); '
+                f'unresolved outside declared boxes down to {ugap_s} {uunit})'
             ]
         else:
             lines = [
@@ -1520,15 +1659,40 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
         for idx, box in enumerate(class_boxes):
             a_cnt, r_cnt = box_added[idx], box_removed[idx]
             lines.append(f'  declared [{box["name"]}]: +{a_cnt}/-{r_cnt} voxels ({a_cnt + r_cnt} total)')
-        if undeclared_total == 0:
+        if undeclared_total == 0 and ugap is None:
             lines.append('  undeclared: 0 voxels')
             return False, 'declared', '\n'.join(lines), roi_specs
+        if undeclared_total == 0 and ugap is not None:
+            lines.append(
+                f'  UNRESOLVED outside declared boxes: features down to {ugap_s} {uunit} '
+                f'(< step {step:g}; {utail})'
+            )
+            return False, 'unresolved_declared', '\n'.join(lines), roi_specs
         lines.append(
             f'  UNDECLARED: {undeclared_total} voxels (+{undeclared_added}/-{undeclared_removed}), '
             f'e.g. {undeclared_samples}'
         )
         return True, 'differ', '\n'.join(lines), roi_specs
 
+    if class_boxes is not None:
+        ugap, ucomps = _undeclared_unresolved_gap(diff_brushes, class_boxes, step)
+        if ugap is not None:
+            _record_zero_audit(unresolved_gap=ugap)
+            ugap_s = f'{ugap:g}'
+            uunit = 'unit' if ugap_s == '1' else 'units'
+            urec = ugap / 2.0
+            urec_fits, urec_over = _format_step_recommendation(ucomps, urec)
+            utail = (f'rerun with --step {urec:g}' if urec_fits
+                     else f'resolving at --step {urec:g} needs {urec_over}; compare a narrower pair')
+            if not under_resolved:
+                print(f'WARNING: {label}: cannot certify --declared: geometry outside declared boxes '
+                      f'has features down to {ugap_s} {uunit} (< step {step:g}; {utail})',
+                      file=sys.stderr, flush=True)
+            return (False, 'unresolved_declared',
+                    f'{label}: no difference found at step={step:g}, {len(roi_specs)} ROI(s) {shapes} '
+                    f'(cannot certify --declared: geometry outside declared boxes down to {ugap_s} {uunit} '
+                    f'< step {step:g}; {utail})',
+                    roi_specs)
     _record_zero_audit()
     if under_resolved:
         out_tail = f'rerun with --step {rec:g}' if rec_fits else f'resolving at --step {rec:g} exceeds budget, compare a narrower pair'
@@ -1644,6 +1808,7 @@ def main():
     differed = False
     any_declared_reported = False
     any_unresolved = False
+    unresolved_declared = False
     ok_extra = []
     solid_res = None
     for kind, label, banner, space in CLASSES:
@@ -1667,14 +1832,17 @@ def main():
                     not any(bool(np.all(b[1] > lo - 1e-6) and np.all(b[0] < hi + 1e-6))
                             for b in exA + exB for _, _, lo, hi, *_ in s_rois)):
                 diff, status = s_diff, s_status
-                line = (s_line.replace('COLLISION DIFFERS', banner, 1) if status in ('differ', 'declared') else
-                        s_line.replace('collision:', f'{label}:', 1) if status == 'unresolved' else s_line)
+                line = (s_line.replace('COLLISION DIFFERS', banner, 1).replace('collision:', f'{label}:', 1)
+                        if status in ('differ', 'declared', 'unresolved', 'unresolved_declared')
+                        else s_line)
                 differed |= diff
                 if status == 'declared':
                     any_declared_reported = True
                 elif status == 'unresolved':
                     any_unresolved = True
-                if status in ('differ', 'unresolved', 'declared'):
+                elif status == 'unresolved_declared':
+                    unresolved_declared = True
+                if status in ('differ', 'unresolved', 'declared', 'unresolved_declared'):
                     print(line, flush=True)
                 else:
                     tag = 'voxel-identical' if status == 'voxel' else f'{len(A[kind])} identical'
@@ -1688,17 +1856,22 @@ def main():
             any_declared_reported = True
         elif status == 'unresolved':
             any_unresolved = True
-        if kind == 'solid' or status in ('differ', 'unresolved', 'declared'):
+        elif status == 'unresolved_declared':
+            unresolved_declared = True
+        if kind == 'solid' or status in ('differ', 'unresolved', 'declared', 'unresolved_declared'):
             print(line, flush=True)
         else:
             tag = 'voxel-identical' if status == 'voxel' else f'{len(A[kind])} identical'
             ok_extra.append(f'{label} ({tag})')
     if ok_extra:
         print('hull-0/contents identical: ' + ', '.join(ok_extra), flush=True)
-    if declared is not None and not differed and not any_declared_reported and not any_unresolved:
+    if (declared is not None and not differed and not any_declared_reported
+            and not any_unresolved and not unresolved_declared):
         print(f'declared audit ({len(declared)} box(es)): 0 diff voxels (0 undeclared)', flush=True)
     if differed:
         sys.exit(1)
+    if unresolved_declared:
+        sys.exit(2)
 
 
 if __name__ == '__main__':

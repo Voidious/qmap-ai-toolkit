@@ -1242,13 +1242,97 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         _, _, err_tenth = run_cli(map_a, map_c, extra_args=('--step', '8'))
         self.assertIn('parallel planes as close as 0.1 units', err_tenth)
 
-        # 4) Unresolved thin shift with --declared must not print a reassuring "0 undeclared" summary
+        # 4) Unresolved thin shift outside declared boxes must refuse to certify (exit 2)
         rc_unr, out_unr, err_unr = self._run_declared_cli(
             map_a, map_b, {'unused': [100, 100, 0, 132, 132, 32]}, extra_args=('--step', '8'),
         )
-        self.assertEqual(rc_unr, 0, msg=f'stdout={out_unr}\nstderr={err_unr}')
-        self.assertIn('features down to 1 unit unresolved', out_unr)
+        self.assertEqual(rc_unr, 2, msg=f'stdout={out_unr}\nstderr={err_unr}')
+        self.assertIn('cannot certify --declared', out_unr)
         self.assertNotIn('0 diff voxels (0 undeclared)', out_unr)
+
+    def test_declared_refuses_to_certify_unresolved_geometry_outside_boxes(self):
+        # 1) Declared plinth + undeclared 3u-thick clip wall placed strictly between step=8 voxel
+        #    centers (x in [125, 128], between 124 and 132): must exit 2 at step 8, exit 1 at step 1.
+        plinth = brush_block(box_faces(0, 0, 0, 32, 32, 16, 'wall1'))
+        thin_clip = brush_block(box_faces(125, 0, 0, 128, 64, 64, 'clip'))
+        map_a = self.base
+        map_b = self.base + entity_block('worldspawn', plinth, thin_clip)
+        decl_plinth = {'plinth': [0, 0, 0, 32, 32, 16]}
+        rc8, out8, err8 = self._run_declared_cli(map_a, map_b, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc8, 2, msg=f'stdout={out8}\nstderr={err8}')
+        solid_section = out8.split('PROJECTILE COLLISION DIFFERS')[0]
+        self.assertIn('COLLISION DIFFERS (cannot certify declared):', solid_section)
+        self.assertIn('UNRESOLVED outside declared boxes: features down to 3 units', solid_section)
+        self.assertNotIn('(all declared)', solid_section)
+        self.assertNotIn('undeclared: 0 voxels', solid_section)
+        # Clip does not affect projectile hull, so proj remains cleanly certified
+        self.assertIn('PROJECTILE COLLISION DIFFERS (all declared):', out8)
+        rc1, out1, err1 = self._run_declared_cli(map_a, map_b, decl_plinth, extra_args=('--step', '1'))
+        self.assertEqual(rc1, 1, msg=f'stdout={out1}\nstderr={err1}')
+        self.assertIn('UNDECLARED:', out1)
+
+        # 2) Declared solid block + undeclared 4u water-surface drop strictly between step=8 centers
+        #    (z=5..9, between z=4 and z=12): must exit 2 at step 8, exit 1 at step 2.
+        w_old = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(-128, -128, -32, -64, -64, 9, '*water')),
+        )
+        w_new = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(-128, -128, -32, -64, -64, 5, '*water')),
+        )
+        rc_w8, out_w8, err_w8 = self._run_declared_cli(w_old, w_new, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_w8, 2, msg=f'stdout={out_w8}\nstderr={err_w8}')
+        self.assertIn('cannot certify --declared', out_w8)
+        rc_w2, out_w2, err_w2 = self._run_declared_cli(w_old, w_new, decl_plinth, extra_args=('--step', '2'))
+        self.assertEqual(rc_w2, 1, msg=f'stdout={out_w2}\nstderr={err_w2}')
+        self.assertIn('WATER CONTENTS DIFFER:', out_w2)
+        self.assertIn('UNDECLARED:', out_w2)
+
+        # 3) Protrusion < step past declared box: 19u-tall plinth vs 16u-tall box (z=16..19 sits
+        #    between step=8 centers 12 and 20): must exit 2 at step 8, exit 1 at step 1.
+        tall_plinth = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 19, 'wall1')),
+        )
+        rc_p8, out_p8, err_p8 = self._run_declared_cli(self.base, tall_plinth, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_p8, 2, msg=f'stdout={out_p8}\nstderr={err_p8}')
+        self.assertIn('cannot certify declared', out_p8)
+        self.assertIn('features down to 3 units', out_p8)
+        self.assertIn('cannot certify --declared', err_p8)
+        rc_p1, out_p1, err_p1 = self._run_declared_cli(self.base, tall_plinth, decl_plinth, extra_args=('--step', '1'))
+        self.assertEqual(rc_p1, 1, msg=f'stdout={out_p1}\nstderr={err_p1}')
+        self.assertIn('UNDECLARED:', out_p1)
+
+        # 4) Strict '<' (not '<='): unchanged re-split 8u-thick brush outside boxes exits 0 at step 8,
+        #    and thin 2u brush fully covered by declared boxes (including touching boxes) exits 0.
+        lamp_a = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(128, 0, 0, 192, 32, 8, 'wall1')),
+        )
+        lamp_b = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(128, 0, 0, 160, 32, 8, 'wall1')),
+            brush_block(box_faces(160, 0, 0, 192, 32, 8, 'wall1')),
+        )
+        rc_lamp, out_lamp, err_lamp = self._run_declared_cli(lamp_a, lamp_b, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_lamp, 0, msg=f'stdout={out_lamp}\nstderr={err_lamp}')
+
+        thin_inside = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 32, 2, 'wall1')),
+        )
+        rc_in, out_in, err_in = self._run_declared_cli(
+            self.base, thin_inside,
+            {
+                'left': [0, 0, 0, 32, 32, 16],
+                'right': [32, 0, 0, 64, 32, 16],
+            },
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_in, 0, msg=f'stdout={out_in}\nstderr={err_in}')
 
 
 if __name__ == '__main__':
