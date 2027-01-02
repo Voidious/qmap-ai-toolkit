@@ -616,7 +616,7 @@ class TestTemplateAnchors(unittest.TestCase):
                 'cw_medallion': (128, 128),
             })
             # Map with 128x96 sliced lift, 128x128 integer lift, 160x128 plain stone floor,
-            # and 128x96 bordered inlay medallion.
+            # and 128x96 bordered inlay medallion (including 16u vertical slab sides).
             bad_map = td / 'canal_bad.map'
             bad_map.write_text(
                 entity_block(
@@ -1715,6 +1715,428 @@ class TestQuake2Texcheck(unittest.TestCase):
                     json.dumps({'width': 64, 'height': 64}), encoding='utf-8',
                 )
                 self.assertEqual(texcheck._q2_texture_period('custom/damaged_syn', [root]), (64, 64))
+
+
+    def test_seamless_texture_skips_wall_alignment_on_patternless_textures(self):
+        metal_a = wall('metal_a', start=0, end=64, shifts=(0, 0), period=(64, 64))
+        metal_a.texture = 'hs_metal'
+        metal_b = wall('metal_b', start=64, end=128, shifts=(16, 24), period=(64, 64))
+        metal_b.texture = 'hs_metal'
+        stone_a = wall('stone_a', start=0, end=64, shifts=(0, 32), period=(128, 128))
+        stone_b = wall('stone_b', start=64, end=128, shifts=(0, 48), period=(128, 128))
+
+        # Without --seamless-texture, both hs_metal and stone report alignment findings
+        all_findings = texcheck.alignment_checks([metal_a, metal_b, stone_a, stone_b])
+        self.assertEqual({f['faces'][0]['texture'] for f in all_findings}, {'hs_metal', 'stone'})
+
+        # With seamless_patterns, hs_metal is skipped while real stone seam stays flagged
+        filtered = texcheck.alignment_checks([metal_a, metal_b, stone_a, stone_b], seamless_patterns=('*metal*',))
+        self.assertEqual(len(filtered), 1, filtered)
+        self.assertEqual(filtered[0]['code'], 'wall-course')
+        self.assertEqual(filtered[0]['faces'][0]['texture'], 'stone')
+
+        # Q2 leaf-name glob matches <texset>/<name> when pattern has no '/'
+        metal_a.texture = 'hypo/hs_metal'
+        metal_b.texture = 'hypo/hs_metal'
+        filtered_q2 = texcheck.alignment_checks([metal_a, metal_b, stone_a, stone_b], seamless_patterns=('hs_metal',))
+        self.assertEqual(len(filtered_q2), 1, filtered_q2)
+        self.assertEqual(filtered_q2[0]['faces'][0]['texture'], 'stone')
+        # Path-qualified glob only matches matching prefix
+        unmatched_q2 = texcheck.alignment_checks([metal_a, metal_b], seamless_patterns=('other/hs_metal',))
+        self.assertEqual(len(unmatched_q2), 2)
+
+        # CLI --seamless-texture (repeatable) passes --strict and records settings
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wad = root / 'seam.wad'
+            write_wad(wad, {'hs_metal': (64, 64), 'hs_trim': (64, 64)})
+            b1 = brush_block(box_faces(-16, 0, 0, 0, 64, 128, 'hs_metal'))
+            b2 = brush_block(box_faces(-16, 64, 0, 0, 128, 128, 'hs_metal')).replace(
+                'hs_metal 0 0 0 1 1', 'hs_metal 12 20 0 1 1'
+            )
+            mp = root / 'seam.map'
+            mp.write_text(entity_block('worldspawn', b1, b2, extra_epairs=f'"wad" "{wad.name}"\n'), encoding='utf-8')
+            rep_path = root / 'rep.json'
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_fail = texcheck.main([str(mp), '--strict'])
+                rc_pass = texcheck.main([
+                    str(mp), '--strict',
+                    '--seamless-texture', '*metal*', '--seamless-texture', 'hs_trim',
+                    '--report', str(rep_path),
+                ])
+            self.assertEqual(rc_fail, 1)
+            self.assertEqual(rc_pass, 0)
+            rep = json.loads(rep_path.read_text(encoding='utf-8'))
+            self.assertEqual(rep['settings']['seamless_textures'], ['*metal*', 'hs_trim'])
+            self.assertEqual(rep['counts'], {})
+
+    def test_vertical_panel_decals_from_json_and_panel_texture_glob(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wad = root / 'decals.wad'
+            write_wad(wad, {
+                'bk_z0_wall': (128, 128), 'bk_z0_flr': (64, 64), 'bk_z0_ceil': (64, 64),
+                'bk_z0_strp': (64, 16), 'bk_base': (64, 32), 'bk_trim': (64, 16),
+                'fl_rel_sluice': (128, 128), 'fl_banner': (128, 256),
+            })
+
+            def _build_panel_map(stem, panel_line):
+                env = {'__name__': 'template_panel_test'}
+                for name in ('_core.py', '_out.py'):
+                    p = ROOT / 'template' / name
+                    exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), env)
+                env['NAME'] = stem
+                env['WAD'] = wad.name
+                env['SYM'] = 'none'
+                env['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+                env['spawn'](-192, -192, 0, 0, 's1', sym=False)
+                exec(compile(panel_line, '<panel_layout>', 'exec'), env)
+                mp = root / f'{stem}.map'
+                jp = root / f'{stem}.json'
+                env['write_map'](str(mp))
+                env['dump'](str(jp))
+                return mp, jp
+
+            # 1. tdm_flume_b2 repro: 96x96 panel() with tex_px=96 on 128x128 plaque crops 32px -> flagged!
+            bad_mp, bad_jp = _build_panel_map(
+                'plaque_bad',
+                "panel((-256, -48, -252, 48), 64, 160, 'fl_rel_sluice', tex_px=96, sym=False)\n",
+            )
+            rep_bad = texcheck.audit(bad_mp, wad_paths=[str(wad)])
+            frac = [f for f in rep_bad['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac), 1, frac)
+            self.assertEqual(frac[0]['surface'], 'panel')
+            self.assertAlmostEqual(frac[0]['u_tiles'], 0.75, places=3)
+            self.assertAlmostEqual(frac[0]['v_tiles'], 0.75, places=3)
+            self.assertEqual(frac[0]['tex_px'], 96.0)
+            self.assertIn('tex_px=96 != texture width 128px', frac[0]['message'])
+
+            # 2. Fixed tex_px=128 -> 0 findings!
+            ok_mp, _ = _build_panel_map(
+                'plaque_ok',
+                "panel((-256, -48, -252, 48), 64, 160, 'fl_rel_sluice', tex_px=128, sym=False)\n"
+                "panel((252, -32, 256, 32), 64, 192, 'fl_banner', tex_px=128, sym=False)\n",
+            )
+            rep_ok = texcheck.audit(ok_mp, wad_paths=[str(wad)])
+            self.assertEqual([f for f in rep_ok['findings'] if f['code'] == 'panel-tile-fraction'], [])
+
+            # 3. Default tex_px=256 left on a 128x128 plaque (2.0x2.0 tiles) -> flagged via tex_px width mismatch!
+            dbl_mp, _ = _build_panel_map(
+                'plaque_256',
+                "panel((-256, -48, -252, 48), 64, 160, 'fl_rel_sluice', tex_px=256, sym=False)\n",
+            )
+            rep_dbl = texcheck.audit(dbl_mp, wad_paths=[str(wad)])
+            frac_dbl = [f for f in rep_dbl['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_dbl), 1, frac_dbl)
+            self.assertAlmostEqual(frac_dbl[0]['u_tiles'], 2.0, places=3)
+            self.assertIn('tex_px=256 does not match 128x128px texture width 128px', frac_dbl[0]['message'])
+
+            # 4. Wrong panel aspect ratio (96x64 on 128x128 with tex_px=128 -> 1.0x0.67) -> flagged!
+            crop_mp, _ = _build_panel_map(
+                'plaque_crop',
+                "panel((-256, -48, -252, 48), 64, 128, 'fl_rel_sluice', tex_px=128, sym=False)\n",
+            )
+            rep_crop = texcheck.audit(crop_mp, wad_paths=[str(wad)])
+            frac_crop = [f for f in rep_crop['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_crop), 1, frac_crop)
+            self.assertAlmostEqual(frac_crop[0]['u_tiles'], 1.0, places=3)
+            self.assertAlmostEqual(frac_crop[0]['v_tiles'], 2.0 / 3.0, places=2)
+
+            # 5. Without companion JSON, vertical --panel-texture GLOB still flags cropped plaque!
+            bad_jp.unlink()
+            rep_no_json = texcheck.audit(bad_mp, wad_paths=[str(wad)])
+            self.assertEqual([f for f in rep_no_json['findings'] if f['code'] == 'panel-tile-fraction'], [])
+            rep_glob = texcheck.audit(bad_mp, wad_paths=[str(wad)], panel_textures=('fl_rel_*',))
+            frac_glob = [f for f in rep_glob['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_glob), 1, frac_glob)
+            self.assertEqual(frac_glob[0]['surface'], 'panel')
+            self.assertAlmostEqual(frac_glob[0]['u_tiles'], 0.75, places=3)
+
+            # 6. BSP-split vertical decal fragments merge cleanly & Q2 leaf-name decal matching works
+            frag_a = texcheck.Face(
+                'model *0 face 10', 'q2_set/st_plq_lock',
+                np.array([[0.0, 0.0, 64.0], [0.0, 48.0, 64.0], [0.0, 48.0, 160.0], [0.0, 0.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 128.0 / 96.0, 0.0], [0.0, 0.0, -128.0 / 96.0]]),
+                np.array([0.0, 160.0 * 128.0 / 96.0]), period=(128, 128), game='q2',
+            )
+            frag_b = texcheck.Face(
+                'model *0 face 11', 'q2_set/st_plq_lock',
+                np.array([[0.0, 48.0, 64.0], [0.0, 96.0, 64.0], [0.0, 96.0, 160.0], [0.0, 48.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 128.0 / 96.0, 0.0], [0.0, 0.0, -128.0 / 96.0]]),
+                np.array([0.0, 160.0 * 128.0 / 96.0]), period=(128, 128), game='q2',
+            )
+            # Thin 4u edge rim sharing same texture must NOT match broad-face decal check
+            thin_rim = texcheck.Face(
+                'model *0 face 12', 'q2_set/st_plq_lock',
+                np.array([[-4.0, 0.0, 64.0], [0.0, 0.0, 64.0], [0.0, 0.0, 160.0], [-4.0, 0.0, 160.0]]),
+                np.array([0.0, -1.0, 0.0]),
+                np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(128, 128), game='q2',
+            )
+            q2_decals = [[-4, 0, 64, 0, 96, 160, 'st_plq_lock', 128]]
+            self.assertEqual(texcheck.panel_tile_checks([frag_a, frag_b, thin_rim], decals=q2_decals), [])
+            # Bad tex_px=96 on same Q2 decal flags the merged broad face, not thin_rim
+            bad_decals = [[-4, 0, 64, 0, 96, 160, 'st_plq_lock', 96]]
+            res_q2_bad = texcheck.panel_tile_checks([frag_a, frag_b, thin_rim], decals=bad_decals)
+            self.assertEqual(len(res_q2_bad), 1, res_q2_bad)
+            self.assertEqual(len(res_q2_bad[0]['faces']), 2)
+
+            # 7. --panel-texture skips <= 16u non-horizontal slab/lift edges, keeps > 16u split
+            #    vertical panels intact, and never skips narrow JSON-declared decals.
+            slab_rim = texcheck.Face(
+                'model *0 face 20', 'cw_lift',
+                np.array([[0.0, 0.0, 0.0], [128.0, 0.0, 0.0], [128.0, 0.0, 16.0], [0.0, 0.0, 16.0]]),
+                np.array([0.0, -1.0, 0.0]),
+                np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 0.0]), period=(64, 64),
+            )
+            self.assertEqual(texcheck.panel_tile_checks([slab_rim], patterns=('cw_lift',)), [])
+            # A 96x96 cropped vertical panel split by qbsp into a 16u strip + 80u strip must merge
+            # before the 16u short-side check so it is still audited via --panel-texture.
+            split_16 = texcheck.Face(
+                'model *0 face 21', 'fl_rel_sluice',
+                np.array([[0.0, 0.0, 64.0], [0.0, 16.0, 64.0], [0.0, 16.0, 160.0], [0.0, 0.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(128, 128),
+            )
+            split_80 = texcheck.Face(
+                'model *0 face 22', 'fl_rel_sluice',
+                np.array([[0.0, 16.0, 64.0], [0.0, 96.0, 64.0], [0.0, 96.0, 160.0], [0.0, 16.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(128, 128),
+            )
+            res_split = texcheck.panel_tile_checks([split_16, split_80], patterns=('fl_rel_*',))
+            self.assertEqual(len(res_split), 1, res_split)
+            self.assertAlmostEqual(res_split[0]['u_tiles'], 0.75, places=3)
+            # A narrow 16x64 JSON-declared decal is still audited at any size.
+            narrow_decal_face = texcheck.Face(
+                'model *0 face 23', 'fl_banner',
+                np.array([[0.0, 0.0, 64.0], [0.0, 16.0, 64.0], [0.0, 16.0, 128.0], [0.0, 0.0, 128.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 128.0]), period=(64, 64),
+            )
+            res_narrow_json = texcheck.panel_tile_checks(
+                [narrow_decal_face], decals=[[-4, 0, 64, 0, 16, 128, 'fl_banner', 64]],
+            )
+            self.assertEqual(len(res_narrow_json), 1, res_narrow_json)
+
+    def test_blockout_stand_and_pad_are_64x64_and_pass_strict_inlay_audit(self):
+        import subprocess
+        from PIL import Image
+
+        texgen = ROOT / 'template' / 'texgen_blockout.py'
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Q1 blockout mode emits 64x64 bk_stand and bk_pad
+            subprocess.run([sys.executable, str(texgen), 'bktex'], cwd=root, check=True, capture_output=True)
+            for tex_name in ('bk_stand', 'bk_pad', 'bk_telemat'):
+                with Image.open(root / 'bktex' / f'{tex_name}.png') as im:
+                    self.assertEqual(im.size, (64, 64), tex_name)
+
+            # 2. Q2 blockout mode also emits 64x64 bk_stand and bk_pad (PNG + .wal_json)
+            q2_out = root / 'textures' / 'bktex'
+            subprocess.run(
+                [sys.executable, str(texgen), str(q2_out), '--game', 'q2'],
+                cwd=root, check=True, capture_output=True,
+            )
+            for tex_name in ('bk_stand', 'bk_pad', 'bk_telemat'):
+                with Image.open(q2_out / f'{tex_name}.png') as im:
+                    self.assertEqual(im.size, (64, 64), f'q2 {tex_name}')
+                meta = json.loads((q2_out / f'{tex_name}.wal_json').read_text(encoding='utf-8'))
+                self.assertEqual((meta['width'], meta['height']), (64, 64), f'q2 meta {tex_name}')
+
+            # 3. Standard 64x64u and 128x128u inlays using generated bk_stand / bk_pad pass texcheck --strict
+            wad_sizes = {}
+            for line in (root / 'wad_args.txt').read_text(encoding='utf-8').splitlines():
+                tname, rel_png = line.split('=', 1)
+                with Image.open(root / rel_png) as im:
+                    wad_sizes[tname] = im.size
+            wad = root / 'bk.wad'
+            write_wad(wad, wad_sizes)
+            env = {'__name__': 'template_stand_test'}
+            for name in ('_core.py', '_out.py'):
+                p = ROOT / 'template' / name
+                exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), env)
+            env['WAD'] = wad.name
+            env['SYM'] = 'none'
+            env['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+            env['inlay']((-64, -64, 0, 0), 0, 'bk_stand', sym=False)
+            env['inlay']((64, -64, 128, 0), 0, 'bk_pad', sym=False)
+            env['inlay']((-64, 64, 64, 192), 0, 'bk_stand', sym=False)
+            env['spawn'](-192, -192, 0, 0, 's1', sym=False)
+            mp = root / 'stand.map'
+            jp = root / 'stand.json'
+            env['write_map'](str(mp))
+            env['dump'](str(jp))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = texcheck.main([str(mp), '--wad', str(wad), '--strict'])
+            self.assertEqual(rc, 0, buf.getvalue())
+
+    def test_dark_vertical_wall_lighting_diagnostic_q1_and_q2(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._write_png(root / 'textures' / 'custom' / 'floor.png', 64, 64)
+            self._write_png(root / 'textures' / 'custom' / 'wall.png', 128, 128)
+
+            # 1. Q2 BSP38 with a tall 128x128 dark vertical wall (lm=5, matching -minlight 0.04)
+            #    and a 128x16 low stair riser (skipped by min_height=48).
+            #    Floor is 0..32 (lit 120), wall is at x=0, y=0..128, z=0..128 (lm=5).
+            #    Lighting lump: floor 3x3 RGB (27 bytes at offset 0) + wall 9x9 RGB (243 bytes at offset 27).
+            floor_lm = bytes([120, 120, 120] * 9)
+            dark_wall_lm = bytes([5, 5, 5] * 81)
+            lit_wall_lm = bytes([96, 96, 96] * 81)
+            riser_lm = bytes([5, 5, 5] * 18)
+
+            dark_wall_face = {
+                'verts': [(0.0, 0.0, 0.0), (0.0, 128.0, 0.0), (0.0, 128.0, 128.0), (0.0, 0.0, 128.0)],
+                'normal': (1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': len(floor_lm),
+            }
+            riser_face = {
+                'verts': [(64.0, 0.0, 0.0), (64.0, 128.0, 0.0), (64.0, 128.0, 16.0), (64.0, 0.0, 16.0)],
+                'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255),
+                'lightofs': len(floor_lm) + len(dark_wall_lm),
+            }
+            bsp_dark_wall = _write_q2_test_bsp(
+                root / 'dark_wall.bsp',
+                lighting=floor_lm + dark_wall_lm + riser_lm,
+                extra_faces=(dark_wall_face, riser_face),
+            )
+            rep = texcheck.audit(bsp_dark_wall, search_paths=[root])
+            self.assertEqual(rep['counts'], {})  # advisory by default; does not fail --strict
+            wl = rep['wall_lighting']
+            self.assertIsNotNone(wl)
+            self.assertEqual(wl['faces'], 2)
+            self.assertAlmostEqual(wl['p50'], 5.0, places=2)
+            self.assertEqual(wl['dark_faces'], 1)  # only the 128x128 wall, NOT the 128x16 riser
+            self.assertTrue(wl['advisory'])
+            self.assertEqual(len(wl['darkest_faces']), 1)
+            self.assertEqual(wl['darkest_faces'][0]['area'], 16384.0)
+
+            # CLI prints advisory summary + ADVISORY dark-wall line and passes --strict by default
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_default = texcheck.main([str(bsp_dark_wall), '--path', str(root), '--strict'])
+            self.assertEqual(rc_default, 0)
+            self.assertIn('wall lighting:', buf.getvalue())
+            self.assertIn('ADVISORY dark-wall:', buf.getvalue())
+
+            # Opt-in --wall-dark-threshold 6 emits dark-wall finding and fails --strict; --ignore suppresses it
+            buf2 = io.StringIO()
+            with contextlib.redirect_stdout(buf2):
+                rc_thresh = texcheck.main([str(bsp_dark_wall), '--path', str(root), '--wall-dark-threshold', '6', '--strict'])
+                rc_ign = texcheck.main([
+                    str(bsp_dark_wall), '--path', str(root),
+                    '--wall-dark-threshold', '6', '--ignore', 'dark-wall', '--strict',
+                ])
+            self.assertEqual(rc_thresh, 1, buf2.getvalue())
+            self.assertEqual(rc_ign, 0, buf2.getvalue())
+            self.assertIn('dark-wall:', buf2.getvalue())
+
+            # Lit wall -> advisory=False, 0 dark_faces, passes --wall-dark-threshold 6 --strict
+            bsp_lit_wall = _write_q2_test_bsp(
+                root / 'lit_wall.bsp',
+                lighting=floor_lm + lit_wall_lm + riser_lm,
+                extra_faces=(dark_wall_face, riser_face),
+            )
+            rep_lit = texcheck.audit(bsp_lit_wall, search_paths=[root], wall_dark_threshold=6.0)
+            self.assertEqual(rep_lit['counts'], {})
+            self.assertFalse(rep_lit['wall_lighting']['advisory'])
+            self.assertEqual(rep_lit['wall_lighting']['dark_faces'], 0)
+            self.assertGreater(rep_lit['wall_lighting']['p50'], 50.0)
+
+            # Low p25 from dark small trim/risers plus a single <5% dark wall face must NOT trigger advisory
+            big_lit_lm = bytes([96, 96, 96] * (33 * 17))
+            small_dark_lm = bytes([5, 5, 5] * (5 * 5))
+            trim_strip_lm = bytes([5, 5, 5] * (33 * 2))
+            off_lit = len(floor_lm)
+            off_small = off_lit + len(big_lit_lm)
+            off_trim = off_small + len(small_dark_lm)
+            big_lit_face = {
+                'verts': [(0.0, 0.0, 0.0), (0.0, 512.0, 0.0), (0.0, 512.0, 256.0), (0.0, 0.0, 256.0)],
+                'normal': (1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_lit,
+            }
+            small_dark_face = {
+                'verts': [(128.0, 0.0, 0.0), (128.0, 64.0, 0.0), (128.0, 64.0, 64.0), (128.0, 0.0, 64.0)],
+                'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_small,
+            }
+            trim_faces = tuple(
+                {
+                    'verts': [(64.0 + i * 16.0, 0.0, 0.0), (64.0 + i * 16.0, 512.0, 0.0),
+                              (64.0 + i * 16.0, 512.0, 16.0), (64.0 + i * 16.0, 0.0, 16.0)],
+                    'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                    'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_trim,
+                }
+                for i in range(3)
+            )
+            bsp_low_p25 = _write_q2_test_bsp(
+                root / 'low_p25_wall.bsp',
+                lighting=floor_lm + big_lit_lm + small_dark_lm + trim_strip_lm,
+                extra_faces=(big_lit_face, small_dark_face, *trim_faces),
+            )
+            rep_low_p25 = texcheck.audit(bsp_low_p25, search_paths=[root])
+            wl_p25 = rep_low_p25['wall_lighting']
+            self.assertLessEqual(wl_p25['p25'], 6.0)
+            self.assertEqual(wl_p25['dark_faces'], 1)
+            self.assertLess(wl_p25['dark_area_share'], 0.05)
+            self.assertFalse(wl_p25['advisory'])
+            buf_p25 = io.StringIO()
+            with contextlib.redirect_stdout(buf_p25):
+                rc_p25 = texcheck.main([str(bsp_low_p25), '--path', str(root), '--strict'])
+            self.assertEqual(rc_p25, 0)
+            self.assertNotIn('ADVISORY dark-wall:', buf_p25.getvalue())
+
+            # Invalid --wall-dark-threshold rejected with exit code 2
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                texcheck.main([str(bsp_dark_wall), '--path', str(root), '--wall-dark-threshold', '-1'])
+            self.assertEqual(cm.exception.code, 2)
+
+            # 2. Q1 BSP29 wall_lighting_checks direct verification (light0=2 -> ezQuake lm=3.0)
+            q1_bsp = root / 'q1_wall.bsp'
+            write_bsp(q1_bsp, lighting=bytes([2] * 81))
+            # Scale the vertical wall in write_bsp (which is 32x32) to 128x128 so area >= 4096 & z_span >= 48
+            raw = bytearray(q1_bsp.read_bytes())
+            v_off, v_len = struct.unpack_from('<ii', raw, 4 + 3 * 8)
+            for idx in range(v_len // 12):
+                vx, vy, vz = struct.unpack_from('<3f', raw, v_off + idx * 12)
+                struct.pack_into('<3f', raw, v_off + idx * 12, vx, vy * 4.0, vz * 4.0)
+            q1_bsp.write_bytes(bytes(raw))
+            rep_q1 = texcheck.audit(q1_bsp)
+            self.assertIsNotNone(rep_q1['wall_lighting'])
+            self.assertAlmostEqual(rep_q1['wall_lighting']['p50'], 3.0, places=2)
+            self.assertEqual(rep_q1['wall_lighting']['dark_faces'], 1)
+            self.assertTrue(rep_q1['wall_lighting']['advisory'])
+            rep_q1_strict = texcheck.audit(q1_bsp, wall_dark_threshold=4.0)
+            self.assertEqual(rep_q1_strict['counts'].get('dark-wall'), 1)
+
+            # 3. Unlit BSP and .map-only runs record skipped dark-wall coverage (NOT CHECKED)
+            bsp_unlit = _write_q2_test_bsp(root / 'unlit_wall.bsp', lighting=b'', extra_faces=(dark_wall_face,))
+            rep_unlit = texcheck.audit(bsp_unlit, search_paths=[root], wall_dark_threshold=6.0)
+            self.assertIsNone(rep_unlit['wall_lighting'])
+            self.assertIn('dark walls: no compiled lighting (fullbright map)', rep_unlit['coverage']['skipped'])
+            buf_unlit = io.StringIO()
+            with contextlib.redirect_stdout(buf_unlit):
+                rc_unlit = texcheck.main([str(bsp_unlit), '--path', str(root), '--wall-dark-threshold', '6', '--strict'])
+            self.assertEqual(rc_unlit, 0)
+            self.assertIn('NOT CHECKED: dark walls: no compiled lighting (fullbright map)', buf_unlit.getvalue())
+
+            map_only = root / 'map_only.map'
+            map_only.write_text(
+                entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 64, 64, 64, 'custom/wall'))),
+                encoding='utf-8',
+            )
+            rep_map_only = texcheck.audit(map_only, search_paths=[root], game='q2', wall_dark_threshold=6.0)
+            self.assertIsNone(rep_map_only['wall_lighting'])
+            self.assertIn('dark walls: no companion BSP', rep_map_only['coverage']['skipped'])
 
 
 if __name__ == '__main__':

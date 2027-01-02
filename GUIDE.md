@@ -74,8 +74,8 @@ qmap/                   shared tools - reuse or extend as needed
   q2modes.py            Quake 2 mode profiles & validators (Duel/TDM OpenTDM, FFA OpenFFA, RA2 arena keys, Instagib rail sightlines, Freeze Tag thaw spots & grapple routes)
   collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
                         report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
-  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture & auto-discovered inlay() (--json, seamless=True opt-out) fractional panel tiling & UV origin checks,
-                        leftover bk_* blockout texture detection (leftover-blockout), uncontained vertical liquid faces (uncontained-liquid), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
+  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment (`--seamless-texture` opt-out), func_plat / --panel-texture (any orientation) & auto-discovered inlay()/panel() (--json, seamless=True opt-out) fractional panel tiling & UV origin checks,
+                        leftover bk_* blockout texture detection (leftover-blockout), uncontained vertical liquid faces (uncontained-liquid), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), compiled standable-floor lightmap lint, and advisory vertical-wall lighting percentiles (`wall_lighting` / `--wall-dark-threshold`) (BSP29/BSP2/BSP2rmq & Q2 BSP38)
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit, dual-layer sky* compositing) & Q2 BSP38 (in-BSP RGB + PNG, local env/<SKY>* cubemap skybox projection) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets, animation chains & seamless `save_q2_skybox()` writer
@@ -602,7 +602,12 @@ high-speed strafejumping and wall-hugging never snag.
     `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
     (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
     `bk_clip.wal_json`, with the resulting harmless `qbsp` missing-texture warning filtered by
-    `build.sh`).
+    `build.sh`). Both Q1 and Q2 `template/build.sh` runs pass `-verbose` to `qbsp` and **fail
+    loudly** (`exit 1`; opt out only for debugging with `ALLOW_DROPPED_FACES=1`) whenever
+    solid/visible faces are dropped (`sides not found` — live HOM voids); in Q2 builds with
+    `PLAYERCLIP` brushes, `build.sh` classifies every logged `-verbose` portal against the
+    compiled BSP38 tree so harmless `PLAYERCLIP`-only `MarkVisibleSides` noise is suppressed
+    while real dropped solid/visible faces still fail with their exact coordinates.
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
     ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
     limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
@@ -1928,12 +1933,26 @@ balance**.
     `56u` Q1/Q2 hull so zero deceptive-opening warnings fire). All steps share a `prism_groups` ID
     and `kind='stair'` so flush central drums (`cylinder(..., kind=None)`), rotunda walls, and
     upper landings pass `check.py` cleanly in all symmetry modes.
-  - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
-    room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
-    perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
-    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)` or
-    `(side_or_angle, width, z_lo, z_top)`, where `z_top` and `z_lo` are **absolute world Z**, not
-    opening height above `z0`).
+  - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True, u_period=128, primary=False, grammar=None, per_arc_u=False)` —
+    leak-safe circular room: carves the enclosing 16-grid box (forwarding `primary=` and
+    `grammar=` to `carve()`, including the `TEAM_PAIR` symmetric copy) and tiles the outer
+    spandrels with exact disjoint convex perimeter wedges (no hollow cavities behind the curved
+    wall), preserving exact unclipped facet planes across doorway cuts so short chords never tilt
+    into `qbsp` dropped faces. `openings` accepts 3-tuples `(side_or_angle, width, z_top)` or
+    4-tuples `(side_or_angle, width, z_lo, z_top)` (where `z_top` and `z_lo` are **absolute world
+    Z**, not opening height above `z0`; raises `ValueError` on `width <= 0`, `z_top <= z_lo`,
+    openings completely outside `[z0, z1]`, or malformed tuples, and records a `rotunda_warnings`
+    note when stacked openings on the same side differ by a narrow `< 8u`/side sliver). By default
+    (`per_arc_u=False`), `fit_u=True` wraps U globally around the full uncut perimeter; for
+    **focal-motif wall textures in opened rotundas**, pair plain doorway jambs with
+    `per_arc_u=True` so U fits/centers independently on each doorway-split arc segment instead of
+    slicing motifs at quadrant corners (with `fit_u=True`, bays `>= 0.75 * u_period` — e.g.
+    `>= 96u` for `u_period=128` — fit whole tiles so upper doorway lintels stay seamless with
+    adjacent wall arcs, while narrower bays center at unit scale to avoid squashing and leave a
+    U-phase step on the lintel sides). Wide rotundas (`r >= 256`) need a **perimeter light ring**
+    (e.g., 6–8 `point_light()` entities at `~60–70%` of the radius, plus an upper ring on tall
+    shafts): central lights alone fall off to compiler minlight (`light0 = 2`) on the outer curved
+    walls while `FLOOR_MINLIGHT` masks the falloff on floors.
 * **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
   (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
   wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`
@@ -2234,13 +2253,16 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   per-view means appear on tile captions and in `--report` JSON. Unsafe cameras are excluded.
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
-  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / auto-discovered `inlay()`
-  (via companion `<NAME>.json` or `--json`; opt out repeating floor patches via `inlay(..., seamless=True)`)
-  / `--panel-texture` fractional panel tiling and inlay UV
+  checks local wall-course/U seams (use `--seamless-texture GLOB` to skip patternless solid/metal
+  wall textures), 64u `*` portal centers, `func_plat` / auto-discovered `inlay()` & vertical
+  `panel()` decals (via companion `<NAME>.json` or `--json`; opt out repeating floor patches via
+  `inlay(..., seamless=True)`) / `--panel-texture` (horizontal, vertical, or angled) fractional
+  panel tiling, `panel()` `tex_px` width matching, and inlay/panel UV
   origin alignment (`panel-tile-fraction`), uncontained vertical liquid faces (`uncontained-liquid`),
   leftover `bk_*` / `*_bk` blockout textures mixed into custom-textured maps (`leftover-blockout`),
-  WAD textures, illusionary liquid/sky contents, sky overlays/curtains, and compiled pitch-black
-  standable floor samples.
+  WAD textures, illusionary liquid/sky contents, sky overlays/curtains, compiled pitch-black
+  standable floor samples (`dark-floor`), and advisory compiled vertical-wall lightmap percentiles
+  (`wall_lighting`, plus opt-in `--wall-dark-threshold N` for `dark-wall` findings).
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
@@ -2389,6 +2411,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   pass, not only after layout changes.
 * Tall rooms need stronger ceiling lamps; hang them 40 below the ceiling (no glare pool on it).
   Free-standing columns get unlit faces under a lamp directly above — light the lanes beside them.
+  **Wide rotundas (`r >= 256`) need a perimeter light ring** (e.g., 6–8 `point_light()` entities
+  around `~60–70%` of the radius at mid-height, and a second upper ring on tall shafts): central
+  lamps or sky oculi alone fall off to near-black compiler minlight on the outer curved walls
+  while `FLOOR_MINLIGHT` hides the drop on floors. Check `texcheck.py`'s advisory `wall lighting:`
+  percentiles (or `--wall-dark-threshold`) after lighting builds.
 * Lamp colour carries mood; **team colour lives in textures and fullbright strips**, not in
   coloured lightmaps (not every client loads `.lit`).
 * **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in

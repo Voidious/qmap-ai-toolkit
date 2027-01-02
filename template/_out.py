@@ -190,6 +190,11 @@ def stair_warnings():
     return list(STAIR_WARNINGS) if 'STAIR_WARNINGS' in globals() else []
 
 
+def rotunda_warnings():
+    """Return warnings recorded when stacked rotunda() openings slice narrow wall slivers."""
+    return list(ROTUNDA_WARNINGS) if 'ROTUNDA_WARNINGS' in globals() else []
+
+
 def wiring_warnings():
     """Return warnings for dangling target/killtarget references, unreferenced targetnames,
     or target= links whose recipients have no .use handler in vanilla QuakeC."""
@@ -1257,6 +1262,7 @@ def detail_pieces():
         fit_u = bool(meta.get('fit_u'))
         u_per = meta.get('u_period')
         edge_uvs = meta.get('edge_uvs') or {}
+        edge_planes = meta.get('edge_planes') or {}
         edge_lens = [math.hypot(P[(k + 1) % k_][0] - P[k][0], P[(k + 1) % k_][1] - P[k][1]) for k in range(k_)]
         perim = sum(edge_lens)
         if wrap_u and fit_u:
@@ -1269,7 +1275,16 @@ def detail_pieces():
         for k in range(k_):
             (ax, ay), (bx, by) = P[k], P[(k + 1) % k_]
             L = edge_lens[k]
-            n_ = ((by - ay) / L, -(bx - ax) / L, 0)
+            ep = edge_planes.get(k)
+            if ep is not None:
+                enx, eny, epx, epy = ep
+                n_ = (enx, eny, 0)
+                U_ = (-eny, enx, 0)
+                p_plane = (epx, epy)
+            else:
+                n_ = ((by - ay) / L, -(bx - ax) / L, 0)
+                U_ = ((bx - ax) / L, (by - ay) / L, 0)
+                p_plane = (ax, ay)
             mx_, my_ = (ax + bx) / 2, (ay + by) / 2
             # March outward in 8-unit steps past the prism's own 'diag' stand-in cells, stopping
             # immediately if we hit real solid so a chamfer never reads through a thin wall.
@@ -1285,10 +1300,10 @@ def detail_pieces():
                 if not any(m2 == 'diag' and a2 < z1 and b2 > z0 for a2, b2, m2 in cols[pi_][pj_]):
                     break
             uv_spec = edge_uvs.get(k) if k in edge_uvs else ((s_acc, wrap_su) if wrap_u else None)
-            faces_.append(((ax, ay), n_, ((bx - ax) / L, (by - ay) / L, 0), ni, uv_spec))
+            faces_.append(((ax, ay), p_plane, n_, U_, ni, uv_spec))
             s_acc += L
         cuts = {z0, z1}
-        for _, _, _, ni, _ in faces_:
+        for _, _, _, _, ni, _ in faces_:
             if ni and kind is None:
                 cuts |= {z for z in band_cuts(ni) if z0 < z < z1}
         cuts = sorted(cuts)
@@ -1301,7 +1316,7 @@ def detail_pieces():
             mid = (za + zb) / 2
             fs = [sface((0, 0, -1), (P[0][0], P[0][1], za), bot_tex, 0, 0),
                   sface((0, 0, 1), (P[0][0], P[0][1], zb), top_tex, 0, 0)]
-            for (ax, ay), n_, U, ni, uv_spec in faces_:
+            for (ax, ay), (epx, epy), n_, U, ni, uv_spec in faces_:
                 if kind is not None:
                     tex = textures(kind, (ni or {'th': tht})['th'], None)[2]
                     voff = z0 % PERIOD['base'] if kind == 'rail' else z1 % 128
@@ -1315,11 +1330,11 @@ def detail_pieces():
                 if uv_spec is not None:
                     u_start, su = uv_spec
                     uoff = (u_start - (ax * U[0] + ay * U[1])) / su
-                    fs.append(vface(n_, (ax, ay, za), tex, U, uoff, (0, 0, -1), voff, su, 1))
+                    fs.append(vface(n_, (epx, epy, za), tex, U, uoff, (0, 0, -1), voff, su, 1))
                 elif (kind is None or not _own_corner(kind)) and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
-                    fs.append(sface(n_, (ax, ay, za), tex, 0, voff))
+                    fs.append(sface(n_, (epx, epy, za), tex, 0, voff))
                 else:
-                    fs.append(vface(n_, (ax, ay, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
+                    fs.append(vface(n_, (epx, epy, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
             EXTRA['skin' if kind in ('pillar', 'pbase', 'pcap', 'crate') else 'world'].append('{\n' + '\n'.join(fs) + '\n}')
 
     # ---- non-box architecture: sloped/vaulted ceilings, pendant lamps, arch trims, trusses,
@@ -2705,6 +2720,8 @@ def write_map(path):
         print(msg, file=sys.stderr)
     for msg in stair_warnings():
         print(msg, file=sys.stderr)
+    for msg in rotunda_warnings():
+        print(msg, file=sys.stderr)
     return len(bs)
 
 
@@ -2931,6 +2948,7 @@ def dump_data(path=None):
                'zone_floor_warnings': zone_floor_warnings(),
                'wiring_warnings': wiring_warnings(),
                'stair_warnings': stair_warnings(),
+               'rotunda_warnings': rotunda_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
     lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
     if lmeta:

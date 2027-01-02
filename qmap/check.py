@@ -14417,6 +14417,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for msg in push_warnings:
             out('  - ' + msg)
 
+    rotunda_warns = list(d.get('rotunda_warnings') or [])
+    if rotunda_warns:
+        out(f'ROTUNDA WARNINGS ({len(rotunda_warns)}):')
+        for msg in rotunda_warns:
+            out('  - ' + msg)
+
     blockout_warns = check_blockout_textures(d)
     if blockout_warns:
         out(f'LEFTOVER BLOCKOUT TEXTURES ({len(blockout_warns)} warning(s) — mixed custom + blockout textures):')
@@ -14460,6 +14466,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         zone_floor_warnings=zf_warns,
         stair_warnings=stair_warns,
         push_warnings=push_warnings,
+        rotunda_warnings=rotunda_warns,
         blockout_warnings=blockout_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
