@@ -1398,6 +1398,19 @@ def _format_step_recommendation(comps, rec):
     return True, None
 
 
+def _declared_step_advice(comps, ugap):
+    """Recommend a step for `--declared` certification: prefer `ugap / 2`, falling back to `ugap`
+    itself when `ugap / 2` exceeds the voxel/slice budget (since certification uses strict `<`)."""
+    half = ugap / 2.0
+    half_fits, _ = _format_step_recommendation(comps, half)
+    if half_fits:
+        return f'rerun with --step {half:g}'
+    gap_fits, gap_over = _format_step_recommendation(comps, ugap)
+    if gap_fits:
+        return f'rerun with --step {ugap:g}'
+    return f'resolving at --step {ugap:g} needs {gap_over}; compare a narrower pair'
+
+
 def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
     """Finest parallel-plane gap (>= min_delta) between differing brushes in the same merged ROI
     whose AABBs overlap within the gap along the plane normal.
@@ -1710,10 +1723,7 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
         elif undeclared_total == 0 and ugap is not None:
             ugap_s = f'{ugap:g}'
             uunit = 'unit' if ugap_s == '1' else 'units'
-            urec = ugap / 2.0
-            urec_fits, urec_over = _format_step_recommendation(ucomps, urec)
-            utail = (f'rerun with --step {urec:g}' if urec_fits
-                     else f'resolving at --step {urec:g} needs {urec_over}; compare a narrower pair')
+            utail = _declared_step_advice(comps, ugap)
             print(f'WARNING: {label}: cannot certify --declared: geometry outside declared boxes '
                   f'has features down to {ugap_s} {uunit} (< step {step:g}; {utail})',
                   file=sys.stderr, flush=True)
@@ -1752,10 +1762,7 @@ def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out
             _record_zero_audit(unresolved_gap=ugap)
             ugap_s = f'{ugap:g}'
             uunit = 'unit' if ugap_s == '1' else 'units'
-            urec = ugap / 2.0
-            urec_fits, urec_over = _format_step_recommendation(ucomps, urec)
-            utail = (f'rerun with --step {urec:g}' if urec_fits
-                     else f'resolving at --step {urec:g} needs {urec_over}; compare a narrower pair')
+            utail = _declared_step_advice(comps, ugap)
             if not under_resolved:
                 print(f'WARNING: {label}: cannot certify --declared: geometry outside declared boxes '
                       f'has features down to {ugap_s} {uunit} (< step {step:g}; {utail})',

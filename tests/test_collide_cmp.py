@@ -1418,6 +1418,23 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         self.assertEqual(rc_pinch, 2, msg=f'stdout={out_pinch}\nstderr={err_pinch}')
         self.assertIn('features down to 3 units', out_pinch)
 
+    def test_declared_step_advice_falls_back_to_gap_when_half_gap_over_budget(self):
+        # 2000 x 2000 x 1000 ROI: at step=0.5 it is 32G voxels (over 10G limit), while at step=1
+        # it is 4G voxels (4M slice, fits budget). Advice should suggest --step 1 instead of dead-ending.
+        comps = [([0.0, 0.0, 0.0], [2000.0, 2000.0, 1000.0])]
+        advice = cc._declared_step_advice(comps, 1.0)
+        self.assertIn('rerun with --step 1', advice)
+        self.assertNotIn('compare a narrower pair', advice)
+
+        # Tiny ROI: half-gap (0.5) fits comfortably
+        small_comps = [([0.0, 0.0, 0.0], [64.0, 64.0, 64.0])]
+        self.assertIn('rerun with --step 0.5', cc._declared_step_advice(small_comps, 1.0))
+
+        # Huge ROI with tiny gap (0.05): both 0.025 and 0.05 exceed budget
+        over_advice = cc._declared_step_advice(comps, 0.05)
+        self.assertIn('resolving at --step 0.05 needs', over_advice)
+        self.assertIn('compare a narrower pair', over_advice)
+
 
 if __name__ == '__main__':
     unittest.main()
