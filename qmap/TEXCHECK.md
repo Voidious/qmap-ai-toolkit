@@ -14,6 +14,8 @@ python3 qmap/texcheck.py map_b4.map --bsp builds/map_b4.bsp --strict
 python3 qmap/texcheck.py builds/map_b4.bsp --map source/map_b4.map
 python3 qmap/texcheck.py map_b4.map --wad textures/stone.wad --wad textures/signs.wad
 python3 qmap/texcheck.py map_b4.bsp --wall-texture '*stone*' --wall-texture '*wall*'
+python3 qmap/texcheck.py map_b4.bsp --seamless-texture '*metal*' --seamless-texture '*trim*'
+python3 qmap/texcheck.py map_b4.bsp --wall-dark-threshold 6 --strict
 python3 qmap/texcheck.py q2map_b1.map --bsp q2map_b1.bsp --path . --strict
 TEXCHECK=1 bash template/build.sh
 TEXCHECK=1 GAME=q2 bash template/build.sh
@@ -40,7 +42,7 @@ the existing build/check exit-code conventions.
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide Q1 `*` or Q2 `SURF_WARP` portal whose projected world-U center is not 32 modulo 64. |
-| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` surface from companion `<NAME>.json` (checking both integer tile span and `(0, 0) mod (w, h)` UV origin alignment; opt out plain repeating zones with `inlay(..., seamless=True)`), or opt-in `--panel-texture GLOB` horizontal inlay/panel whose projected UV span is not an integer multiple of its texture period. |
+| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` floor/ceiling surface or vertical `panel()` decal from companion `<NAME>.json` (`inlays`/`decals`, checking integer tile span, `(0, 0) mod (w, h)` UV origin alignment, and `panel()` `tex_px` vs actual texture width; opt out plain repeating inlays with `inlay(..., seamless=True)`), or opt-in `--panel-texture GLOB` surface (horizontal, vertical, or angled) whose projected UV span is not an integer multiple of its texture period. |
 | `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
 | `missing-wad` | A Q1 source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied Q1 WAD set or Q2 `textures/` tree, or a compiled face without texture pixels/dimensions. |
@@ -50,6 +52,7 @@ the existing build/check exit-code conventions.
 | `uncontained-liquid` | Near-vertical (`\|nz\| < 0.25`) visible compiled BSP worldspawn liquid face (`*water`/`*lava`/`*slime` in Q1, skipping classic `*teleport`/`*portal` curtains; `CONTENTS_WATER\|LAVA\|SLIME` in Q2) bordering an empty air leaf on the outside (freestanding "aquarium wall"). Opt out intentional waterfalls via `liquid(..., open_sides=...)` / `waterfall=True` or `--ignore uncontained-liquid`. |
 | `skybox-seam` | Q2 local custom skybox (`env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}`) whose adjacent faces disagree across any of the 12 cube edges by a mean per-channel RGB difference above `--skybox-tolerance` (default `8`) under Q2's `st_to_vec` orientation. |
 | `dark-floor` | Exactly black lightmap illumination at grid centers on standable upward-facing floor polygons. |
+| `dark-wall` | Opt-in (`--wall-dark-threshold N`) substantial near-vertical solid-model wall face (`area >= 4096 u^2`, height `>= 48u`) whose 90th-percentile lightmap luminance is `<= N`. Regardless of flags, lit BSP audits always compute and print an advisory `wall_lighting` percentile/floor summary (`min`, `p05/10/25/50/90`, dark share at `<= 6`, and darkest large wall faces). |
 
 ### Courses and seams
 
@@ -82,8 +85,12 @@ non-coplanar projections are not directly comparable: ordinary QuakeEd walls
 can project X on one wall and Y on the next without a design error. Use
 `--corner-u` when the material is deliberately intended to match U at corners;
 these findings have the separate `corner-u-phase` code. Restrict the material
-set with repeatable `--wall-texture GLOB`, or use `--ignore wall-u-phase` when
-reviewing only horizontal courses. Ignored findings remain in the JSON report,
+set with repeatable `--wall-texture GLOB`, exclude plain/patternless wall
+textures (such as flat metal or solid panels) with repeatable
+`--seamless-texture GLOB`, or use `--ignore wall-u-phase` when
+reviewing only horizontal courses. Both `--wall-texture` and
+`--seamless-texture` match against the full texture name (and in Quake 2 also
+against the leaf name after `/` when the glob contains no `/`). Ignored findings remain in the JSON report,
 alongside `ignored_codes`; they do not trigger strict failure. Texture pixel
 content is not analyzed for whether a pattern makes a seam noticeable.
 
@@ -116,17 +123,22 @@ and GUIDE Gotcha 25. Width and phase refer to the static unwarped projection.
 
 `panel-tile-fraction` is an advisory style lint (not a classic-calibrated pass/fail check —
 classic/id maps such as `e1m1`/`e1m3`/`e2m2` frequently slice `func_plat` tops or use
-multi-brush trim tops). It audits `func_plat` top faces and any `inlay()` floor/ceiling decals
-declared in the companion `<NAME>.json` (`inlays`, auto-discovered beside the `.map`/`.bsp` or
-passed via `--json`, checking both integer tile multiples and `(0, 0) mod (w, h)` UV origin
-alignment) by default — plus any additional horizontal surfaces matching repeatable
-`--panel-texture GLOB` — catching bordered lift decks or medallions sliced mid-tile or off-center
-(e.g. a `128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`, or a `128×128` medallion placed
-on a `96×96` `inlay()`). Plain worldspawn floors outside declared `inlay()` rects are not flagged
-unless selected via `--panel-texture`. Fix by sizing the platform or `inlay()` rect to an integer
-multiple of the texture size, passing `fit=True` (with `tex_px`) on `plat()` for a clean single
-tile, passing `seamless=True` on `inlay()` for plain repeating floor/ceiling textures, or ignoring
-intentionally seamless/centered decks via `--ignore panel-tile-fraction`.
+multi-brush trim tops). It audits `func_plat` top faces, any `inlay()` floor/ceiling decals
+declared in the companion `<NAME>.json` (`inlays`), and any vertical `panel()` wall decals
+declared in `<NAME>.json` (`decals`, auto-discovered beside the `.map`/`.bsp` or passed via
+`--json`, checking integer tile multiples, `(0, 0) mod (w, h)` UV origin alignment, and
+whether `panel()`'s `tex_px` matches the actual texture width in the WAD or Q2 PNG) by default —
+plus any additional surfaces (horizontal, vertical, or angled) matching repeatable
+`--panel-texture GLOB` — catching bordered lift decks, medallions, or wall plaques sliced
+mid-tile, cropped by a wrong `tex_px`, or shifted off-center (e.g. a `128×96` lift using a
+`64×64` bordered deck at `2.0 × 1.5`, a `128×128` medallion placed on a `96×96` `inlay()`, or
+a `96×96` wall `panel(..., tex_px=96)` cropping 32px off a `128×128` plaque). Plain worldspawn
+floors/walls outside declared `inlay()`/`panel()` rects are not flagged unless selected via
+`--panel-texture`. Fix by sizing the platform or `inlay()` rect to an integer multiple of the
+texture size, passing the texture's true pixel width as `tex_px=` on `panel()`, passing
+`fit=True` (with `tex_px`) on `plat()` for a clean single tile, passing `seamless=True` on
+`inlay()` for plain repeating floor/ceiling textures, or ignoring intentionally
+seamless/centered decks via `--ignore panel-tile-fraction`.
 
 ### Leftover blockout textures
 
@@ -200,6 +212,28 @@ dynamic lights, switches, or entity models. Grid centers can miss small dark
 patches; lower `--floor-step` when investigating one. `--max-floor-cells`
 defaults to 1,000,000 candidate cells and refuses oversized runs explicitly.
 
+### Dark vertical walls
+
+Because `FLOOR_MINLIGHT` protects walkable floors while leaving walls unboosted,
+dark-floor checks alone can miss near-black vertical walls (such as outer walls of
+a wide `r >= 256` `rotunda()` lit only from the center, which fall back to compiler
+`-minlight`). On every lit compiled BSP (Q1 or Q2), `texcheck.py` audits exposed
+near-vertical solid-model faces (`|normal.z| < 0.7`, excluding sky, warp/liquid,
+hidden/special, and predominantly fullbright Q1 textures) on the same `0..255`
+Rec.601 lightmap luminance scale as `dark-floor`:
+
+- **Always-on advisory summary (`wall_lighting`)**: reports `min`, `p05`, `p10`,
+  `p25`, `p50`, `p90`, `mean`, `dark_share` (fraction of luxels `<= 6`, catching
+  both Q1 `-minlight 5` at `3.0` and Q2 `-minlight 0.04` at `5.0`), the count and
+  wall-area share of substantial near-black vertical walls (`area >= 4096 u^2`,
+  height `>= 48u`, lightmap `p90 <= 6`), and up to 5 darkest wall faces. When
+  broadly under-lit walls are detected (`dark_area_share >= 5%` or `p25 < threshold`),
+  CLI prints an `ADVISORY dark-wall:` line naming the worst faces without failing
+  `--strict`.
+- **Opt-in strict threshold (`--wall-dark-threshold N`)**: emit `dark-wall`
+  findings into `findings` for every substantial vertical wall face with lightmap
+  `p90 <= N` (0..255), which fails `--strict` unless suppressed with `--ignore dark-wall`.
+
 ## Quake 2 (BSP38)
 
 `texcheck.py` supports Quake 2 `.map` files and compiled BSP38 (`IBSP:38` and `QBSP:38`) files.
@@ -220,10 +254,11 @@ no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
   PNGs are reported as `missing-texture` when a `textures/` root exists (hidden `SURF_NODRAW` /
   `SURF_HINT` / `SURF_SKIP` and `SURF_SKY` faces are exempt).
 - **Courses, seams, portals, panels, and blockout lint:** Wall courses (`wall-course`), coplanar
-  and corner U phases (`wall-u-phase`, `--corner-u`), `func_plat` / `--panel-texture` tiling
-  (`panel-tile-fraction`), and `leftover-blockout` run identically to Q1 on visible non-warp,
-  non-sky faces. Portal alignment (`portal-alignment`) matches vertical `SURF_WARP` faces whose
-  leaf name contains `tele` or `portal` (or matches `--portal-texture`).
+  and corner U phases (`wall-u-phase`, `--corner-u`, `--seamless-texture`), `func_plat` / JSON
+  `inlays` & `decals` / `--panel-texture` tiling (`panel-tile-fraction`), and `leftover-blockout`
+  run identically to Q1 on visible non-warp, non-sky faces (matching both full `<set>/<name>`
+  and leaf `<name>` when a glob has no `/`). Portal alignment (`portal-alignment`) matches vertical
+  `SURF_WARP` faces whose leaf name contains `tele` or `portal` (or matches `--portal-texture`).
 - **Sky overlap and sky curtains:** Both `sky-overlap` and `sky-curtain` identify sky surfaces by
   the Q2 `SURF_SKY` surface flag (`1 << 2`) rather than the Q1 `sky*` texture-name prefix, so any
   sky texture name works.

@@ -502,11 +502,22 @@ def phase_error(values, period):
     return np.abs((np.asarray(values) + period / 2) % period - period / 2)
 
 
-def alignment_checks(faces, band_gap=32, patterns=(), *, corner_u=False):
+def _match_texture_globs(texture, patterns):
+    name = texture.lower()
+    stem = name.rsplit('/', 1)[-1]
+    for pattern in patterns:
+        pat = pattern.lower()
+        if fnmatch.fnmatchcase(name, pat) or ('/' not in pat and fnmatch.fnmatchcase(stem, pat)):
+            return True
+    return False
+
+
+def alignment_checks(faces, band_gap=32, patterns=(), *, corner_u=False, seamless_patterns=()):
     walls = [face for face in faces if abs(face.normal[2]) < EPSILON and face.period
              and not _is_tool_or_hidden_face(face) and not _is_warp_or_liquid_face(face)
              and not _is_sky_face(face)
-             and (not patterns or any(fnmatch.fnmatchcase(face.texture.lower(), pattern.lower()) for pattern in patterns))]
+             and (not patterns or _match_texture_globs(face.texture, patterns))
+             and not (seamless_patterns and _match_texture_globs(face.texture, seamless_patterns))]
     findings, seen = [], set()
 
     def compare(first, second, points, components, corner=False):
@@ -670,6 +681,84 @@ def _match_inlay_index(face, inlays):
     return None
 
 
+def _normalize_decals(raw_decals):
+    """Normalize generator JSON `decals` entries into `(x0, y0, z0, x1, y1, z1, tex_lower, tex_px, freestanding)`."""
+    out = []
+    for entry in raw_decals or ():
+        if isinstance(entry, dict):
+            bounds = entry.get('bounds')
+            rect = entry.get('rect')
+            if isinstance(bounds, (list, tuple)) and len(bounds) == 6:
+                x0, y0, z0, x1, y1, z1 = bounds
+            elif isinstance(rect, (list, tuple)) and len(rect) == 4 and entry.get('z0') is not None and entry.get('z1') is not None:
+                x0, y0, x1, y1 = rect
+                z0, z1 = entry['z0'], entry['z1']
+            else:
+                continue
+            tex = entry.get('tex')
+            tex_px = entry.get('tex_px')
+            freestanding = bool(entry.get('freestanding', False))
+        elif isinstance(entry, (list, tuple)) and len(entry) >= 7:
+            x0, y0, z0, x1, y1, z1, tex = entry[:7]
+            tex_px = entry[7] if len(entry) > 7 else None
+            freestanding = bool(entry[8]) if len(entry) > 8 else False
+        else:
+            continue
+        if tex is None:
+            continue
+        try:
+            coords = [float(v) for v in (x0, y0, z0, x1, y1, z1)]
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(coords).all():
+            continue
+        px_val = None
+        if tex_px is not None and not isinstance(tex_px, bool):
+            try:
+                cand_px = float(tex_px)
+                if math.isfinite(cand_px) and cand_px > 0:
+                    px_val = cand_px
+            except (TypeError, ValueError):
+                pass
+        nx0, nx1 = min(coords[0], coords[3]), max(coords[0], coords[3])
+        ny0, ny1 = min(coords[1], coords[4]), max(coords[1], coords[4])
+        nz0, nz1 = min(coords[2], coords[5]), max(coords[2], coords[5])
+        out.append((nx0, ny0, nz0, nx1, ny1, nz1, str(tex).lower(), px_val, freestanding))
+    return out
+
+
+def _match_decal_index(face, decals):
+    """Return index of matching declared `panel()` decal spec for a broad vertical face, or None."""
+    if not decals or abs(face.normal[2]) >= EPSILON:
+        return None
+    name = face.texture.lower()
+    stem = name.rsplit('/', 1)[-1]
+    cx, cy, cz = (float(face.vertices[:, axis].mean()) for axis in range(3))
+    fx0, fy0, fz0 = (float(face.vertices[:, axis].min()) for axis in range(3))
+    fx1, fy1, fz1 = (float(face.vertices[:, axis].max()) for axis in range(3))
+    for idx in range(len(decals) - 1, -1, -1):
+        dx0, dy0, dz0, dx1, dy1, dz1, dtex, _dpx, _dfs = decals[idx]
+        if name != dtex and not (face.game == 'q2' and '/' not in dtex and stem == dtex):
+            continue
+        if dx1 - dx0 <= dy1 - dy0:
+            if abs(face.normal[0]) <= 1 - EPSILON:
+                continue
+            if abs(cx - dx0) > 0.1 and abs(cx - dx1) > 0.1:
+                continue
+            if (dy0 - 0.1 <= cy <= dy1 + 0.1 and dz0 - 0.1 <= cz <= dz1 + 0.1
+                    and min(fy1, dy1) - max(fy0, dy0) > 0.1 and min(fz1, dz1) - max(fz0, dz0) > 0.1):
+                return idx
+        else:
+            if abs(face.normal[1]) <= 1 - EPSILON:
+                continue
+            if abs(cy - dy0) > 0.1 and abs(cy - dy1) > 0.1:
+                continue
+            if (dx0 - 0.1 <= cx <= dx1 + 0.1 and dz0 - 0.1 <= cz <= dz1 + 0.1
+                    and min(fx1, dx1) - max(fx0, dx0) > 0.1 and min(fz1, dz1) - max(fz0, dz0) > 0.1):
+                return idx
+    return None
+
+
 def _load_companion_json(path, map_path, bsp_path, json_path=None):
     """Load explicit `--json` or auto-discovered companion `<NAME>.json` generator metadata."""
     if json_path is not None:
@@ -696,15 +785,17 @@ def _load_companion_json(path, map_path, bsp_path, json_path=None):
             data = json.loads(cand.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError):
             continue
-        if isinstance(data, dict) and any(k in data for k in ('inlays', 'cols', 'liquids', 'liquid_meta')):
+        if isinstance(data, dict) and any(k in data for k in ('inlays', 'decals', 'cols', 'liquids', 'liquid_meta')):
             return cand, data
     return None, None
 
 
-def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
-    """Detect non-integer texture tiling (and off-origin inlay UVs) on func_plat top faces,
-    auto-discovered generator `inlays`, and opt-in `--panel-texture` inlays."""
+def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals=()):
+    """Detect non-integer texture tiling (and off-origin UVs / `tex_px` width mismatch) on
+    `func_plat` top faces, auto-discovered generator `inlays` and vertical `panel()` `decals`,
+    and opt-in `--panel-texture` panels/inlays of any orientation."""
     norm_inlays = _normalize_inlays(inlays)
+    norm_decals = _normalize_decals(decals)
     groups = defaultdict(list)
     for face in faces:
         if not face.period:
@@ -717,35 +808,44 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
         inlay_idx = None if is_plat_top else _match_inlay_index(face, norm_inlays)
         if inlay_idx is not None and norm_inlays[inlay_idx][7]:
             continue
-        is_pattern = (not is_plat_top and inlay_idx is None and bool(patterns)
-                      and abs(face.normal[2]) > 1 - EPSILON
-                      and any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns))
-        if not (is_plat_top or inlay_idx is not None or is_pattern):
+        decal_idx = None if (is_plat_top or inlay_idx is not None) else _match_decal_index(face, norm_decals)
+        is_pattern = (not is_plat_top and inlay_idx is None and decal_idx is None and bool(patterns)
+                      and _match_texture_globs(face.texture, patterns))
+        if not (is_plat_top or inlay_idx is not None or decal_idx is not None or is_pattern):
             continue
-        kind = 'func_plat' if is_plat_top else 'inlay'
-        from_json = inlay_idx is not None
+        if is_plat_top:
+            kind = 'func_plat'
+        elif decal_idx is not None or (is_pattern and abs(face.normal[2]) <= 1 - EPSILON):
+            kind = 'panel'
+        else:
+            kind = 'inlay'
+        from_json = inlay_idx is not None or decal_idx is not None
+        spec_id = (('inlay', inlay_idx) if inlay_idx is not None
+                   else ('decal', decal_idx) if decal_idx is not None
+                   else None)
+        dtex_px = norm_decals[decal_idx][7] if decal_idx is not None else None
         owner_key = face.owner if is_plat_top else None
-        key = (kind, from_json, owner_key, name, face.period, *np.round(face.normal, 3),
+        key = (kind, from_json, owner_key, name, face.period, dtex_px, *np.round(face.normal, 3),
                round(float(face.normal @ face.vertices[0]), 2), *np.round(face.axes.ravel(), 4))
-        groups[key].append((face, inlay_idx))
+        groups[key].append((face, spec_id))
     findings = []
-    for (kind, from_json, _owner, _name, period, *_), group in groups.items():
+    for (kind, from_json, _owner, _name, period, dtex_px, *_), group in groups.items():
         remaining = set(range(len(group)))
         index = SpatialIndex()
-        by_inlay = defaultdict(list)
-        for face_index, (face, inlay_idx) in enumerate(group):
+        by_spec = defaultdict(list)
+        for face_index, (face, spec_id) in enumerate(group):
             index.add(face_index, face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON)
-            if inlay_idx is not None:
-                by_inlay[inlay_idx].append(face_index)
+            if spec_id is not None:
+                by_spec[spec_id].append(face_index)
         period_arr = np.asarray(period, dtype=float)
         while remaining:
             seed = remaining.pop()
             component, pending = [group[seed][0]], [seed]
             while pending:
-                face, inlay_idx = group[pending.pop()]
+                face, spec_id = group[pending.pop()]
                 candidates = list(index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON))
-                if inlay_idx is not None:
-                    candidates.extend(by_inlay[inlay_idx])
+                if spec_id is not None:
+                    candidates.extend(by_spec[spec_id])
                 for neighbour in candidates:
                     if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour][0].shifts, period_arr) <= 0.05):
                         remaining.remove(neighbour)
@@ -763,22 +863,30 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
             origin_bad = from_json and (
                 float(phase_error(u_min, pw)) > 0.05 or float(phase_error(v_min, ph)) > 0.05
             )
-            if span_bad or origin_bad:
+            tex_px_bad = dtex_px is not None and abs(dtex_px - pw) > 0.05
+            if span_bad or origin_bad or tex_px_bad:
                 u_tiles, v_tiles = u_span / pw, v_span / ph
-                label = 'func_plat top' if kind == 'func_plat' else 'panel/inlay surface'
+                label = 'func_plat top' if kind == 'func_plat' else 'wall panel' if kind == 'panel' else 'panel/inlay surface'
                 u_mod, v_mod = round(u_min % pw, 4), round(v_min % ph, 4)
+                px_note = f' (tex_px={dtex_px:g} != texture width {pw}px)' if tex_px_bad else ''
                 if span_bad and origin_bad:
                     msg = (
                         f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture '
-                        f'with off-origin UV ({u_mod:g}, {v_mod:g}) mod {pw}x{ph}'
+                        f'with off-origin UV ({u_mod:g}, {v_mod:g}) mod {pw}x{ph}{px_note}'
                     )
                 elif span_bad:
-                    msg = f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture (non-integer panel tiling)'
-                else:
+                    msg = f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture (non-integer panel tiling){px_note}'
+                elif origin_bad:
                     msg = (
                         f'{label} UV origin ({u_mod:g}, {v_mod:g}) is not (0, 0) mod {pw}x{ph} '
-                        f'(misaligned inlay anchor)'
+                        f'(misaligned inlay anchor){px_note}'
                     )
+                else:
+                    msg = (
+                        f'{label} tex_px={dtex_px:g} does not match {pw}x{ph}px texture width {pw}px '
+                        f'(tiles {u_tiles:.2f}x{v_tiles:.2f})'
+                    )
+                extra = {'tex_px': round(dtex_px, 4)} if dtex_px is not None else {}
                 findings.append(finding(
                     'panel-tile-fraction',
                     msg,
@@ -791,6 +899,7 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
                     period=[pw, ph],
                     u_tiles=round(u_tiles, 4),
                     v_tiles=round(v_tiles, 4),
+                    **extra,
                 ))
     return findings
 
@@ -1368,6 +1477,139 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
     return findings, checked
 
 
+DEFAULT_WALL_DARK_THRESHOLD = 6.0
+DEFAULT_WALL_MIN_AREA = 4096.0
+DEFAULT_WALL_MIN_HEIGHT = 48.0
+
+
+def wall_lighting_checks(bsp, faces, *, threshold=None, min_area=DEFAULT_WALL_MIN_AREA,
+                         min_height=DEFAULT_WALL_MIN_HEIGHT):
+    """Audit compiled near-vertical wall lightmaps (|nz| < 0.7) on lit Q1/Q2 BSPs.
+
+    Returns `(findings, summary)`. `summary` is always computed on lit BSPs with vertical
+    solid-model wall faces (recording luxel percentiles `min`/`p05`/`p10`/`p25`/`p50`/`p90`,
+    `mean`, `dark_share`, count & area share of large uniformly dark walls, and `darkest_faces`).
+    When `threshold` is None, uses `DEFAULT_WALL_DARK_THRESHOLD` (6.0, catching Q1 `-minlight 5`
+    = 3.0 and Q2 `-minlight 0.04` = 5.0) for advisory summary stats and emits no `dark-wall`
+    findings; when `threshold` is explicitly set, also emits `dark-wall` findings for substantial
+    vertical wall faces (`area >= min_area` and `z_span >= min_height`) with `p90 <= threshold`.
+    """
+    if bsp is None or not len(bsp.light):
+        return [], None
+    is_q2 = bool(getattr(bsp, 'is_q2', False))
+    samples = None if is_q2 else render.light_samples(bsp)
+    eff_threshold = DEFAULT_WALL_DARK_THRESHOLD if threshold is None else float(threshold)
+    all_luxels = []
+    face_count = 0
+    total_area = 0.0
+    dark_area = 0.0
+    dark_records = []
+    findings = []
+    has_contents = hasattr(bsp, 'contents_at')
+    for face in faces:
+        if face.owner not in bsp.solid_models or abs(face.normal[2]) >= 0.7:
+            continue
+        stored = bsp.faces[face.index]
+        if is_q2:
+            if face.flags & (render.Q2_SURF_NOLM_MASK | render.Q2_SURF_HIDDEN_MASK):
+                continue
+        else:
+            if face.texture.startswith('*') or face.texture.lower().startswith('sky'):
+                continue
+            if bsp.texinfo[stored[4]][9] & 1:
+                continue
+            texture = bsp.tex[bsp.texinfo[stored[4]][8]]
+            if texture and texture[1] is not None and float(np.mean(texture[1] >= 224)) >= 0.25:
+                continue
+        if has_contents:
+            center = face.vertices.mean(axis=0)
+            probes = np.vstack((center, (face.vertices + center) / 2)) + face.normal * 1.0
+            if is_q2:
+                exposed = any(not (bsp.contents_at(pt, model=0) & Q2_MASK_SOLID) for pt in probes)
+            else:
+                exposed = any(bsp.contents_at(pt, model=0) not in (-2, -6) for pt in probes)
+            if not exposed:
+                continue
+        area = polygon_area(face.vertices)
+        if area < EPSILON:
+            continue
+        z_span = float(np.ptp(face.vertices[:, 2]))
+        if stored[9] >= 0 and stored[5] != 255:
+            ms, mt, lw, lh = render.face_lightmap_extents(face.vertices, bsp.texinfo[stored[4]])
+            if is_q2:
+                lm = render.build_q2_lightmap(bsp.light, stored[9], lw, lh, stored[5:9]) * 255.0
+            else:
+                lm = render.build_lightmap(samples, stored[9], lw, lh, stored[5:9]) * 255.0
+            lum = (lm[..., 0] * 0.299 + lm[..., 1] * 0.587 + lm[..., 2] * 0.114).ravel()
+        else:
+            lum = np.zeros(max(1, int(round(area / 256.0))), dtype=np.float64)
+        face_count += 1
+        total_area += area
+        all_luxels.append(lum)
+        if area >= min_area - EPSILON and z_span >= min_height - EPSILON:
+            fp90 = float(np.percentile(lum, 90))
+            if fp90 <= eff_threshold:
+                fp_min = float(lum.min())
+                fp50 = float(np.median(lum))
+                fp_max = float(lum.max())
+                fdark_share = float((lum <= eff_threshold).mean())
+                dark_area += area
+                rec = {
+                    'face': face.ident,
+                    'texture': face.texture,
+                    'position': face.vertices.mean(axis=0).round(4).tolist(),
+                    'area': round(area, 1),
+                    'z_span': round(z_span, 2),
+                    'min': round(fp_min, 2),
+                    'p50': round(fp50, 2),
+                    'p90': round(fp90, 2),
+                    'max': round(fp_max, 2),
+                    'dark_share': round(fdark_share, 4),
+                }
+                dark_records.append((area, fp50, face, rec))
+    if not all_luxels:
+        return [], None
+    cat = np.concatenate(all_luxels)
+    p05, p10, p25, p50, p90 = [float(v) for v in np.percentile(cat, [5, 10, 25, 50, 90])]
+    dark_share = float((cat <= eff_threshold).mean())
+    dark_area_share = dark_area / total_area if total_area > 0 else 0.0
+    dark_records.sort(key=lambda item: (-item[0], item[1]))
+    if threshold is not None:
+        for area, fp50, face, rec in dark_records:
+            findings.append(finding(
+                'dark-wall',
+                f'dark vertical wall ({rec["area"]:g}u^2, lm p50={rec["p50"]:g}, p90={rec["p90"]:g} <= {eff_threshold:g})',
+                (face,),
+                area=rec['area'],
+                z_span=rec['z_span'],
+                lm_min=rec['min'],
+                lm_p50=rec['p50'],
+                lm_p90=rec['p90'],
+                lm_max=rec['max'],
+                dark_share=rec['dark_share'],
+                threshold=eff_threshold,
+            ))
+    advisory = bool(dark_records) and (dark_area_share >= 0.05 or p25 < eff_threshold)
+    summary = {
+        'faces': face_count,
+        'luxels': int(len(cat)),
+        'min': round(float(cat.min()), 2),
+        'p05': round(p05, 2),
+        'p10': round(p10, 2),
+        'p25': round(p25, 2),
+        'p50': round(p50, 2),
+        'p90': round(p90, 2),
+        'mean': round(float(cat.mean()), 2),
+        'dark_threshold': eff_threshold,
+        'dark_share': round(dark_share, 4),
+        'dark_faces': len(dark_records),
+        'dark_area_share': round(dark_area_share, 4),
+        'advisory': advisory,
+        'darkest_faces': [item[3] for item in dark_records[:5]],
+    }
+    return findings, summary
+
+
 def blockout_texture_checks(faces, *, owner_class=None):
     """Flag leftover blockout textures (bk_*, *bk_tele, sky_bk, *_bk) when mixed with custom textures."""
     has_custom = False
@@ -1518,14 +1760,17 @@ def skybox_seam_checks(sky, search_paths, *, tolerance=8.0):
 
 
 def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None, search_paths=None, game='auto',
-          wall_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
-          floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False,
+          wall_textures=(), seamless_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
+          floor_step=16, dark_threshold=0, wall_dark_threshold=None, max_floor_cells=1000000, corner_u=False,
           skybox_tolerance=8.0):
     if (not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold, skybox_tolerance]).all()
             or min(band_gap, sky_gap, dark_threshold, skybox_tolerance) < 0
             or dark_threshold > 255 or skybox_tolerance > 255
             or floor_step <= 0 or max_floor_cells <= 0):
         raise ValueError('require finite nonnegative gaps, 0 <= dark/skybox thresholds <= 255, and positive floor step/budget')
+    if wall_dark_threshold is not None and (
+            not math.isfinite(wall_dark_threshold) or wall_dark_threshold < 0 or wall_dark_threshold > 255):
+        raise ValueError('require 0 <= wall_dark_threshold <= 255')
     path = Path(path)
     if path.suffix.lower() not in ('.map', '.bsp'):
         raise ValueError('input must be a .map or BSP29/BSP2/BSP2rmq/BSP38 .bsp')
@@ -1538,6 +1783,7 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
         raise ValueError(f'input not found: {path}')
     resolved_json_path, companion_meta = _load_companion_json(path, map_path, bsp_path, json_path=json_path)
     json_inlays = _normalize_inlays(companion_meta.get('inlays')) if companion_meta else []
+    json_decals = _normalize_decals(companion_meta.get('decals')) if companion_meta else []
     json_liquids = companion_meta.get('liquids') if companion_meta else None
     json_liquid_meta = companion_meta.get('liquid_meta') if companion_meta else None
     if game != 'auto':
@@ -1622,6 +1868,7 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
             if is_q2
             else 'source-only checks: WAD references and func_detail_illusionary brush classification'
         )
+    wall_lighting = None
     if bsp_path.is_file():
         bsp, clipnodes, compiled_faces = bsp_data(bsp_path, search_paths=q2_paths)
         if bsp.is_q2:
@@ -1645,6 +1892,8 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
                 skipped.append('dark floors: compiled player hull is unavailable')
             elif not len(bsp.light):
                 skipped.append('dark floors: no compiled lighting (fullbright map)')
+        dark_walls, wall_lighting = wall_lighting_checks(bsp, compiled_faces, threshold=wall_dark_threshold)
+        findings.extend(dark_walls)
     else:
         checked = 0
         skipped.append('dark floors: no companion BSP')
@@ -1661,14 +1910,17 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
         inlay_idx = _match_inlay_index(face, json_inlays)
         if inlay_idx is not None:
             return not json_inlays[inlay_idx][7]
-        return (bool(panel_textures) and abs(face.normal[2]) > 1 - EPSILON
-                and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures))
+        if _match_decal_index(face, json_decals) is not None:
+            return True
+        return bool(panel_textures) and _match_texture_globs(face.texture, panel_textures)
 
     if any(_needs_panel_period(face) for face in geometry):
         skipped.append('panel tile fraction: faces with unknown texture periods')
-    findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
+    findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u,
+                                     seamless_patterns=seamless_textures))
     findings.extend(portal_checks(geometry, portal_textures))
-    findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures, inlays=json_inlays))
+    findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures,
+                                      inlays=json_inlays, decals=json_decals))
     if bsp_path.is_file():
         findings.extend(uncontained_liquid_checks(
             bsp, compiled_faces, owner_class=owner_class,
@@ -1718,12 +1970,16 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
             'json': str(resolved_json_path) if resolved_json_path is not None else None,
             'wads': wads,
             'findings': findings, 'counts': dict(sorted(Counter(item['code'] for item in findings).items())),
+            'wall_lighting': wall_lighting,
             'coverage': {'geometry': 'compiled BSP faces' if bsp_path.is_file() else 'source faces with sampled exposure',
                          'faces': len(geometry), 'standable_floor_cells': checked,
+                         'vertical_wall_faces': wall_lighting['faces'] if wall_lighting else 0,
                          'skybox_edges': skybox_edges, 'skipped': skipped},
             'settings': dict(game=resolved_game, band_gap=band_gap, sky_gap=sky_gap, floor_step=floor_step,
-                             dark_threshold=dark_threshold, max_floor_cells=max_floor_cells,
-                             wall_textures=list(wall_textures), portal_textures=list(portal_textures),
+                             dark_threshold=dark_threshold, wall_dark_threshold=wall_dark_threshold,
+                             max_floor_cells=max_floor_cells,
+                             wall_textures=list(wall_textures), seamless_textures=list(seamless_textures),
+                             portal_textures=list(portal_textures),
                              panel_textures=list(panel_textures), corner_u=corner_u,
                              skybox_tolerance=skybox_tolerance)}
 
@@ -1735,17 +1991,19 @@ def main(argv=None):
                         help='game mode (default: auto-detected from BSP format or .map syntax)')
     parser.add_argument('--map', dest='map_path', help='corresponding source map (otherwise auto-discovered)')
     parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq/BSP38 (otherwise auto-discovered)')
-    parser.add_argument('--json', dest='json_path', help='corresponding generator <NAME>.json providing inlays and liquid opt-out metadata (otherwise auto-discovered)')
+    parser.add_argument('--json', dest='json_path', help='corresponding generator <NAME>.json providing inlays, decals, and liquid opt-out metadata (otherwise auto-discovered)')
     parser.add_argument('--wad', action='append', dest='wad_paths', help='Q1 WAD path; repeat to override worldspawn WAD list')
     parser.add_argument('--path', action='append', dest='search_paths', help='Q2 asset root containing textures/ (repeatable; defaults to Q2_PATH, ., ..)')
     parser.add_argument('--wall-texture', action='append', default=[], help='audit only matching wall texture globs')
+    parser.add_argument('--seamless-texture', action='append', default=[], help='exclude matching patternless/solid texture globs from wall alignment checks (repeatable)')
     parser.add_argument('--corner-u', action='store_true', help='also check U phase across independent corner projections')
     parser.add_argument('--portal-texture', action='append', default=[], help='portal texture globs (default: Q1 * or Q2 SURF_WARP names containing tele/portal)')
-    parser.add_argument('--panel-texture', action='append', default=[], help='horizontal inlay/panel texture globs to check for non-integer tiling (func_plat tops are always checked)')
+    parser.add_argument('--panel-texture', action='append', default=[], help='inlay/panel texture globs (horizontal, vertical, or angled) to check for non-integer tiling (func_plat tops, JSON inlays, and JSON decals are always checked)')
     parser.add_argument('--band-gap', type=float, default=32, help='maximum intervening wall-band height')
     parser.add_argument('--sky-gap', type=float, default=8, help='maximum decal clearance from sky')
     parser.add_argument('--floor-step', type=float, default=16, help='floor sample grid spacing in world units')
-    parser.add_argument('--dark-threshold', type=float, default=0, help='maximum lightmap luminance, 0..255 (default: exact black)')
+    parser.add_argument('--dark-threshold', type=float, default=0, help='maximum floor lightmap luminance, 0..255 (default: exact black)')
+    parser.add_argument('--wall-dark-threshold', type=float, default=None, help='emit dark-wall findings for large vertical walls with lightmap p90 <= N (0..255; advisory summary always runs at <= 6)')
     parser.add_argument('--skybox-tolerance', type=float, default=8.0, help='maximum Q2 custom skybox cube-edge mean RGB channel discontinuity, 0..255 (default: 8)')
     parser.add_argument('--max-floor-cells', type=int, default=1000000)
     parser.add_argument('--ignore', action='append', default=[], help='ignore a finding code (repeatable)')
@@ -1757,10 +2015,12 @@ def main(argv=None):
         report = audit(args.input, map_path=args.map_path, bsp_path=args.bsp_path, json_path=args.json_path,
                        wad_paths=args.wad_paths,
                        search_paths=args.search_paths, game=args.game,
-                       wall_textures=args.wall_texture, portal_textures=args.portal_texture,
+                       wall_textures=args.wall_texture, seamless_textures=args.seamless_texture,
+                       portal_textures=args.portal_texture,
                        panel_textures=args.panel_texture,
                        band_gap=args.band_gap, sky_gap=args.sky_gap, floor_step=args.floor_step,
-                       dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells,
+                       dark_threshold=args.dark_threshold, wall_dark_threshold=args.wall_dark_threshold,
+                       max_floor_cells=args.max_floor_cells,
                        corner_u=args.corner_u, skybox_tolerance=args.skybox_tolerance)
         report['ignored_codes'] = args.ignore
         active = [item for item in report['findings'] if item['code'] not in args.ignore]
@@ -1775,6 +2035,21 @@ def main(argv=None):
         sky_note = f'; {report["coverage"]["skybox_edges"]} skybox edges' if report['coverage'].get('skybox_edges') else ''
         print(f'{args.input}: {len(active)} findings; {report["coverage"]["faces"]} faces; '
               f'{report["coverage"]["standable_floor_cells"]} standable floor cells{sky_note}')
+        wl = report.get('wall_lighting')
+        if wl is not None:
+            print(
+                f'  wall lighting: min {wl["min"]:g}, '
+                f'p05/10/25/50/90 {wl["p05"]:g}/{wl["p10"]:g}/{wl["p25"]:g}/{wl["p50"]:g}/{wl["p90"]:g}; '
+                f'{wl["dark_share"] * 100:.1f}% <= {wl["dark_threshold"]:g} '
+                f'({wl["dark_faces"]} dark wall faces, {wl["dark_area_share"] * 100:.1f}% wall area)'
+            )
+            if wl['advisory'] and args.wall_dark_threshold is None and 'dark-wall' not in args.ignore:
+                worst = '; '.join(
+                    f'{item["face"]} [{item["texture"]}] at {item["position"]} '
+                    f'({item["area"]:g}u^2, lm p50={item["p50"]:g}/p90={item["p90"]:g})'
+                    for item in wl['darkest_faces'][:3]
+                )
+                print(f'  ADVISORY dark-wall: wide/tall vertical walls near black (<= {wl["dark_threshold"]:g}) — {worst}')
         for item in active[:max(0, args.limit)]:
             locations = '; '.join(f'{face["face"]} [{face["texture"]}] at {face["position"]}' for face in item['faces'][:2])
             print(f'  {item["code"]}: {item["message"]}' + (f' — {locations}' if locations else ''))
