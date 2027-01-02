@@ -3,7 +3,7 @@
  "tool_sha256": {
   "duelprofile.py": "2bae23807973d7755751020d367d4e7cc8bd96628b1aa68941416f063312f7c5",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "vprofile.py": "c6247cf7dc532a181a0dd067a4969b9019f48f4dfe1e0934d5f32db9bf9934f2"
+  "vprofile.py": "46d8ded188fe3b83db4b13bb000f66e27e5918ffa316f5c85eee2133801d10cc"
  },
  "maps": [
   {
@@ -13,7 +13,7 @@
    "source": "local reference BSP (aerowalk.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1328,
-   "travel_median": 925,
+   "travel_median": 918,
    "inventory_counts": {
     "RA": 1,
     "LG": 1,
@@ -108,7 +108,7 @@
    "source": "local reference BSP (Ztndm3.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1600,
-   "travel_median": 1139,
+   "travel_median": 1113,
    "inventory_counts": {
     "H25": 4,
     "RA": 1,
@@ -237,7 +237,7 @@
    "source": "local reference BSP (dapak12.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1447,
-   "travel_median": 1021,
+   "travel_median": 1001,
    "inventory_counts": {
     "RL": 2,
     "RA": 1,
@@ -365,7 +365,7 @@
    "source": "local reference BSP (naked3.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1081,
-   "travel_median": 748,
+   "travel_median": 776,
    "inventory_counts": {
     "RA": 1,
     "MH": 1,
@@ -463,7 +463,7 @@
    "source": "local reference BSP (Naked4.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1550,
-   "travel_median": 965,
+   "travel_median": 1006,
    "inventory_counts": {
     "RA": 1,
     "LG": 1,
@@ -588,7 +588,7 @@
    "source": "nQuake gpl_maps.pk3 (maps/dm4.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1012,
-   "travel_median": 1000,
+   "travel_median": 1055,
    "inventory_counts": {
     "MH": 1,
     "rockets": 4,

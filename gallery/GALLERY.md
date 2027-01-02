@@ -77,7 +77,7 @@ drops, and what you can see above and below you.
 
 ### Larger QuakeWorld reference maps (`profiles/large_refs.json`)
 
-Because the original five classics are compact duel / small-team maps (`travel_median` 748–1,139),
+Because the original five classics are compact duel / small-team maps (`travel_median` 776–1,113),
 `vprofile.py` also profiled **ten well-regarded larger QuakeWorld maps** — six custom multi-player
 classics (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`) and four canonical 4v4 TDM
 classics (`dm3`, `e2m2tdm`, `cmt3`, `e1m2`). Their full JSON is in `profiles/large_refs.json`
@@ -86,17 +86,17 @@ this pool).
 
 | Map | Travel med (p90) | Floor (k) | Spawns | Stacked | Eff levels | Dom level | Overlook | X-sight | Route vert /1000 | Level pairs | Angled walls | Teles / pads / plats |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **skull** | 927 (1869) | 2050 | 9 | 0.18 | 6.02 | 0.30 | 0.56 | 0.50 | 208 | 0.93 | 0.24 | 2 / 1 / 0 |
-| **bravado** | 979 (1477) | 1551 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 216 | 0.95 | 0.19 | 2 / 0 / 1 |
-| **spinev2** | 1038 (1996) | 1553 | 7 | 0.07 | 4.76 | 0.38 | 0.47 | 0.27 | 131 | 0.75 | 0.08 | 4 / 0 / 0 |
-| **ultrav** | 1344 (3190) | 1394 | 7 | 0.13 | 4.79 | 0.32 | 0.27 | 0.23 | 113 | 0.82 | 0.30 | 4 / 0 / 1 |
-| **schloss** | 1615 (2973) | 2995 | 9 | 0.20 | 6.67 | 0.29 | 0.49 | 0.37 | 194 | 0.91 | 0.12 | 2 / 1 / 0 |
-| **cmt4** | 1777 (2792) | 3616 | 11 | 0.25 | 7.85 | 0.31 | 0.39 | 0.26 | 253 | 0.98 | 0.04 | 3 / 0 / 2 |
-| **dm3** | 2206 (4511) | 4713 | 7 | 0.21 | 8.77 | 0.24 | 0.43 | 0.29 | 180 | 0.98 | 0.09 | 2 / 0 / 3 |
-| **e2m2tdm** | 2063 (3458) | 3039 | 7 | 0.19 | 4.90 | 0.44 | 0.24 | 0.16 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
-| **cmt3** | 2193 (3956) | 3783 | 9 | 0.16 | 8.75 | 0.22 | 0.40 | 0.26 | 193 | 0.97 | 0.21 | 2 / 1 / 0 |
-| **e1m2** | 2204 (3625) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 210 | 0.90 | 0.03 | 7 / 0 / 1 |
-| **10-map range** | 927–2206 | 1394–4713 | 7–14 | 0.07–0.25 | 4.30–8.77 | 0.22–0.44 | 0.24–0.66 | 0.16–0.50 | 113–253 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
+| **skull** | 938 (1888) | 2050 | 9 | 0.18 | 6.02 | 0.30 | 0.56 | 0.50 | 208 | 0.93 | 0.24 | 2 / 1 / 0 |
+| **bravado** | 954 (1525) | 1551 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 216 | 0.95 | 0.19 | 2 / 0 / 1 |
+| **spinev2** | 985 (1912) | 1553 | 7 | 0.07 | 4.76 | 0.38 | 0.47 | 0.27 | 131 | 0.75 | 0.08 | 4 / 0 / 0 |
+| **ultrav** | 1356 (3256) | 1394 | 7 | 0.13 | 4.79 | 0.32 | 0.27 | 0.23 | 113 | 0.82 | 0.30 | 4 / 0 / 1 |
+| **schloss** | 1690 (3053) | 2995 | 9 | 0.20 | 6.67 | 0.29 | 0.49 | 0.37 | 194 | 0.91 | 0.12 | 2 / 1 / 0 |
+| **cmt4** | 1740 (2866) | 3616 | 11 | 0.25 | 7.85 | 0.31 | 0.39 | 0.26 | 253 | 0.98 | 0.04 | 3 / 0 / 2 |
+| **dm3** | 2306 (4600) | 4713 | 7 | 0.21 | 8.77 | 0.24 | 0.43 | 0.29 | 180 | 0.98 | 0.09 | 2 / 0 / 3 |
+| **e2m2tdm** | 1983 (3277) | 3039 | 7 | 0.19 | 4.90 | 0.44 | 0.24 | 0.16 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
+| **cmt3** | 2242 (3802) | 3783 | 9 | 0.16 | 8.75 | 0.22 | 0.40 | 0.26 | 193 | 0.97 | 0.21 | 2 / 1 / 0 |
+| **e1m2** | 2048 (3440) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 210 | 0.90 | 0.03 | 7 / 0 / 1 |
+| **10-map range** | 938–2306 | 1394–4713 | 7–14 | 0.07–0.25 | 4.30–8.77 | 0.22–0.44 | 0.24–0.66 | 0.16–0.50 | 113–253 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
 
 Key contrast against the five compact classics: every larger classic keeps `dominant_level <= 0.44`
 (`<= 0.38` on 9 of 10), adds more effective levels (`4.30–8.77`), uses angled walls (`0.03–0.30`)
@@ -118,16 +118,16 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 
 | Map | Travel med (p90) | Eff levels / dom / stacked | Route vert /1000 | Flag walk (s) | Walk mid LOS routes | Flag hook model (s, speedup) | Hook mid LOS routes | Single mid vantage cuts all? (walk / hook) | Notes |
 |---|---:|---|---:|---:|---:|---:|---:|---|---|
-| **ctf2m1** (McKinley Station) | 3009 (5219) | 5.76 / 0.34 / 0.34 | 208 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
-| **ctf1** (McKinley Base) | 2628 (5417) | 5.91 / 0.32 / 0.31 | 329 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
-| **ctf5** (Da Ancient War Grounds) | 2439 (4566) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 11.7s (1.63×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
-| **ctf2m3** (Spill the Blood) | 2056 (4548) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
-| **ctf8** (Strongbox) | 1825 (3426) | 3.00 / 0.54 / 0.15 | 120 | 4264u (13.3s) | 1 (2 spatial) | 11.0s (1.21×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1586 (2499) | 6.03 / 0.42 / 0.35 | 313 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
-| **ctf4** (Forgotten Mines) | 2505 (4884) | 5.75 / 0.37 / 0.13 | 226 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
-| **ctf6** (Vertigo) | 2699 (6026) | 8.46 / 0.27 / 0.30 | 225 | 7121 / 4982u | 1 | 18.5 / 12.7s (1.21×) | 1 | Yes / Yes | `1.43×` one-way asymmetry (`3.17×` winding maze around close `1572u` flags) |
-| **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
-| **ctf2m4** (Ruins of NeoMinonk) | 4867 (10387) | 6.27 / 0.38 / 0.23 | 166 | 12311u (38.5s) | 1 | 26.5s (1.45×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.45×` |
+| **ctf2m1** (McKinley Station) | 2972 (5123) | 5.76 / 0.34 / 0.34 | 208 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
+| **ctf1** (McKinley Base) | 2608 (5320) | 5.91 / 0.32 / 0.31 | 329 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
+| **ctf5** (Da Ancient War Grounds) | 2302 (4453) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 11.7s (1.63×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
+| **ctf2m3** (Spill the Blood) | 2098 (4878) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
+| **ctf8** (Strongbox) | 1806 (3418) | 3.00 / 0.54 / 0.15 | 120 | 4264u (13.3s) | 1 (2 spatial) | 11.0s (1.21×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
+| **ctf3** (DySpHoRiA) | 1556 (2406) | 6.03 / 0.42 / 0.35 | 313 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf4** (Forgotten Mines) | 2376 (4802) | 5.75 / 0.37 / 0.13 | 226 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
+| **ctf6** (Vertigo) | 2536 (5848) | 8.46 / 0.27 / 0.30 | 225 | 7121 / 4982u | 1 | 18.5 / 12.7s (1.21×) | 1 | Yes / Yes | `1.43×` one-way asymmetry (`3.17×` winding maze around close `1572u` flags) |
+| **ctf2** (The Kiln) | 845 (1916) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
+| **ctf2m4** (Ruins of NeoMinonk) | 4770 (10364) | 6.27 / 0.38 / 0.23 | 166 | 12311u (38.5s) | 1 | 26.5s (1.45×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.45×` |
 
 Takeaways: many early Threewave Episode 1 maps funnel through a single central room (`ctf8`), a
 linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), which makes
@@ -153,6 +153,6 @@ horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well
 
 Original Q2 BSPs are not included; only aggregate benchmark JSONs are checked in:
 
-- **Verticality, travel & DM/Duel pools (`profiles/q2_refs.json`)**: profiles the 9-map `q2duel` pool (`q2duel1`–`q2duel8`, `koldduel1`: `1,014k–2,664k` sq u, `travel_median 765–1,374u`, `eff_levels 2.45–5.69`, `overlook 0.20–0.64`) and the 3-map `q2dm` pool (`q2dm1`, `q2dm3`, `q2rdm2`: `1,711k–3,571k` sq u, `eff_levels 2.83–10.12`, `stacked 0.11–0.24`), used directly by `vprofile.py --targets --ref q2duel|q2dm|auto`.
+- **Verticality, travel & DM/Duel pools (`profiles/q2_refs.json`)**: profiles the 9-map `q2duel` pool (`q2duel1`–`q2duel8`, `koldduel1`: `1,014k–2,664k` sq u, `travel_median 808–1,395u`, `eff_levels 2.45–5.69`, `overlook 0.20–0.64`) and the 3-map `q2dm` pool (`q2dm1`, `q2dm3`, `q2rdm2`: `1,711k–3,571k` sq u, `eff_levels 2.83–10.12`, `stacked 0.11–0.24`), used directly by `vprofile.py --targets --ref q2duel|q2dm|auto` and `combatprofile.py --ref q2duel|q2dm|q2all|auto`.
 - **Q2 duel spawn & comeback benchmarks (`profiles/q2_duel_refs.json`)**: 11 Q2 duel maps (`q2duel1`–`q2duel8`, `koldduel1`, `q2dm1`, `q2rdm2`) measured with `duelprofile.py` (`300 u/s` walk, `1,080u` `ATTN_IDLE` respawn sound, Q2 RJ enabled: `5–10` DM spawns, `0–2` mutual LOS pairs, `1.66–6.40s` median `BA`/`MH` intercept, `2.78–9.46s` `CA ↔ MH` cycle).
-- **Q2 ThreeWave CTF benchmarks (`profiles/q2_ctf_refs.json`)**: all five id Software ThreeWave CTF maps (`q2ctf1`–`q2ctf5`: `2,964k–7,020k` sq u, `travel_median 2,280–3,166u`, walk flag runs `18.8–33.8s`, ThreeWave `650/650 u/s` non-sky grapple runs `17.9–33.6s` (`1.01–1.09×` speedup), `9–14` team initial spawns + `7–22` DM respawns).
+- **Q2 ThreeWave CTF benchmarks (`profiles/q2_ctf_refs.json`)**: all five id Software ThreeWave CTF maps (`q2ctf1`–`q2ctf5`: `2,964k–7,020k` sq u, `travel_median 2,098–3,193u`, walk flag runs `18.8–33.8s`, ThreeWave `650/650 u/s` non-sky grapple runs `17.9–33.6s` (`1.01–1.09×` speedup), `9–14` team initial spawns + `7–22` DM respawns).

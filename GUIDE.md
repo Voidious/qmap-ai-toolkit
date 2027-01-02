@@ -663,11 +663,11 @@ spatial, acoustic, or visual idea, not as a new box to tick in every map.
 `vprofile.py` measured all nine against **two classic QuakeWorld reference pools** from their
 collision hulls alone:
 * **Five compact / duel classics** (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`;
-  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 748–1,139).
+  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 776–1,113).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 927–1,777) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,063–2,206). (`dm2` is omitted from the automated `vprofile` ranges
+  `travel_median` 938–1,740) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 1,983–2,306). (`dm2` is omitted from the automated `vprofile` ranges
   because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
@@ -689,7 +689,7 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   across all 15 QW references (0.22–0.44 on the 10 larger classics, with 9 of 10 at 0.22–0.38), while `eff_levels` climbs to
   **4.3–8.8** on larger maps rather than expanding one flat floor.
 * **Every QW reference uses angled walls (`0.03–0.30`) and active teleporters (`2–7`)**, keeping
-  large footprints tight (`skull`: 2,050k floor at `travel_median` 927).
+  large footprints tight (`skull`: 2,050k floor at `travel_median` 938).
 * **Route height per 1,000u drops naturally with scale:** nine of ten larger classics sit at
   **113–216** (only `cmt4` reaches `253`), while `route_level_pairs` stays **0.89–0.98** on 8/10.
   Don't force duel-scale `>= 250` onto a large map.
@@ -701,8 +701,9 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 **Targets & reference variance.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"`
 (`VPROFILE=0` skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` (QW: `duel` at
-`travel_median <= 1160`, else `large`; Q2: `q2duel` at `<= 1500`, else `q2dm` from
-`gallery/profiles/q2_refs.json`). Pin via `REF` in `_core.py` or `VPROFILE_REF=...` when a compact
+`travel_median <= 1160`, else `large`; Q2: `q2dm` when `travel_median > 1400` or on multi-player
+layouts with `floor_area_k >= 1700k` & `spawns >= 10` [or `>= 2000k` & `spawns >= 9`], else `q2duel`
+from `gallery/profiles/q2_refs.json`). Pin via `REF` in `_core.py` or `VPROFILE_REF=...` when a compact
 CTF/CA or medium Q2 TDM map wants another pool.
 
 Each `--targets` row is a **small-sample min–max** (5 QW duel, 10 QW large, 9 Q2 duel, 3 Q2 DM),
@@ -718,7 +719,7 @@ move good items just to clear a `LOW`/`HIGH` label (and remember CA plays withou
   `teleporters 1`).
 * **Quake 2 (`q2_refs.json`):** `q2duel` spans unstacked `q2duel4` (`stacked_share 0.0`) to
   `q2duel8` (`eff_levels 5.69`) and accepts all three `q2dm` maps. In `q2dm`, **`q2dm3` is a weak
-  anchor** (`travel_p90/median 3.66`, only 5 key items placed, yet sets the low/worse edge on 6/10
+  anchor** (`travel_p90/median 3.91`, only 5 key items placed, yet sets the low/worse edge on 6/10
   bands) — compare 4v4 TDM layouts against `q2dm1` and `q2rdm2` directly.
 
 **Use that freedom deliberately.** When a concept intentionally leans high or low on 1–2 metrics
@@ -1023,7 +1024,7 @@ Place*) as a negative control makes the failure modes concrete.
   **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
   is rewarding when uncontested yet always contestable on the return climb.
 * **Compact scale, verticality & clean disengage (`vprofile.py --targets --ref duel` + `combatprofile.py --ref duel`):**
-  aim for `travel_median ~750–1,140` (`floor_area_k ~1,081k–1,600k`), `stacked_share ~0.19–0.21`,
+  aim for `travel_median ~775–1,115` (`floor_area_k ~1,081k–1,600k`), `stacked_share ~0.19–0.21`,
   `eff_levels 3.88–5.15`, `overlook_share 0.47–0.63`, `route_vert_per_1000 252–552`, and `2–5`
   teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
   `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.135`, and `disengage_p90_s <= 1.24 s`.
@@ -1148,7 +1149,7 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
   Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster around
   **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median
-  ~2,440–3,009`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
+  ~2,302–2,972`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
   — an uncalibrated model estimate, not demo-timed play, though its ~430–490 u/s effective pace
   sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.6×**
   (`~11.7–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
@@ -1191,25 +1192,25 @@ recording; inspect and playtest findings rather than treating them as a gate. Se
 
 **Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
 (`2,050k` floor) both carry more floor than any of the five compact classics (`1,081k–1,600k`) yet
-play at duel/compact travel speed (`797` and `927`): stacked floor adds area, not distance, and
+play at duel/compact travel speed (`797` and `938`): stacked floor adds area, not distance, and
 pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
 90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
 drops included) — and `build.sh` prints a size line.
 
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
-| 748–950 (1234–1869) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 965–1160 (1477–2298) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
-| 1200–1400 (2095–3190) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2206 (2792–4511) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1825–3045 (3426–5417) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 776–950 (1234–1888) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
+| 954–1160 (1525–2294) | bravado, spinev2, dapak12, naked4, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 1200–1400 (2095–3256) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
+| 1600–2306 (2866–4600) | schloss, cmt4, e2m2tdm, e1m2, cmt3, dm3 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1806–3045 (3418–5320) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,206 is canonical 4v4 TDM territory
-(`schloss` 1,615, `cmt4` 1,777, `cmt3` 2,193, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,063) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,306 is canonical 4v4 TDM territory
+(`schloss` 1,690, `cmt4` 1,740, `e2m2tdm` 1,983, `e1m2` 2,048, `cmt3` 2,242, `dm3` 2,306) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,777) ran
-a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,038), `dm6` (1,058),
-`ztndm3` (1,139), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,740) ran
+a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (985), `dm6` (1,038),
+`ztndm3` (1,113), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
 2,200k–2,800k, using teleporters, drops, and compact loops to keep transit brisk. For CTF, size
 routes to play well with both hook off (clean on-foot travel) and hook on (big enough that grapple
@@ -1233,13 +1234,13 @@ upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
 | Mode | Reference server mod | Typical players | Recommended DM spawns & spacing | Recommended area & travel (Q2 refs) | Special entities & mode checks |
 |---|---|---|---|---|---|
 | **Duel** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `2` (1v1) | `5–8` DM spawns; min 3D `≥ 200u` (typical `240–330u`), median `600–1,250u`, `≤ 1` mutual-LOS pair | `1,000k–2,200k` sq u (`q2duel` med `1,725k`), travel `760–1,350u` | None beyond vanilla baseq2 (`info_player_deathmatch`, `info_player_start` for Yamagi, `info_player_intermission`; OpenTDM cap `64` spawns). Run `duelprofile.py`. |
-| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,024k`, `q2dm1` `3,571k`), travel `1,200–1,800u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
+| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,024k`, `q2dm1` `3,571k`), travel `1,100–1,800u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
 | **FFA** | **OpenFFA** (`q2pro/openffa` `92e680e`) | `4–12` (small `4–6`, full `6–12`) | `8–16` DM spawns (`≥` peak player count to avoid telefrags); min 3D `≥ 200u`, median `800–1,250u` | `1,350k–3,600k` sq u (`1,350k–2,100k` 4–6p; `2,000k–3,600k` 6–12p), travel `880–1,800u` | None beyond vanilla baseq2 (OpenFFA cap `64` spawns; farthest / avoid-two-closest / telefrag-avoidance spawn selection). |
 | **Rocket Arena 2** ("Clan Arena") | **OpenRA2** (`packetflinger/openra2` `c718a59`) | `2–12` per arena (1v1–6v6; mod cap `10`/team, `5` teams, `8` arenas) | `8–12` DM spawns per arena; min 3D `≥ 256u`, median `800–1,200u` (check team split spread with `contact.py`) | `1,200k–2,600k` sq u per arena, travel `850–1,350u` | Multi-arena: contiguous integer `arena` (`1..N`, `N ≤ 8`, no gaps) + `message` (arena name) on each `info_player_intermission` and matching `arena` on each arena's `info_player_deathmatch` (optional `worldspawn` `arena` sets default). **No `arena` key** runs cleanly as a single arena (`#1`). Items ignored. |
 | **Instagib** | OpenFFA / OpenTDM rail-only config | `4–12` (FFA or 2v2–4v4) | `8–16` DM spawns; min 3D `≥ 256u`, median `800–1,200u`, **0 mutual-LOS spawn pairs** | `1,350k–2,700k` sq u, travel `850–1,400u` | None beyond vanilla baseq2 (items ignored). Run `combatprofile.py map.bsp --instagib` (or `q2modes.py --mode instagib`) for the rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure). |
-| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `2,964k`), travel `1,150–1,800u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
+| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `2,964k`), travel `1,100–1,800u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
 
-*(Player counts above state standard competitive/server formats and source-verified mod caps — OpenRA2 `MAX_TEAM_PLAYERS = 10` in `g_arena.h:26`, Freeze Tag `freeze.cfg` `maxclients 20` — rather than scraped live-server censuses; `quakehub.net` tracks mode share, not per-server player counts, as noted in `gallery/profiles/q2_refs.json`. Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `2,964k–7,020k` sq u, travel `2,280–3,166u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
+*(Player counts above state standard competitive/server formats and source-verified mod caps — OpenRA2 `MAX_TEAM_PLAYERS = 10` in `g_arena.h:26`, Freeze Tag `freeze.cfg` `maxclients 20` — rather than scraped live-server censuses; `quakehub.net` tracks mode share, not per-server player counts, as noted in `gallery/profiles/q2_refs.json`. Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `2,964k–7,020k` sq u, travel `2,098–3,193u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
 
 * **OpenTDM & OpenFFA source audit (Duel / TDM / FFA):** Checked directly against
   `packetflinger/opentdm` (`e8fe97f`: `src/g_spawn.c:103-179`, `src/g_save.c:30-79`,

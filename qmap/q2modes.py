@@ -126,7 +126,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 200,
         'spawn_median_spacing_u': (900, 1250),
         'area_k': (1700, 3600),
-        'travel_median_u': (1200, 1800),
+        'travel_median_u': (1100, 1800),
         'special_entities': 'None (vanilla info_player_deathmatch, info_player_start, info_player_intermission)',
     },
     'ffa': {
@@ -182,7 +182,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 256,
         'spawn_median_spacing_u': (900, 1350),
         'area_k': (1700, 3600),
-        'travel_median_u': (1150, 1800),
+        'travel_median_u': (1100, 1800),
         'special_entities': 'Vanilla spawns (optional info_player_team1/2 fallback); needs >=64u thaw space (50u melee thaw) and non-sky grapple anchors within 1000u',
     },
 }
@@ -520,21 +520,30 @@ def _dijkstra_weighted(adj, start):
     return dist
 
 
-def _median_travel_u(adj, node_ids):
-    """Deterministic median pairwise walking distance (matches vprofile.py's 60-node sample)."""
-    ids = sorted(int(u) for u in node_ids)
+def _median_travel_u(adj, node_ids, *, nodes=None, x0=0.0, y0=0.0, cell=None):
+    """Deterministic median pairwise walking distance via vprofile's shared travel estimator."""
+    ids = sorted({int(u) for u in node_ids})
     if len(ids) < 2:
         return None
-    rng = np.random.default_rng(7)
-    smp = rng.choice(ids, min(60, len(ids)), replace=False) if len(ids) > 60 else np.array(ids, np.int64)
-    smp_list = [int(x) for x in smp]
-    dd = []
-    for a_ in smp_list:
-        dist_, _ = vprofile._dijkstra(adj, a_)
-        for b_ in smp_list:
-            if b_ != a_ and b_ in dist_:
-                dd.append(dist_[b_])
-    return round(float(np.median(dd)), 1) if dd else None
+    eff_cell = float(vprofile.C if cell is None else cell)
+    if nodes is None:
+        max_u = max(ids)
+        for u, edges in adj.items():
+            if int(u) > max_u:
+                max_u = int(u)
+            for v, _, _ in edges:
+                if int(v) > max_u:
+                    max_u = int(v)
+        n_nodes = max_u + 1
+        nodes_arg = [(u, 0, 0.0) for u in range(n_nodes)]
+    else:
+        nodes_arg = nodes
+        n_nodes = len(nodes)
+    stats = vprofile.estimate_travel_stats(
+        adj, nodes_arg, x0, y0, eff_cell, ids, n_nodes=n_nodes,
+    )
+    tm = stats['travel_median']
+    return round(float(tm), 1) if tm is not None else None
 
 
 def _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell, *, return_unresolved=False):
@@ -884,7 +893,10 @@ def check_q2_mode(path, *, mode='duel', name=None):
     area_lo, area_hi = prof['area_k']
     med_lo, med_hi = prof['spawn_median_spacing_u']
     trav_lo, trav_hi = prof['travel_median_u']
-    travel_median_u = None if is_ra2_multi else _median_travel_u(adj, reach_ids)
+    travel_median_u = (
+        None if is_ra2_multi
+        else _median_travel_u(adj, reach_ids, nodes=nodes, x0=x0, y0=y0, cell=cell)
+    )
     if not is_ra2_multi:
         if unresolved_dm:
             problems.append(
@@ -970,7 +982,10 @@ def check_q2_mode(path, *, mode='duel', name=None):
                 arena_cells.update(dmap.keys())
             row['reachable_cells'] = len(arena_cells)
             row['floor_area_k'] = round(len(arena_cells) * cell * cell / 1000.0)
-            row['travel_median_u'] = _median_travel_u(adj, arena_cells) if is_ra2_multi else travel_median_u
+            row['travel_median_u'] = (
+                _median_travel_u(adj, arena_cells, nodes=nodes, x0=x0, y0=y0, cell=cell)
+                if is_ra2_multi else travel_median_u
+            )
             disconnected_pairs = 0
             one_way_spawns = []
             if len(sp_sub) >= 2:

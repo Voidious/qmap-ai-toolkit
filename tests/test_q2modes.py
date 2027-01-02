@@ -605,6 +605,8 @@ class TestQ2ModesBsp(unittest.TestCase):
             self.assertEqual(r_duel['problems'], [])
             self.assertIn('OpenTDM', r_duel['server_mod'])
             self.assertIsNotNone(r_duel['travel_median_u'])
+            vp_duel = vprofile.profile(str(bp))
+            self.assertEqual(round(r_duel['travel_median_u']), vp_duel['travel_median'])
             self.assertTrue(any('median travel' in w for w in r_duel['warnings']), r_duel['warnings'])
             self.assertTrue(any('tight median spawn spacing' in w for w in r_duel['warnings']), r_duel['warnings'])
 
