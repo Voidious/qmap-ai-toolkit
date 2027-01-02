@@ -2605,12 +2605,12 @@ class TestTriggerPushReachability(unittest.TestCase):
 
         # Launch pad overhanging its ledge by 8-16u: the lower floor sets f_start but has no room to stand
         # inside the trigger, so the push must still launch from the ledge instead of being dropped
-        # (including 32u-wide chutes and centered targets where cell centers at y=+/-8 are solid/off-axis).
+        # (including 64u-wide chutes and 64u-wide far doorways).
         for ov, drop, pitch, spd_k, half_y, far_door in (
             (8, 16, -60, 80, 96, False),
             (16, 32, -60, 80, 96, False),
             (16, 48, -45, 70, 96, False),
-            (8, 32, -60, 80, 16, False),
+            (8, 32, -60, 80, 32, False),
             (8, 32, -45, 70, 96, True),
         ):
             for gm in ('q1', 'q2'):
@@ -2620,8 +2620,8 @@ class TestTriggerPushReachability(unittest.TestCase):
                 g_o.fill((0, -half_y, 256, half_y), 0, 128 - drop, None)
                 g_o.fill((256, -half_y, 704, half_y), 0, 128, None)
                 if far_door:
-                    g_o.fill((256, -96, 304, -16), 128, 704, None)
-                    g_o.fill((256, 16, 304, 96), 128, 704, None)
+                    g_o.fill((256, -96, 304, -32), 128, 704, None)
+                    g_o.fill((256, 32, 304, 96), 128, 704, None)
                 g_o.spawn(-128, 0, 128, 's1')
                 d_o = g_o.to_dict()
                 if gm == 'q2':

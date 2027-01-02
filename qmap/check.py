@@ -6613,7 +6613,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if start_xy is None:
                 # Trigger overhangs a ledge edge by too little for a player to stand on the lower floor
                 # that set f_start: search higher source floors for the nearest clear start (checking
-                # the trigger center and local offsets first so narrow 32u chutes stay centered).
+                # the trigger center and local offsets first so overhanging launches stay centered).
                 alt_cands = []
                 for sf_ in sorted({f_ for _, _, f_ in src if f_ > f_start}):
                     tz_ = float(sf_) + hull_z + 0.5
