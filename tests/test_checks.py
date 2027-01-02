@@ -2494,8 +2494,8 @@ class TestTriggerPushReachability(unittest.TestCase):
                 self.assertEqual(has_unreach, not should_reach, (game, ang_r, res_a['problems']))
 
     def test_check_push_dropoff_snag_180_threshold_q2_stepup_and_wall_lava(self):
-        # CDEFG-252: upward push_volume within < 32u of an elevated drop-off ledge (z_ledge in (z0+48, z1])
-        def _snag_map(rect, z0, z1, ang='-90 0 0', spd=60, wall_between=False):
+        # CDEFG-252: straight-up push_volume within < 32u of an elevated drop-off ledge (z_ledge in (z0+48, z1])
+        def _snag_map(rect, z0, z1, ang='-90 0 0', spd=60, wall_between=False, extra_triggers=()):
             g = MiniGrid(-256, 256, -128, 192, bot=-128, top=448)
             g.carve((-256, -128, 256, 192), -64, 384)
             g.fill((-256, 64, 256, 192), -64, 128, None)  # elevated drop-off ledge at y=64, z=128
@@ -2508,17 +2508,32 @@ class TestTriggerPushReachability(unittest.TestCase):
                 'classname': 'trigger_push',
                 'rect': list(rect), 'z0': z0, 'z1': z1,
                 'keys': {'angles': ang, 'speed': spd},
-            }]
+            }] + list(extra_triggers)
             return check.check_map(d, quiet=True)
 
-        # Flush (0u) and 16u away with z_ledge=128 in (-16, 224] or z_ledge == z1=128 -> warned
+        # Flush (0u) and 16u away with z_ledge=128 in (-16, 224] or standalone z_ledge == z1=128 -> warned
         self.assertTrue(_snag_map((-48, -32, 48, 64), -64, 224)['push_warnings'])
         self.assertTrue(_snag_map((-48, -32, 48, 48), -64, 128)['push_warnings'])
-        # Safe: 32u setback (y1=32 vs ledge y=64), z1 lowered below z_ledge, solid wall, or horizontal push
+        # Safe: 32u setback (y1=32 vs ledge y=64), z1 lowered below z_ledge, solid wall, horizontal push,
+        # angled redirect/jumppad onto flush deck, or flush z1 == z_ledge topped by an angled redirect brush
         self.assertEqual(_snag_map((-48, -32, 48, 32), -64, 224)['push_warnings'], [])
         self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 112)['push_warnings'], [])
         self.assertEqual(_snag_map((-48, -32, 48, 48), -64, 224, wall_between=True)['push_warnings'], [])
         self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 224, ang='0 360 0')['push_warnings'], [])
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 224, ang='-45 90 0')['push_warnings'], [])
+        top_redirect = {
+            'classname': 'trigger_push',
+            'rect': [-48, -32, 48, 64], 'z0': 128, 'z1': 176,
+            'keys': {'angles': '-45 90 0', 'speed': 45},
+        }
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 128, extra_triggers=[top_redirect])['push_warnings'], [])
+        # Mid-height ledge (z_ledge=128 < z1=224) still warns even with a redirect at z=224..272
+        high_redirect = {
+            'classname': 'trigger_push',
+            'rect': [-48, -32, 48, 64], 'z0': 224, 'z1': 272,
+            'keys': {'angles': '-45 90 0', 'speed': 45},
+        }
+        self.assertTrue(_snag_map((-48, -32, 48, 64), -64, 224, extra_triggers=[high_redirect])['push_warnings'])
 
         # CDEFG-229: 180 u/s grounded unground threshold (speed=180 fails, 190 lifts)
         for spd, exp_reach in ((18, False), (19, True)):

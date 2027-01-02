@@ -6858,10 +6858,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         if s != rep:
                             _add_push_edge(s, rep)
 
-        # CDEFG-252: flag upward push_volumes within < 32u horizontally of an elevated drop-off
-        # ledge (z_ledge in (z0 + 48, z1]) where trigger_push_touch snags walk-offs / mid-height drops.
+        # CDEFG-252: flag straight-up push_volumes within < 32u horizontally of an elevated drop-off
+        # ledge (z_ledge in (z0 + 48, z1]) where trigger_push_touch zeros horizontal velocity and
+        # snags walk-offs / mid-height drops. Angled pushes/redirects carry horizontal velocity and
+        # are skipped; a flush top deck (z_ledge == z1) directly topped by an angled redirect brush
+        # is also exempt while mid-height drop-offs (z_ledge < z1) still warn.
         for bx0, by0, bz0, bx1, by1, bz1, v0, _explicit in trig_pushes:
-            if v0[2] <= 0.0 or bz1 <= bz0 + 48.0:
+            if math.hypot(v0[0], v0[1]) > 1e-3 or v0[2] <= 0.0 or bz1 <= bz0 + 48.0:
                 continue
             si0 = max(0, int(math.floor((bx0 - 32.0 - XMIN) / C)))
             si1 = min(NX, int(math.ceil((bx1 + 32.0 - XMIN) / C)))
@@ -6890,6 +6893,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                if (bx1 - bx0 >= 2.0 * hull_half) else (bx0 + bx1) / 2.0)
                         ty_ = (max(by0 + hull_half, min(by1 - hull_half, ly_))
                                if (by1 - by0 >= 2.0 * hull_half) else (by0 + by1) / 2.0)
+                        if abs(lf_ - bz1) <= 1e-6 and any(
+                            math.hypot(rv0_[0], rv0_[1]) > 1e-3
+                            and rz0_ <= bz1 + 16.0 and rz1_ > bz1 + 1e-3
+                            and rx0_ < tx_ + hull_half and rx1_ > tx_ - hull_half
+                            and ry0_ < ty_ + hull_half and ry1_ > ty_ - hull_half
+                            for rx0_, ry0_, rz0_, rx1_, ry1_, rz1_, rv0_, _ in trig_pushes
+                        ):
+                            continue
                         ti_ = int((tx_ - XMIN) // C)
                         tj_ = int((ty_ - YMIN) // C)
                         if not (0 <= ti_ < NX and 0 <= tj_ < NY):
@@ -6909,10 +6920,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 min_d = min(snag_zs.values())
                 zs_str = ', '.join(f'{z_:g}' for z_ in zs_sorted)
                 push_warnings.append(
-                    f'upward push_volume ({bx0:g}, {by0:g})..({bx1:g}, {by1:g}) z={bz0:g}..{bz1:g} '
+                    f'straight-up push_volume ({bx0:g}, {by0:g})..({bx1:g}, {by1:g}) z={bz0:g}..{bz1:g} '
                     f'is {min_d:g}u (< 32u) from elevated drop-off ledge(s) at z={zs_str} '
                     f'(trigger_push_touch zeros horizontal velocity and snags walk-offs; '
-                    f'lower z1 below the ledge, set back >= 32u, or use an angled jumppad())'
+                    f'lower z1 below the ledge, set back >= 32u, top flush z1 with a redirect, '
+                    f'or use an angled jumppad())'
                 )
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
