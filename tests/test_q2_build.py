@@ -1466,6 +1466,43 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertNotEqual(res_bad.returncode, 0)
             self.assertIn('Invalid TEXCHECK_FLAGS', res_bad.stderr)
 
+            # 5. Setting TEXCHECK_FLAGS without TEXCHECK=1 prints a note and skips texcheck.py (Q1 & Q2)
+            for game_mode, extra_env, flags_val in (
+                ('q1', {'ERICW': tools_q1.as_posix()}, '--strict'),
+                ('q2', {'ERICW_Q2': tools_q2.as_posix(), 'PAK': '0', 'TEXCHECK': '0'}, '--seamless-texture *bronze*'),
+            ):
+                log_file.unlink()
+                res_ign = self._run_build(
+                    root,
+                    ['template/q2smoke/maps/smoke.map'],
+                    {
+                        'GAME': game_mode,
+                        'QMAP_CORE': qmap_dir.as_posix(),
+                        'VPROFILE': '0',
+                        'TEXCHECK_FLAGS': flags_val,
+                        **extra_env,
+                    },
+                )
+                self.assertEqual(res_ign.returncode, 0, msg=f'{game_mode}: stdout={res_ign.stdout!r}\nstderr={res_ign.stderr!r}')
+                self.assertEqual([c for c in self._read_calls(log_file) if c[:2] == ['qmap', 'texcheck.py']], [])
+                self.assertIn(f"note: ignoring TEXCHECK_FLAGS='{flags_val}'", res_ign.stderr)
+
+            # 6. Whitespace-only TEXCHECK_FLAGS without TEXCHECK=1 stays silent
+            log_file.unlink()
+            res_ws_ign = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q1',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'TEXCHECK_FLAGS': '   ',
+                },
+            )
+            self.assertEqual(res_ws_ign.returncode, 0, msg=f'stdout={res_ws_ign.stdout!r}\nstderr={res_ws_ign.stderr!r}')
+            self.assertNotIn('ignoring TEXCHECK_FLAGS', res_ws_ign.stderr)
+
 
 def _make_q2_bsp_with_clip_and_solid(path, *, magic=b'IBSP'):
     """Build a minimal Q2 BSP38 (`IBSP:38`/`QBSP:38`) with:

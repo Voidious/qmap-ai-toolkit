@@ -266,6 +266,8 @@ PY
         TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json")
         [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
         run_texcheck "${TEXCHECK_ARGS[@]}"
+    elif [ -n "${TEXCHECK_FLAGS:-}" ] && [ -n "${TEXCHECK_FLAGS//[[:space:]]/}" ]; then
+        echo "note: ignoring TEXCHECK_FLAGS='$TEXCHECK_FLAGS' (set TEXCHECK=1 to run texcheck.py)" >&2
     fi
     if [ "$PAK" != "0" ]; then
         PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
@@ -321,5 +323,7 @@ else
         TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --report "$N.texcheck.json")
         [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
         run_texcheck "${TEXCHECK_ARGS[@]}"
+    elif [ -n "${TEXCHECK_FLAGS:-}" ] && [ -n "${TEXCHECK_FLAGS//[[:space:]]/}" ]; then
+        echo "note: ignoring TEXCHECK_FLAGS='$TEXCHECK_FLAGS' (set TEXCHECK=1 to run texcheck.py)" >&2
     fi
 fi
