@@ -695,7 +695,8 @@ BUTTRESSES = []    # (rect, side, z0, z1, top_depth, taper, tex, solid)
 ARCH_TRIMS = []    # (rect, axis, z_spring, z_crown, segs, depth, width, tex)
 DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok, apron)
 DIAG_RAMP_TEX = {} # (x0, y0, x1, y1, width, z0, z1) -> optional walking-surface texture override
-PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs)
+PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs, edge_planes)
+ROTUNDA_WARNINGS = []  # warnings recorded when stacked rotunda() openings slice narrow wall slivers
 _GROUP_SEQ = 0
 
 
@@ -4421,17 +4422,202 @@ def _box_perim_param(x, y, x0, y0, x1, y1):
     return 2 * H + W
 
 
+def _clip_poly_hp_planes(items, ax, ay, nx, ny, eps=1e-6):
+    """Clip a CCW polygon of `(pt, (enx, eny, epx, epy))` entries against half-plane
+    `(p - a) . n <= 0`, preserving exact unclipped plane definitions on surviving edges
+    and assigning `(nx/L, ny/L, ax, ay)` to newly clipped edges."""
+    if not items:
+        return []
+    nL = math.hypot(nx, ny)
+    if nL <= 1e-12:
+        return []
+    c_plane = (nx / nL, ny / nL, ax, ay)
+    out = []
+    n_ = len(items)
+    for i in range(n_):
+        s, pl_s = items[i]
+        e, _ = items[(i + 1) % n_]
+        ds = (s[0] - ax) * nx + (s[1] - ay) * ny
+        de = (e[0] - ax) * nx + (e[1] - ay) * ny
+        if ds <= eps and de <= eps:
+            out.append((s, pl_s))
+        elif ds <= eps and de > eps:
+            t = ds / (ds - de)
+            ip = (s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
+            out.append((s, pl_s))
+            out.append((ip, c_plane))
+        elif ds > eps and de <= eps:
+            t = ds / (ds - de)
+            ip = (s[0] + t * (e[0] - s[0]), s[1] + t * (e[1] - s[1]))
+            out.append((ip, pl_s))
+    clean = []
+    for pt, pl in out:
+        if clean and math.hypot(pt[0] - clean[-1][0][0], pt[1] - clean[-1][0][1]) <= 1e-3:
+            clean[-1] = (clean[-1][0], pl)
+        else:
+            clean.append((pt, pl))
+    if len(clean) >= 2 and math.hypot(clean[0][0][0] - clean[-1][0][0], clean[0][0][1] - clean[-1][0][1]) <= 1e-3:
+        clean.pop()
+    pts = [pt for pt, _ in clean]
+    return clean if len(clean) >= 3 and _poly_area(pts) > 1.0 else []
+
+
 def _opening_angle(spec):
-    return {'+x': 0.0, '+y': 90.0, '-x': 180.0, '-y': 270.0}[spec] if isinstance(spec, str) else float(spec)
+    if isinstance(spec, str):
+        if spec not in ('+x', '+y', '-x', '-y'):
+            raise ValueError(
+                f"rotunda(): invalid opening side {spec!r} "
+                f"(expected '+x', '+y', '-x', '-y', or angle in degrees)"
+            )
+        return {'+x': 0.0, '+y': 90.0, '-x': 180.0, '-y': 270.0}[spec]
+    if not _is_finite_num(spec):
+        raise ValueError(
+            f"rotunda(): invalid opening angle {spec!r} "
+            f"(expected '+x', '+y', '-x', '-y', or finite angle in degrees)"
+        )
+    return float(spec)
 
 
-def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period):
+def _validate_rotunda_openings(openings, z0):
+    norm_ops = []
+    for op in openings:
+        if not isinstance(op, (tuple, list)) or len(op) not in (3, 4):
+            raise ValueError(
+                f'rotunda(): opening {op!r} must be a 3-tuple (side_or_angle, width, z_top) '
+                f'or 4-tuple (side_or_angle, width, z_lo, z_top)'
+            )
+        if len(op) == 3:
+            ang_spec, width, z_top = op
+            z_lo_op = z0
+        else:
+            ang_spec, width, z_lo_op, z_top = op
+        ang_deg = _opening_angle(ang_spec)
+        if not _is_finite_num(width) or float(width) <= 0:
+            raise ValueError(
+                f'rotunda(): opening {op!r} requires width > 0 '
+                f'(expected (side_or_angle, width, z_top) or (side_or_angle, width, z_lo, z_top))'
+            )
+        if not (_is_finite_num(z_lo_op) and _is_finite_num(z_top)) or float(z_top) <= float(z_lo_op):
+            raise ValueError(
+                f'rotunda(): opening {op!r} requires z_top > z_lo '
+                f'(got z_lo={z_lo_op!r}, z_top={z_top!r})'
+            )
+        norm_ops.append((ang_deg, float(width), float(z_lo_op), float(z_top)))
+    return norm_ops
+
+
+def _rotunda_arc_intervals(v_pts, lens, perim, cx, cy, norm_ops):
+    """Partition the rotunda's viewer-L->R inner perimeter `[0, perim)` into contiguous
+    cyclic arc intervals `(arc_start, arc_end)` split by merged opening bays."""
+    if not norm_ops or perim <= 1e-3:
+        return [(0.0, perim)]
+    sides = len(v_pts)
+    op_spans = []
+    s_cur = 0.0
+    for k in range(sides):
+        kn = (k + 1) % sides
+        vk, vkn = v_pts[k], v_pts[kn]
+        Lk = lens[k]
+        u_at_vkn = perim - (s_cur + Lk)
+        ux, uy = (vk[0] - vkn[0]) / Lk, (vk[1] - vkn[1]) / Lk
+        for ang_deg, width, _, _ in norm_ops:
+            rad = math.radians(ang_deg)
+            dx, dy = math.cos(rad), math.sin(rad)
+            px, py = -dy, dx
+            hw = width / 2.0
+            t0, t1 = 0.0, Lk
+            # Clip segment P(t) = vkn + t*(ux, uy) against:
+            #   (P - c).d >= 0,  -hw <= (P - c).p <= hw
+            ok = True
+            for nx_, ny_, rhs in (
+                (-dx, -dy, 0.0),
+                (-px, -py, hw),
+                (px, py, hw),
+            ):
+                # Enforce (P(t) - c).n <= rhs  <=>  a*t + b <= rhs
+                a = ux * nx_ + uy * ny_
+                b = (vkn[0] - cx) * nx_ + (vkn[1] - cy) * ny_ - rhs
+                if abs(a) <= 1e-12:
+                    if b > 1e-9:
+                        ok = False
+                        break
+                elif a > 0.0:
+                    t1 = min(t1, -b / a)
+                else:
+                    t0 = max(t0, -b / a)
+                if t1 <= t0 + 1e-4:
+                    ok = False
+                    break
+            if ok and t1 > t0 + 1e-4:
+                op_spans.append((max(0.0, u_at_vkn + t0), min(perim, u_at_vkn + t1)))
+        s_cur += Lk
+    if not op_spans:
+        return [(0.0, perim)]
+    op_spans.sort()
+    merged = [list(op_spans[0])]
+    for ua, ub in op_spans[1:]:
+        if ua <= merged[-1][1] + 1e-2:
+            if ub > merged[-1][1]:
+                merged[-1][1] = ub
+        else:
+            merged.append([ua, ub])
+    if len(merged) >= 2 and merged[0][0] <= 1e-2 and merged[-1][1] >= perim - 1e-2:
+        merged[-1][1] = merged[0][1] + perim
+        merged.pop(0)
+    if len(merged) == 1 and merged[0][1] - merged[0][0] >= perim - 1e-2:
+        return [(0.0, perim)]
+    arcs = []
+    m_ = len(merged)
+    for i in range(m_):
+        oa, ob = merged[i]
+        arcs.append((oa, ob))
+        next_oa = merged[(i + 1) % m_][0]
+        w_start = ob % perim
+        w_end = next_oa if next_oa > w_start + 1e-4 else next_oa + perim
+        if w_end - w_start > 1e-2:
+            arcs.append((w_start, w_end))
+    return arcs or [(0.0, perim)]
+
+
+def _rotunda_arc_uv(u_a, u_b, perim, arcs, fit_u, u_period):
+    """Map an inner-wall edge `[u_a, u_b]` to its containing arc's `(u_start, su)`."""
+    u_mid = (0.5 * (u_a + u_b)) % perim
+    chosen = None
+    for arc_a, arc_b in arcs:
+        if arc_b > perim and u_mid < arc_a - 1e-2:
+            um = u_mid + perim
+            ua_w = u_a + perim
+        else:
+            um = u_mid
+            ua_w = u_a
+        if arc_a - 1e-2 <= um <= arc_b + 1e-2:
+            chosen = (arc_a, arc_b, ua_w)
+            break
+    if chosen is None:
+        su = (perim / (max(1, round(perim / u_period)) * u_period)) if fit_u and u_period else 1.0
+        return u_a, su
+    arc_a, arc_b, ua_w = chosen
+    L_arc = arc_b - arc_a
+    if fit_u and u_period and L_arc >= 0.75 * u_period:
+        n_tiles = max(1, round(L_arc / u_period))
+        su_arc = L_arc / (n_tiles * u_period)
+        return ua_w - arc_a, su_arc
+    if u_period:
+        n_near = max(1, round(L_arc / u_period))
+        u_shift = 0.5 * (n_near * u_period - L_arc)
+        return u_shift + (ua_w - arc_a), 1.0
+    return ua_w - arc_a, 1.0
+
+
+def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period,
+                      primary=False, grammar=None, per_arc_u=False, _warn_slivers=True):
+    norm_ops = _validate_rotunda_openings(openings, z0)
     x0 = int(math.floor((cx - radius) / C)) * C
     x1 = int(math.ceil((cx + radius) / C)) * C
     y0 = int(math.floor((cy - radius) / C)) * C
     y1 = int(math.ceil((cy + radius) / C)) * C
     r_box = (x0, y0, x1, y1)
-    carve(r_box, z0, z1, th, sky=sky, sym=False, strip=strip)
+    carve(r_box, z0, z1, th, sky=sky, sym=False, strip=strip, grammar=grammar, primary=primary)
     a0 = (180.0 / sides) if angle0 is None else angle0
     v_pts = []
     w_pts = []
@@ -4444,17 +4630,55 @@ def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, 
             for k in range(sides)]
     perim = sum(lens)
     su = (perim / (max(1, round(perim / u_period)) * u_period)) if fit_u and u_period else 1.0
+    arcs = _rotunda_arc_intervals(v_pts, lens, perim, cx, cy, norm_ops) if per_arc_u else None
     W, H = x1 - x0, y1 - y0
     P_box = 2 * (W + H)
     corners = [((x1, y1), H), ((x0, y1), H + W), ((x0, y0), 2 * H + W), ((x1, y0), 0.0)]
-    norm_ops = []
-    for op in openings:
-        if len(op) == 3:
-            ang_spec, width, z_top = op
-            z_lo_op = z0
-        else:
-            ang_spec, width, z_lo_op, z_top = op
-        norm_ops.append((_opening_angle(ang_spec), float(width), z_lo_op, z_top))
+    if _warn_slivers and len(norm_ops) >= 2:
+        warned_pairs = set()
+        for i_op in range(len(norm_ops)):
+            a_i, w_i, zlo_i, zhi_i = norm_ops[i_op]
+            for j_op in range(i_op + 1, len(norm_ops)):
+                a_j, w_j, zlo_j, zhi_j = norm_ops[j_op]
+                if abs(((a_i - a_j + 180.0) % 360.0) - 180.0) >= 1.0:
+                    continue
+                if abs(w_i - w_j) <= 1e-3:
+                    continue
+                step_w = abs(w_i - w_j) / 2.0
+                w_lo, w_hi = min(w_i, w_j), max(w_i, w_j)
+                key = (round(a_i % 360.0, 2), round(w_lo, 2), round(w_hi, 2))
+                if key in warned_pairs:
+                    continue
+                # Check if the step-out band [w_lo/2, w_hi/2] intersects any angled (non-axial) facet
+                hits_angled = False
+                rad = math.radians(a_i)
+                dx_o, dy_o = math.cos(rad), math.sin(rad)
+                px_o, py_o = -dy_o, dx_o
+                hw_lo, hw_hi = w_lo / 2.0, w_hi / 2.0
+                for k_f in range(sides):
+                    vk_f, vkn_f = v_pts[k_f], v_pts[(k_f + 1) % sides]
+                    L_f = lens[k_f]
+                    ux_f, uy_f = (vk_f[0] - vkn_f[0]) / L_f, (vk_f[1] - vkn_f[1]) / L_f
+                    if abs(ux_f) > 0.999 or abs(uy_f) > 0.999:
+                        continue
+                    # Midpoint or endpoints on front half-space within the step-out band
+                    d0 = (vkn_f[0] - cx) * dx_o + (vkn_f[1] - cy) * dy_o
+                    d1 = (vk_f[0] - cx) * dx_o + (vk_f[1] - cy) * dy_o
+                    if max(d0, d1) <= 0.0:
+                        continue
+                    p0 = (vkn_f[0] - cx) * px_o + (vkn_f[1] - cy) * py_o
+                    p1 = (vk_f[0] - cx) * px_o + (vk_f[1] - cy) * py_o
+                    plo, phi = min(p0, p1), max(p0, p1)
+                    if (phi > hw_lo + 1e-3 and plo < hw_hi - 1e-3) or (phi > -hw_hi + 1e-3 and plo < -hw_lo - 1e-3):
+                        hits_angled = True
+                        break
+                if step_w < 16.0 or (hits_angled and step_w <= 16.0):
+                    warned_pairs.add(key)
+                    ROTUNDA_WARNINGS.append(
+                        f'warning: rotunda(({cx}, {cy}), r={radius}): stacked openings at {a_i % 360.0:g} deg '
+                        f'have mismatched widths ({w_lo:g}u vs {w_hi:g}u, {step_w:g}u/side sliver); '
+                        f'align stacked opening widths or widen the step to avoid narrow spandrel cuts'
+                    )
     gid = _next_group()
     s_cur = 0.0
     for k in range(sides):
@@ -4480,30 +4704,41 @@ def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, 
         if len(poly) < 3 or _poly_area(poly) <= 1.0:
             s_cur += lens[k]
             continue
-        # Inner wall line: vkn -> vk with continuous UV offset from vkn
+        # Inner wall line: vkn -> vk with exact unclipped plane & continuous UV offset from vkn
         Lk = lens[k]
         ux, uy = (vk[0] - vkn[0]) / Lk, (vk[1] - vkn[1]) / Lk
+        inner_plane = (uy, -ux, vkn[0], vkn[1])
         u_at_vkn = perim - (s_cur + Lk)
-        pieces = [(poly, z0, z1)]
+        init_items = []
+        m_poly = len(poly)
+        for ei in range(m_poly):
+            ea_, eb_ = poly[ei], poly[(ei + 1) % m_poly]
+            if math.hypot(ea_[0] - vkn[0], ea_[1] - vkn[1]) <= 1e-3 and math.hypot(eb_[0] - vk[0], eb_[1] - vk[1]) <= 1e-3:
+                pl_ = inner_plane
+            else:
+                eL_ = math.hypot(eb_[0] - ea_[0], eb_[1] - ea_[1])
+                pl_ = ((eb_[1] - ea_[1]) / eL_, -(eb_[0] - ea_[0]) / eL_, ea_[0], ea_[1])
+            init_items.append((ea_, pl_))
+        pieces = [(init_items, z0, z1)]
         for ang_deg, width, z_lo_op, z_top_op in norm_ops:
             rad = math.radians(ang_deg)
             dx, dy = math.cos(rad), math.sin(rad)
             px, py = -dy, dx
             hw = width / 2.0
             next_pieces = []
-            for pp, za, zb in pieces:
+            for pp_items, za, zb in pieces:
                 if zb <= z_lo_op or za >= z_top_op:
-                    next_pieces.append((pp, za, zb))
+                    next_pieces.append((pp_items, za, zb))
                     continue
-                back = _clip_poly_hp(pp, cx, cy, dx, dy)
-                front = _clip_poly_hp(pp, cx, cy, -dx, -dy)
+                back = _clip_poly_hp_planes(pp_items, cx, cy, dx, dy)
+                front = _clip_poly_hp_planes(pp_items, cx, cy, -dx, -dy)
                 if back:
                     next_pieces.append((back, za, zb))
                 if front:
-                    left = _clip_poly_hp(front, cx - px * hw, cy - py * hw, px, py)
-                    right = _clip_poly_hp(front, cx + px * hw, cy + py * hw, -px, -py)
-                    mid = _clip_poly_hp(
-                        _clip_poly_hp(front, cx - px * hw, cy - py * hw, -px, -py),
+                    left = _clip_poly_hp_planes(front, cx - px * hw, cy - py * hw, px, py)
+                    right = _clip_poly_hp_planes(front, cx + px * hw, cy + py * hw, -px, -py)
+                    mid = _clip_poly_hp_planes(
+                        _clip_poly_hp_planes(front, cx - px * hw, cy - py * hw, -px, -py),
                         cx + px * hw, cy + py * hw, px, py,
                     )
                     if left:
@@ -4516,40 +4751,61 @@ def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, 
                         if zb > z_top_op:
                             next_pieces.append((mid, max(za, z_top_op), zb))
             pieces = next_pieces
-        for pp, za, zb in pieces:
+        for pp_items, za, zb in pieces:
             if zb <= za + 0.01:
                 continue
-            pp_r = [(round(a, 2), round(b, 2)) for a, b in pp]
-            # Attach continuous inner-wall UV to any edge collinear with vkn -> vk
+            clean_r = []
+            for pt, pl in pp_items:
+                pr = (round(pt[0], 2), round(pt[1], 2))
+                if clean_r and math.hypot(pr[0] - clean_r[-1][0][0], pr[1] - clean_r[-1][0][1]) <= 1e-3:
+                    clean_r[-1] = (clean_r[-1][0], pl)
+                else:
+                    clean_r.append((pr, pl))
+            if len(clean_r) >= 2 and math.hypot(clean_r[0][0][0] - clean_r[-1][0][0], clean_r[0][0][1] - clean_r[-1][0][1]) <= 1e-3:
+                clean_r.pop()
+            pp_r = [pt for pt, _ in clean_r]
+            if len(pp_r) < 3 or _poly_area(pp_r) <= 1.0:
+                continue
+            edge_planes = {}
             edge_uvs = {}
-            n_ = len(pp_r)
+            n_ = len(clean_r)
             for ek in range(n_):
-                ea, eb = pp_r[ek], pp_r[(ek + 1) % n_]
-                eL = math.hypot(eb[0] - ea[0], eb[1] - ea[1])
-                if eL < 1e-3:
-                    continue
-                edx, edy = (eb[0] - ea[0]) / eL, (eb[1] - ea[1]) / eL
-                if edx * ux + edy * uy > 0.999:
-                    # Signed perpendicular distance from ea to line vkn -> vk
-                    perp_d = abs((ea[0] - vkn[0]) * (-uy) + (ea[1] - vkn[1]) * ux)
-                    if perp_d < 0.2:
-                        t_along = (ea[0] - vkn[0]) * ux + (ea[1] - vkn[1]) * uy
-                        edge_uvs[ek] = (u_at_vkn + t_along, su)
-            _add_prism(pp_r, za, zb, kind=None, sym=False, meta={'group': gid, 'edge_uvs': edge_uvs})
+                ea, pl = clean_r[ek]
+                eb = clean_r[(ek + 1) % n_][0]
+                edge_planes[ek] = pl
+                if pl == inner_plane:
+                    t_a = (ea[0] - vkn[0]) * ux + (ea[1] - vkn[1]) * uy
+                    if arcs is not None:
+                        t_b = (eb[0] - vkn[0]) * ux + (eb[1] - vkn[1]) * uy
+                        edge_uvs[ek] = _rotunda_arc_uv(u_at_vkn + t_a, u_at_vkn + t_b, perim, arcs, fit_u, u_period)
+                    else:
+                        edge_uvs[ek] = (u_at_vkn + t_a, su)
+            _add_prism(
+                pp_r, za, zb, kind=None, sym=False,
+                meta={'group': gid, 'edge_uvs': edge_uvs, 'edge_planes': edge_planes},
+            )
         s_cur += Lk
     return r_box
 
 
 def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=False, strip=None,
-            fit_u=True, u_period=128, sym=True):
+            fit_u=True, u_period=128, sym=True, primary=False, grammar=None, per_arc_u=False):
     """Leak-safe circular / multi-sided room centred at (cx, cy) with inner radius `radius`, floor
     z0, ceiling z1, theme th, and `sides` faceted walls with continuous Valve 220 UV wrapping.
     Carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
     perimeter wedges so nothing leaks or creates hollow cavities behind the curved wall.
     `openings`: iterable of (side_or_angle, width, z_top) or (side_or_angle, width, z_lo, z_top)
-    doorway cuts through the curved wall (e.g. ('+y', 128, 160)); returns the carved bounding box."""
+    doorway cuts through the curved wall (e.g. ('+y', 128, 160)); validates `width > 0` and
+    `z_top > z_lo`. Forwards `primary=` and `grammar=` to the underlying `carve()` call (including
+    the `TEAM_PAIR` symmetric copy). Pass `per_arc_u=True` to fit/center UVs independently per
+    doorway-split arc segment (preventing sliced focal motifs across opened quadrants); returns
+    the carved bounding box."""
     assert sides >= 4 and radius >= 32 and z1 > z0
-    r_box = _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period)
+    _validate_rotunda_openings(openings, z0)
+    r_box = _emit_rotunda_one(
+        cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period,
+        primary=primary, grammar=grammar, per_arc_u=per_arc_u, _warn_slivers=True,
+    )
     if symmetric(sym):
         scx, scy = sym_pt(cx, cy)
         s_ops = []
@@ -4560,7 +4816,10 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
         sa0 = None if angle0 is None else (
             (angle0 + 180.0) % 360.0 if SYM == 'rotate' else (180.0 - angle0) % 360.0
         )
-        _emit_rotunda_one(scx, scy, radius, z0, z1, TEAM_PAIR.get(th, th), sides, sa0, s_ops, sky, strip, fit_u, u_period)
+        _emit_rotunda_one(
+            scx, scy, radius, z0, z1, TEAM_PAIR.get(th, th), sides, sa0, s_ops, sky, strip, fit_u, u_period,
+            primary=primary, grammar=grammar, per_arc_u=per_arc_u, _warn_slivers=False,
+        )
     return r_box
 
 

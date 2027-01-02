@@ -462,6 +462,186 @@ spawn(512, 0, 0, 180, 's')
                 self.assertEqual(chk['problems'], [])
                 self.assertEqual(chk['prism_separation'], [])
 
+    def test_rotunda_stacked_openings_preserve_exact_planes_and_warn_slivers(self):
+        # Belfry-style stacked openings of mismatched width (288u below 320u) + extreme 2u sliver
+        for upper_w, exp_step in ((320, '16u/side'), (292, '2u/side')):
+            with self.subTest(upper_w=upper_w):
+                layout = f"""
+_rb = rotunda(-640, -448, 384, 0, 576, 'rot', sides=12, openings=[
+    ('+y', 288, 0, 208),
+    ('+y', {upper_w}, 256, 416),
+], sym=False)
+carve((-800, -64, -480, 256), 0, 576, 'rot', sym=False)
+room_lamps(_rb, 576, step=256, value=400, sym=False)
+spawn(-640, -448, 0, 90, 's1', sym=False)
+"""
+                ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+                warns = ns['rotunda_warnings']()
+                self.assertEqual(len(warns), 1, warns)
+                self.assertIn(exp_step, warns[0])
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, data = _build_and_dump(ns, td)
+                    _, warnings, _ = _parse_map_clean(mp)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(data['rotunda_warnings'], warns)
+                    chk = check.check_map(data, quiet=True)
+                    self.assertEqual(chk['rotunda_warnings'], warns)
+                    # Legacy JSON without rotunda_warnings stays silent and compatible
+                    legacy = {k: v for k, v in data.items() if k != 'rotunda_warnings'}
+                    self.assertEqual(check.check_map(legacy, quiet=True)['rotunda_warnings'], [])
+                    # Every inner-wall face on the 30-degree NW facet (clipped sliver + uncut spandrel)
+                    # must share the exact unclipped plane normal and plane distance (zero ~0.02 deg tilt).
+                    faces, _, _ = texcheck.map_data(mp)
+                    nw_faces = []
+                    for f in faces:
+                        if abs(f.normal[2]) > 1e-4:
+                            continue
+                        if abs(f.normal[0] - 0.5) < 0.02 and abs(f.normal[1] + math.sqrt(3) / 2) < 0.02:
+                            nw_faces.append(f)
+                    self.assertGreaterEqual(len(nw_faces), 4)
+                    n0 = nw_faces[0].normal
+                    d0 = float(n0 @ nw_faces[0].vertices[0])
+                    for f in nw_faces[1:]:
+                        self.assertGreater(float(n0 @ f.normal), 0.9999999, f'plane normal tilted: {n0} vs {f.normal}')
+                        df = float(f.normal @ f.vertices[0])
+                        self.assertAlmostEqual(df, d0, places=3, msg=f'plane dist drifted: {df} vs {d0}')
+
+        # Aligned stacked widths and wide-step openings emit zero rotunda_warnings
+        for ops_src in (
+            "[('+y', 320, 0, 208), ('+y', 320, 256, 416)]",
+            "[('+y', 128, 0, 160), ('+y', 256, 256, 416)]",
+        ):
+            layout_ok = f"""
+rotunda(-640, -448, 384, 0, 576, 'rot', sides=12, openings={ops_src}, sym=False)
+spawn(-640, -448, 0, 90, 's1', sym=False)
+"""
+            ns_ok = _load_template('none', layout_src=layout_ok, items_src='', bounds='auto')
+            self.assertEqual(ns_ok['rotunda_warnings'](), [], ops_src)
+
+    def test_rotunda_opening_validation_and_primary_grammar_forwarding(self):
+        # 1. Invalid opening specs raise ValueError before mutating cols
+        bad_ops = [
+            "('+y', 0, 256)",
+            "('+y', -64, 256)",
+            "('+y', 0, 0, 256)",
+            "('+y', 128, 0)",
+            "('+y', 128, 256, 128)",
+            "('+y', 128, 160, 160)",
+            "('+y', 128)",
+            "('+y', 128, 0, 160, 99)",
+            "('+z', 128, 160)",
+        ]
+        for op_src in bad_ops:
+            with self.subTest(op=op_src):
+                ns = _load_template('none', layout_src='', items_src='')
+                before = [list(c) for row in ns['cols'] for c in row]
+                with self.assertRaises(ValueError):
+                    ns['rotunda'](0, 0, 224, 0, 256, 'rot', sides=12, openings=[eval(op_src)], sym=False)
+                after = [list(c) for row in ns['cols'] for c in row]
+                self.assertEqual(before, after, f'cols mutated on invalid opening {op_src}')
+
+        # 2. primary=True & grammar= forwarding (including TEAM_PAIR symmetric copy)
+        for sym in ('none', 'rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                layout = """
+carve_pair((384, -384, 512, -256), 128, 256, 'blue_rot', 'red_rot') if SYM != 'none' else carve((384, -384, 512, -256), 128, 256, 'blue_rot', sym=False)
+rotunda(512, 0, 192, 0, 256, 'blue_rot', sides=12, primary=True, grammar='ashlar')
+spawn(512, 0, 0, 180, 's1')
+"""
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                self.assertEqual(ns['ZONE_FLOOR']['blue_rot'], 0)
+                self.assertIn('blue_rot', ns['PRIMARY_FLOOR'])
+                self.assertEqual(ns['ZONE_GRAMMAR'].get('blue_rot'), 'ashlar')
+                self.assertEqual(ns['zone_floor_warnings'](), [])
+                if sym != 'none':
+                    self.assertEqual(ns['ZONE_FLOOR']['red_rot'], 0)
+                    self.assertIn('red_rot', ns['PRIMARY_FLOOR'])
+                    self.assertEqual(ns['ZONE_GRAMMAR'].get('red_rot'), 'ashlar')
+
+    def test_rotunda_per_arc_u_alignment(self):
+        def _inner_wall_faces(mp, z_min=None, z_max=None):
+            faces, brushes_, _ = texcheck.map_data(mp)
+            vis = texcheck.source_visibility(faces, brushes_)
+            out = []
+            for f in vis:
+                f.period = (128, 128)
+                if abs(f.normal[2]) >= 1e-4:
+                    continue
+                if z_min is not None and f.vertices[:, 2].min() < z_min:
+                    continue
+                if z_max is not None and f.vertices[:, 2].max() > z_max:
+                    continue
+                c = f.vertices.mean(axis=0)
+                rc = math.hypot(c[0], c[1])
+                if 200 <= rc <= 300 and (c[0] * f.normal[0] + c[1] * f.normal[1]) / rc < -0.85:
+                    out.append(f)
+            return out
+
+        def _quad_spans(faces):
+            quads = {}
+            for f in faces:
+                c = f.vertices.mean(axis=0)
+                q = ('+' if c[0] >= 0 else '-') + ('+' if c[1] >= 0 else '-')
+                us = [float(f.uv(v)[0]) for v in f.vertices]
+                quads.setdefault(q, []).append((min(us), max(us)))
+            return {q: (min(a for a, _ in vs), max(b for _, b in vs)) for q, vs in quads.items()}
+
+        base_layout = """
+_rb = rotunda(0, 0, 288, 0, 288, 'rot', sides=12, openings=[
+    ('+x', 128, 160), ('-x', 128, 160), ('+y', 128, 160), ('-y', 128, 160),
+], fit_u={fit_u}, u_period=128, per_arc_u={per_arc_u}, sym=False)
+for r_ in ((288, -64, 448, 64), (-448, -64, -288, 64), (-64, 288, 64, 448), (-64, -448, 64, -288)):
+    carve(r_, 0, 160, 'rot', door=True, sym=False)
+room_lamps(_rb, 288, step=256, value=400, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        # 1. Default per_arc_u=False preserves global wrap (quadrants have distinct U phases)
+        ns_def = _load_template('none', layout_src=base_layout.format(fit_u=True, per_arc_u=False), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_def, td)
+            q_def = _quad_spans(_inner_wall_faces(mp, z_min=31, z_max=145))
+            self.assertEqual(len(q_def), 4)
+            mods_def = {round(mn % 128.0, 1) for mn, _ in q_def.values()}
+            self.assertGreater(len(mods_def), 1, f'expected default global wrap to shift quadrants: {q_def}')
+
+        # 2. per_arc_u=True, fit_u=True fits every quadrant identically to whole 128u tiles with 0 seams
+        ns_fit = _load_template('none', layout_src=base_layout.format(fit_u=True, per_arc_u=True), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_fit, td)
+            all_inner = _inner_wall_faces(mp)
+            self.assertEqual(texcheck.alignment_checks(all_inner, corner_u=True), [])
+            q_fit = _quad_spans(_inner_wall_faces(mp, z_min=31, z_max=145))
+            self.assertEqual(len(q_fit), 4)
+            for q, (mn, mx) in q_fit.items():
+                self.assertAlmostEqual(mn, 0.0, places=1, msg=f'quad {q}: {q_fit}')
+                self.assertAlmostEqual(mx, 256.0, places=1, msg=f'quad {q}: {q_fit}')
+
+        # 3. per_arc_u=True, fit_u=False keeps unit scale and centers symmetrically on each quadrant
+        ns_ctr = _load_template('none', layout_src=base_layout.format(fit_u=False, per_arc_u=True), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_ctr, td)
+            q_faces = _inner_wall_faces(mp, z_min=31, z_max=145)
+            self.assertEqual(texcheck.alignment_checks(q_faces, corner_u=True), [])
+            q_ctr = _quad_spans(q_faces)
+            spans = {round(mx - mn, 1) for mn, mx in q_ctr.values()}
+            self.assertEqual(len(spans), 1, q_ctr)
+            for q, (mn, mx) in q_ctr.items():
+                # Midpoint lands on an exact half-period multiple (symmetric left/right margins)
+                mid_u = 0.5 * (mn + mx)
+                self.assertAlmostEqual(mid_u % 64.0, 0.0, places=1, msg=f'quad {q} not centered: {(mn, mx)}')
+
+        # 4. Single opening (wrap-around back arc) & zero openings stay seamless
+        for ops_src in ("[('+x', 128, 160)]", "()"):
+            layout_wrap = f"""
+_rb = rotunda(0, 0, 288, 0, 288, 'rot', sides=12, openings={ops_src}, fit_u=True, u_period=128, per_arc_u=True, sym=False)
+room_lamps(_rb, 288, step=256, value=400, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+            ns_w = _load_template('none', layout_src=layout_wrap, items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, _ = _build_and_dump(ns_w, td)
+                self.assertEqual(texcheck.alignment_checks(_inner_wall_faces(mp), corner_u=True), [], ops_src)
+
 
 class TestDiagonalRamps(unittest.TestCase):
     def test_diag_ramp_walkable_and_elevated_slab(self):

@@ -602,7 +602,12 @@ high-speed strafejumping and wall-hugging never snag.
     `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
     (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
     `bk_clip.wal_json`, with the resulting harmless `qbsp` missing-texture warning filtered by
-    `build.sh`).
+    `build.sh`). Both Q1 and Q2 `template/build.sh` runs pass `-verbose` to `qbsp` and **fail
+    loudly** (`exit 1`; opt out only for debugging with `ALLOW_DROPPED_FACES=1`) whenever
+    solid/visible faces are dropped (`sides not found` — live HOM voids); in Q2 builds with
+    `PLAYERCLIP` brushes, `build.sh` classifies every logged `-verbose` portal against the
+    compiled BSP38 tree so harmless `PLAYERCLIP`-only `MarkVisibleSides` noise is suppressed
+    while real dropped solid/visible faces still fail with their exact coordinates.
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
     ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
     limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
@@ -1928,12 +1933,19 @@ balance**.
     `56u` Q1/Q2 hull so zero deceptive-opening warnings fire). All steps share a `prism_groups` ID
     and `kind='stair'` so flush central drums (`cylinder(..., kind=None)`), rotunda walls, and
     upper landings pass `check.py` cleanly in all symmetry modes.
-  - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
-    room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
-    perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
-    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)` or
-    `(side_or_angle, width, z_lo, z_top)`, where `z_top` and `z_lo` are **absolute world Z**, not
-    opening height above `z0`).
+  - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True, u_period=128, primary=False, grammar=None, per_arc_u=False)` —
+    leak-safe circular room: carves the enclosing 16-grid box (forwarding `primary=` and
+    `grammar=` to `carve()`, including the `TEAM_PAIR` symmetric copy) and tiles the outer
+    spandrels with exact disjoint convex perimeter wedges (no hollow cavities behind the curved
+    wall), preserving exact unclipped facet planes across doorway cuts so short chords never tilt
+    into `qbsp` dropped faces. `openings` accepts 3-tuples `(side_or_angle, width, z_top)` or
+    4-tuples `(side_or_angle, width, z_lo, z_top)` (where `z_top` and `z_lo` are **absolute world
+    Z**, not opening height above `z0`; raises `ValueError` on `width <= 0`, `z_top <= z_lo`, or
+    malformed tuples, and records a `rotunda_warnings` note when stacked openings on the same side
+    differ by a narrow `<= 16u`/side sliver). By default (`per_arc_u=False`), `fit_u=True` wraps U
+    globally around the full uncut perimeter; for **focal-motif wall textures in opened rotundas**,
+    pair plain doorway jambs with `per_arc_u=True` so U fits/centers independently on each
+    doorway-split arc segment instead of slicing motifs at quadrant corners.
 * **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
   (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
   wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`
