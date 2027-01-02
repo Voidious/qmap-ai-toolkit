@@ -1193,12 +1193,23 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
             ('wrong_arity', {'bad': [0, 0, 0, 16]}),
             ('bad_class', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'classes': ['bogus']}}),
             ('empty_classes', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'classes': []}}),
+            ('typo_class_key', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'class': ['sky']}}),
+            ('typo_list_key', [{'name': 'bad', 'box': [0, 0, 0, 16, 16, 16], 'class': ['solid']}]),
+            ('name_in_dict_value', {'bad': {'name': 'bad', 'box': [0, 0, 0, 16, 16, 16]}}),
+            ('mixed_geom_keys', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'min': [0, 0, 0], 'max': [16, 16, 16]}}),
         )
         for label, payload in bad_payloads:
             with self.subTest(bad=label):
                 rc, _, err = self._run_declared_cli(self.base, self.base, payload)
                 self.assertEqual(rc, 2, msg=f'{label}: stderr={err}')
                 self.assertNotIn('Traceback', err)
+
+        # Optional documentation keys (note/reason/description) remain accepted
+        rc_note, _, err_note = self._run_declared_cli(
+            self.base, self.base,
+            [{'name': 'documented', 'box': [0, 0, 0, 16, 16, 16], 'note': 'plinth', 'reason': 'visual pass'}],
+        )
+        self.assertEqual(rc_note, 0, msg=err_note)
 
         # Missing declared file exits 2 cleanly
         with tempfile.TemporaryDirectory() as td:

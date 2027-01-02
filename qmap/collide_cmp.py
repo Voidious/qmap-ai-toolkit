@@ -1147,11 +1147,28 @@ def _parse_declared_classes(raw, ctx):
     return frozenset(parsed)
 
 
-def _parse_declared_entry(name, spec, ctx):
+_DECLARED_GEOM_KEYS = frozenset(('box', 'aabb', 'min', 'max', 'lo', 'hi'))
+_DECLARED_OPT_KEYS = frozenset(('classes', 'note', 'reason', 'description'))
+
+
+def _parse_declared_entry(name, spec, ctx, *, from_list=False):
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f'{ctx}: box name must be a non-empty string')
     classes = None
     if isinstance(spec, dict):
+        allowed = _DECLARED_GEOM_KEYS | _DECLARED_OPT_KEYS | ({'name'} if from_list else set())
+        unknown = sorted(set(spec.keys()) - allowed)
+        if unknown:
+            raise ValueError(f'{ctx}: unknown key(s): {", ".join(repr(k) for k in unknown)}')
+        forms = [
+            ('box', 'box' in spec),
+            ('aabb', 'aabb' in spec),
+            ('min/max', 'min' in spec or 'max' in spec),
+            ('lo/hi', 'lo' in spec or 'hi' in spec),
+        ]
+        active = [label for label, present in forms if present]
+        if len(active) > 1:
+            raise ValueError(f'{ctx}: ambiguous box bounds (mixed {", ".join(active)})')
         if 'box' in spec:
             lo, hi = _parse_aabb(spec['box'], f'{ctx}.box')
         elif 'aabb' in spec:
@@ -1191,7 +1208,7 @@ def load_declared(path):
     boxes = []
     if isinstance(data, dict):
         for name, spec in data.items():
-            boxes.append(_parse_declared_entry(name, spec, f'{path}[{name!r}]'))
+            boxes.append(_parse_declared_entry(name, spec, f'{path}[{name!r}]', from_list=False))
     elif isinstance(data, list):
         seen = set()
         for idx, item in enumerate(data):
@@ -1200,7 +1217,7 @@ def load_declared(path):
                 raise ValueError(f'{ctx}: expected object with "name" and box bounds')
             if 'name' not in item:
                 raise ValueError(f'{ctx}: missing required "name" field')
-            entry = _parse_declared_entry(item['name'], item, ctx)
+            entry = _parse_declared_entry(item['name'], item, ctx, from_list=True)
             if entry['name'] in seen:
                 raise ValueError(f'{ctx}: duplicate declared box name {entry["name"]!r}')
             seen.add(entry['name'])
