@@ -1418,6 +1418,31 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         self.assertEqual(rc_pinch, 2, msg=f'stdout={out_pinch}\nstderr={err_pinch}')
         self.assertIn('features down to 3 units', out_pinch)
 
+        # 6) Thin undeclared angled wedge ramp (64u long, 6u tall in z=5..11, strictly between
+        #    step=8 centers 4 and 12; no close parallel planes): exits 2 at step 8, 1 at step 2,
+        #    and 0 at step 8 when covered by a declared box.
+        x0, x1, y0, y1, z0, z1 = 128, 192, 0, 64, 5, 11
+        wedge_faces = [
+            f'( {x0} {y0} {z0} ) ( {x1} {y0} {z0} ) ( {x1} {y1} {z0} ) wall1 0 0 0 1 1',   # bottom (-z)
+            f'( {x1} {y0} {z0} ) ( {x1} {y0} {z1} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # back (+x)
+            f'( {x0} {y0} {z0} ) ( {x0} {y0} {z1} ) ( {x1} {y0} {z1} ) wall1 0 0 0 1 1',   # side (-y)
+            f'( {x0} {y1} {z0} ) ( {x1} {y1} {z0} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # side (+y)
+            f'( {x0} {y0} {z0} ) ( {x0} {y1} {z0} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # sloped top
+        ]
+        ramp_map = self.base + entity_block('worldspawn', plinth, brush_block(wedge_faces))
+        rc_r8, out_r8, err_r8 = self._run_declared_cli(self.base, ramp_map, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_r8, 2, msg=f'stdout={out_r8}\nstderr={err_r8}')
+        self.assertIn('features down to 6 units', out_r8)
+        rc_r2, out_r2, err_r2 = self._run_declared_cli(self.base, ramp_map, decl_plinth, extra_args=('--step', '2'))
+        self.assertEqual(rc_r2, 1, msg=f'stdout={out_r2}\nstderr={err_r2}')
+        self.assertIn('UNDECLARED:', out_r2)
+        rc_r_ok, out_r_ok, err_r_ok = self._run_declared_cli(
+            self.base, ramp_map,
+            {'plinth': [0, 0, 0, 32, 32, 16], 'ramp': [128, 0, 5, 192, 64, 11]},
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_r_ok, 0, msg=f'stdout={out_r_ok}\nstderr={err_r_ok}')
+
     def test_declared_step_advice_falls_back_to_gap_when_half_gap_over_budget(self):
         # 2000 x 2000 x 1000 ROI: at step=0.5 it is 32G voxels (over 10G limit), while at step=1
         # it is 4G voxels (4M slice, fits budget). Advice should suggest --step 1 instead of dead-ending.

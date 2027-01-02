@@ -1335,14 +1335,16 @@ def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN
     1. Differing brushes fully covered by the union of `class_boxes` are skipped (they cannot
        create an undeclared diff).
     2. Remaining brushes are checked with `_min_parallel_plane_gap()`; a gap `< step` cannot be
-       certified at `step` (`<`, not `<=`, so e.g. 8u features at step 8 still pass).
+       certified at `step` (`<`, not `<=`, so e.g. 8u features at step 8 still pass). For non-AABB
+       (angled/wedge) remaining brushes that may lack close parallel planes, their smallest AABB
+       extent is also treated as a feature thickness.
     3. Any remaining brush overlapping a declared box whose remainder piece outside the declared
        boxes cannot be widened to `step` along its thin axis (staying inside the brush and
        outside every declared box) also triggers refusal (catching e.g. a 19u plinth protruding
        3u past a 16u declared box without falsely refusing slightly oversized declared boxes).
     """
     remaining = []
-    min_protrusion = None
+    min_local_thin = None
     floor = min_delta - 1e-9
     for brush in diff_brushes:
         blo = (float(brush[0][0]), float(brush[0][1]), float(brush[0][2]))
@@ -1367,18 +1369,22 @@ def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN
         if not pieces:
             continue
         remaining.append(brush)
+        if not brush[3]:
+            aabb_thin = min(bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2])
+            if aabb_thin >= floor and (min_local_thin is None or aabb_thin < min_local_thin):
+                min_local_thin = aabb_thin
         if overlapping_boxes:
             for piece in pieces:
                 thin = _piece_min_undeclared_thickness(
                     piece, (blo, bhi), overlapping_boxes, step, floor=floor,
                 )
-                if thin is not None and (min_protrusion is None or thin < min_protrusion):
-                    min_protrusion = thin
+                if thin is not None and (min_local_thin is None or thin < min_local_thin):
+                    min_local_thin = thin
     if not remaining:
         return None, []
     rem_comps = merge_boxes([(b[0], b[1]) for b in remaining])
     rem_gap = _min_parallel_plane_gap(remaining, rem_comps, min_delta=min_delta)
-    candidates = [g for g in (rem_gap, min_protrusion) if g is not None]
+    candidates = [g for g in (rem_gap, min_local_thin) if g is not None]
     if not candidates:
         return None, rem_comps
     finest = min(candidates)
