@@ -1211,6 +1211,14 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         )
         self.assertEqual(rc_note, 0, msg=err_note)
 
+        # UTF-8 BOM in changes.json (e.g. from Windows editors) is accepted cleanly
+        rc_bom, out_bom, err_bom = self._run_declared_cli(
+            self.base, self.base,
+            '\ufeff' + json.dumps({'bom_box': [0, 0, 0, 16, 16, 16]}),
+        )
+        self.assertEqual(rc_bom, 0, msg=f'stdout={out_bom}\nstderr={err_bom}')
+        self.assertIn('declared audit (1 box(es)): 0 diff voxels (0 undeclared)', out_bom)
+
         # Missing declared file exits 2 cleanly
         with tempfile.TemporaryDirectory() as td:
             tdp = pathlib.Path(td)

@@ -1198,7 +1198,7 @@ def load_declared(path):
     """Load and validate named AABB change boxes from a `--declared changes.json` file."""
     p = pathlib.Path(path)
     try:
-        raw_text = p.read_text(encoding='utf-8')
+        raw_text = p.read_text(encoding='utf-8-sig')
     except OSError as exc:
         raise OSError(f'cannot read declared file {path}: {exc}') from exc
     try:
