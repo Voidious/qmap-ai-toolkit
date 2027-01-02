@@ -1377,6 +1377,47 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         )
         self.assertEqual(rc_in, 0, msg=f'stdout={out_in}\nstderr={err_in}')
 
+        # 5) Slightly oversized declared boxes (grown by 1u or 4u) nicking an adjacent re-split
+        #    unchanged floor/wall brush must still exit 0 at step 8 (artificial box-cut strips
+        #    widen cleanly into the larger brush), while a real 3u pinched gap still exits 2.
+        resplit_a = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(32, -64, -16, 160, 128, 64, 'wall1')),
+        )
+        resplit_b = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(32, -64, -16, 96, 128, 64, 'wall1')),
+            brush_block(box_faces(96, -64, -16, 160, 128, 64, 'wall1')),
+        )
+        for pad in (1, 4):
+            with self.subTest(oversized_pad=pad):
+                rc_ov, out_ov, err_ov = self._run_declared_cli(
+                    resplit_a, resplit_b,
+                    {'plinth': [-pad, -pad, -pad, 32 + pad, 32 + pad, 16 + pad]},
+                    extra_args=('--step', '8'),
+                )
+                self.assertEqual(rc_ov, 0, msg=f'pad={pad}: stdout={out_ov}\nstderr={err_ov}')
+                self.assertIn('(all declared)', out_ov)
+
+        # Real 3u pinched gap between two declared boxes across a differing brush must exit 2
+        # at step 8 (x=25..28 lies strictly between step=8 voxel centers 20 and 28? Use x=21..24,
+        # strictly between 20 and 28!).
+        wide_bar = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 32, 16, 'wall1')),
+        )
+        rc_pinch, out_pinch, err_pinch = self._run_declared_cli(
+            self.base, wide_bar,
+            {
+                'left': [0, 0, 0, 21, 32, 16],
+                'right': [24, 0, 0, 64, 32, 16],
+            },
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_pinch, 2, msg=f'stdout={out_pinch}\nstderr={err_pinch}')
+        self.assertIn('features down to 3 units', out_pinch)
+
 
 if __name__ == '__main__':
     unittest.main()

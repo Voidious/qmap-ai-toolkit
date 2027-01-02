@@ -1275,6 +1275,58 @@ def _piece_intersects_brush(piece, brush, tol=1e-4):
     return True
 
 
+def _piece_min_undeclared_thickness(piece, brush_aabb, overlapping_boxes, step, *, floor):
+    """Return the thinnest un-widenable axis span in `[floor, step)` for remainder `piece`, or
+    `None` if `piece` can be widened to at least `step` on every thin axis while staying inside
+    `brush_aabb` and disjoint from every box in `overlapping_boxes`.
+
+    This avoids false exit-2 refusals when an oversized declared box nicks the edge of a large
+    differing brush: `_subtract_aabb()` splits off an artificial thin strip along one cut axis,
+    but that strip sits inside a much wider undeclared region of the same brush.
+    """
+    blo, bhi = brush_aabb
+    wlo = [piece[0][0], piece[0][1], piece[0][2]]
+    whi = [piece[1][0], piece[1][1], piece[1][2]]
+    thin_axes = [k for k in range(3) if whi[k] - wlo[k] < step - 1e-6]
+    if not thin_axes:
+        return None
+    # Try widening thin axes (and if >1 axis is thin, check permutations so one axis's arbitrary
+    # order doesn't block a valid step-wide box in the other order).
+    best_min_thin = None
+    for order in itertools.permutations(thin_axes):
+        tlo, thi = list(wlo), list(whi)
+        min_thin = None
+        for k in order:
+            if thi[k] - tlo[k] >= step - 1e-6:
+                continue
+            avail_lo, avail_hi = blo[k], bhi[k]
+            o1, o2 = (1, 2) if k == 0 else ((0, 2) if k == 1 else (0, 1))
+            for dlo, dhi in overlapping_boxes:
+                if (thi[o1] <= dlo[o1] + 1e-4 or dhi[o1] <= tlo[o1] + 1e-4 or
+                        thi[o2] <= dlo[o2] + 1e-4 or dhi[o2] <= tlo[o2] + 1e-4):
+                    continue
+                if dhi[k] <= tlo[k] + 1e-4:
+                    avail_lo = max(avail_lo, dhi[k])
+                elif dlo[k] >= thi[k] - 1e-4:
+                    avail_hi = min(avail_hi, dlo[k])
+                else:
+                    avail_lo = avail_hi = tlo[k]
+                    break
+            span = avail_hi - avail_lo
+            if span >= step - 1e-6:
+                new_lo = max(avail_lo, min(tlo[k], avail_hi - step))
+                tlo[k] = new_lo
+                thi[k] = min(avail_hi, new_lo + step)
+            elif span >= floor:
+                if min_thin is None or span < min_thin:
+                    min_thin = span
+        if min_thin is None:
+            return None
+        if best_min_thin is None or min_thin < best_min_thin:
+            best_min_thin = min_thin
+    return best_min_thin
+
+
 def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN_PLANE_GAP):
     """Return `(gap, rem_comps)` if differing geometry outside `class_boxes` has features
     strictly thinner than `step` (so `--declared` cannot certify 0 undeclared diffs), else
@@ -1285,8 +1337,9 @@ def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN
     2. Remaining brushes are checked with `_min_parallel_plane_gap()`; a gap `< step` cannot be
        certified at `step` (`<`, not `<=`, so e.g. 8u features at step 8 still pass).
     3. Any remaining brush overlapping a declared box whose remainder piece outside the declared
-       boxes has thickness in `[min_delta, step)` also triggers refusal (catching e.g. a 19u
-       plinth protruding 3u past a 16u declared box).
+       boxes cannot be widened to `step` along its thin axis (staying inside the brush and
+       outside every declared box) also triggers refusal (catching e.g. a 19u plinth protruding
+       3u past a 16u declared box without falsely refusing slightly oversized declared boxes).
     """
     remaining = []
     min_protrusion = None
@@ -1295,14 +1348,14 @@ def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN
         blo = (float(brush[0][0]), float(brush[0][1]), float(brush[0][2]))
         bhi = (float(brush[1][0]), float(brush[1][1]), float(brush[1][2]))
         pieces = [(blo, bhi)]
-        overlapped_any = False
+        overlapping_boxes = []
         for box in class_boxes:
             dlo, dhi = box['lo'], box['hi']
             if (bhi[0] <= dlo[0] + 1e-4 or dhi[0] <= blo[0] + 1e-4 or
                     bhi[1] <= dlo[1] + 1e-4 or dhi[1] <= blo[1] + 1e-4 or
                     bhi[2] <= dlo[2] + 1e-4 or dhi[2] <= blo[2] + 1e-4):
                 continue
-            overlapped_any = True
+            overlapping_boxes.append((dlo, dhi))
             next_pieces = []
             for piece in pieces:
                 next_pieces.extend(_subtract_aabb(piece, (dlo, dhi)))
@@ -1314,11 +1367,13 @@ def _undeclared_unresolved_gap(diff_brushes, class_boxes, step, *, min_delta=MIN
         if not pieces:
             continue
         remaining.append(brush)
-        if overlapped_any:
-            for plo, phi in pieces:
-                thick = min(phi[0] - plo[0], phi[1] - plo[1], phi[2] - plo[2])
-                if thick >= floor and (min_protrusion is None or thick < min_protrusion):
-                    min_protrusion = thick
+        if overlapping_boxes:
+            for piece in pieces:
+                thin = _piece_min_undeclared_thickness(
+                    piece, (blo, bhi), overlapping_boxes, step, floor=floor,
+                )
+                if thin is not None and (min_protrusion is None or thin < min_protrusion):
+                    min_protrusion = thin
     if not remaining:
         return None, []
     rem_comps = merge_boxes([(b[0], b[1]) for b in remaining])
