@@ -1405,9 +1405,11 @@ def _format_step_recommendation(comps, rec):
 
 
 def _floor_step_str(val, sig=6):
-    """Format positive `val` with up to `sig` significant digits, rounded down so `float(s) <= val`."""
+    """Format positive `val` with up to `sig` significant digits, rounded down unless `f'{val:.6g}'`
+    is already within `1e-7` (keeping clean round steps like `0.575` well inside `_undeclared_unresolved_gap`'s
+    `1e-6` tolerance while still preventing upward rounding from re-triggering exit 2)."""
     s = f'{val:.{sig}g}'
-    if float(s) <= val:
+    if float(s) <= val + 1e-7:
         return s
     exp = math.floor(math.log10(val)) - (sig - 1)
     scale = 10.0 ** (-exp)

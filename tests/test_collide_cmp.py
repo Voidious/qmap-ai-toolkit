@@ -1461,13 +1461,18 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         self.assertIn('extend the declared box', over_advice)
         self.assertIn('compare a narrower pair', over_advice)
 
-        # Rounding down: 1.1265889u gap must suggest --step 1.12658 (<= gap), never 1.12659 (> gap)
+        # Rounding down: 1.1265889u gap must suggest --step 1.12658 (never 1.12659 which exceeds
+        # the 1e-6 certification tolerance), while float drift a hair below a clean step (like
+        # 1.15 - 1e-8 -> half=0.574999995) keeps the clean number 0.575 within 1e-7.
         round_advice = cc._declared_step_advice(comps, 1.1265889)
         self.assertIn('rerun with --step 1.12658 or extend the declared box', round_advice)
         self.assertNotIn('1.12659', round_advice)
-        for val in (1.1265889, 0.9999999, 9.999999, 0.05, 0.5, 1.0, 2.730000000000018):
+        self.assertEqual(cc._floor_step_str(1.14999999 / 2.0), '0.575')
+        self.assertEqual(cc._floor_step_str(1.15 - 1e-14), '1.15')
+        for val in (1.1265889, 0.9999999, 9.999999, 0.05, 0.5, 1.0, 1.14999999 / 2.0, 2.730000000000018):
             s = cc._floor_step_str(val)
-            self.assertLessEqual(float(s), val, msg=f'val={val} -> {s}')
+            self.assertLessEqual(float(s), val + 1e-7, msg=f'val={val} -> {s}')
+            self.assertFalse(val < float(s) - 1e-6, msg=f'val={val} -> {s} would re-trigger exit 2')
 
 
 if __name__ == '__main__':
