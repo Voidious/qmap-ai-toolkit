@@ -2118,6 +2118,26 @@ class TestQuake2Texcheck(unittest.TestCase):
             rep_q1_strict = texcheck.audit(q1_bsp, wall_dark_threshold=4.0)
             self.assertEqual(rep_q1_strict['counts'].get('dark-wall'), 1)
 
+            # 3. Unlit BSP and .map-only runs record skipped dark-wall coverage (NOT CHECKED)
+            bsp_unlit = _write_q2_test_bsp(root / 'unlit_wall.bsp', lighting=b'', extra_faces=(dark_wall_face,))
+            rep_unlit = texcheck.audit(bsp_unlit, search_paths=[root], wall_dark_threshold=6.0)
+            self.assertIsNone(rep_unlit['wall_lighting'])
+            self.assertIn('dark walls: no compiled lighting (fullbright map)', rep_unlit['coverage']['skipped'])
+            buf_unlit = io.StringIO()
+            with contextlib.redirect_stdout(buf_unlit):
+                rc_unlit = texcheck.main([str(bsp_unlit), '--path', str(root), '--wall-dark-threshold', '6', '--strict'])
+            self.assertEqual(rc_unlit, 0)
+            self.assertIn('NOT CHECKED: dark walls: no compiled lighting (fullbright map)', buf_unlit.getvalue())
+
+            map_only = root / 'map_only.map'
+            map_only.write_text(
+                entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 64, 64, 64, 'custom/wall'))),
+                encoding='utf-8',
+            )
+            rep_map_only = texcheck.audit(map_only, search_paths=[root], game='q2', wall_dark_threshold=6.0)
+            self.assertIsNone(rep_map_only['wall_lighting'])
+            self.assertIn('dark walls: no companion BSP', rep_map_only['coverage']['skipped'])
+
 
 if __name__ == '__main__':
     unittest.main()

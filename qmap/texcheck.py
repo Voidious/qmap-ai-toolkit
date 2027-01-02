@@ -1909,9 +1909,12 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
                 skipped.append('dark floors: no compiled lighting (fullbright map)')
         dark_walls, wall_lighting = wall_lighting_checks(bsp, compiled_faces, threshold=wall_dark_threshold)
         findings.extend(dark_walls)
+        if not len(bsp.light):
+            skipped.append('dark walls: no compiled lighting (fullbright map)')
     else:
         checked = 0
         skipped.append('dark floors: no companion BSP')
+        skipped.append('dark walls: no companion BSP')
     geometry = compiled_faces if bsp_path.is_file() else source_visibility(source_faces, brushes)
     owner_class = ((lambda f: bsp.model_classnames.get(f.owner, '')) if bsp_path.is_file()
                    else (lambda f: brushes[f.owner]['classname']))
