@@ -13,9 +13,9 @@ elevations:
     game from qmap/games.py weapon numbers (including Q2's hitscan railgun).
 
 Usage:
-    python3 qmap/combatprofile.py map.bsp [more.bsp ...] [--ref duel|large|all]
+    python3 qmap/combatprofile.py map.bsp [more.bsp ...] [--ref duel|large|all|q2duel|q2dm|q2all|auto]
         [--instagib] [--json out.json] [--png out.png | --png-dir figs/] [--slices N]
-    python3 qmap/combatprofile.py --diff map_b1.bsp map_b2.bsp [--ref duel|large|all]
+    python3 qmap/combatprofile.py --diff map_b1.bsp map_b2.bsp [--ref duel|large|all|q2duel|q2dm|q2all|auto]
         [--json diff.json] [--png diff.png | --png-dir figs/]
 
 Diagnostics exit 0 by default (advisory); input errors exit 2.
@@ -67,7 +67,7 @@ DEFAULT_MAX_SLICES = 4
 DEFAULT_CROSS_ARENA_RATIO = 0.60  # hitscan line >= 60% of arena diagonal counts as cross-arena
 
 
-DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S = 1.5  # uncalibrated Q2 slow-zone floor (stock q2dm1-8 p90 ~1.2-1.6s)
+DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S = 1.55  # calibrated Q2 slow-zone floor (q2duel/q2dm disengage_p90_s hi = 1.55s)
 
 
 def combat_model(game=_GAME):
@@ -88,10 +88,11 @@ def combat_model(game=_GAME):
       - Derived from `games.Q2`: `walk_speed` (300 u/s), weapon stats, and
         `shelter_max_sightline = 1.5 * rocket.speed` (975u; long rail lanes never count as
         already sheltered even inside narrow corridors with small visible area).
-      - Uncalibrated initial defaults (`calibrated=False`, until a Q2 reference corpus is
-        calibrated): CLI-overridable `overlook_range=2000u`, `exposure_cut_ratio=0.35`
-        (cut visible floor / active watchers by >= 65%), and `shelter_area_k=48k` sq u, plus
-        fixed hotspot thresholds `killbox_disengage_s=0.25s` and `slow_zone_disengage_s=1.5s`.
+      - Calibrated against the 12 Q2 reference maps in `gallery/profiles/q2_refs.json`
+        (`calibrated=True`, pools `q2duel` [n=9] and `q2dm` [n=3]): CLI-overridable
+        `overlook_range=2000u`, `exposure_cut_ratio=0.35` (cut visible floor / active
+        watchers by >= 65%), and `shelter_area_k=48k` sq u, plus `killbox_disengage_s=0.25s`;
+        slow-zone threshold comes from the active Q2 reference table's `disengage_p90_s`.
     """
     if isinstance(game, str):
         game = games.get_game(game)
@@ -108,7 +109,7 @@ def combat_model(game=_GAME):
         rail_lane_range = round(1.5 * rocket_speed, 1)  # Q2: 1.5 * 650 = 975u
         return dict(
             game=game.name,
-            calibrated=False,
+            calibrated=True,
             walk_speed=float(game.max_speed),
             eye_height=float(game.eye_height),
             body_height=float(game.body_height),
@@ -117,7 +118,7 @@ def combat_model(game=_GAME):
             shelter_area_k=48.0,
             shelter_max_sightline=rail_lane_range,
             killbox_disengage_s=0.25,
-            slow_zone_disengage_s=DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S,
+            slow_zone_disengage_s=None,
             rocket_speed=rocket_speed,
             rocket_splash_radius=rocket_splash,
             long_hitscan_weapon=long_hitscan.name,
@@ -989,16 +990,97 @@ REFERENCE_ALL = {
     for k in REFERENCE_DUEL
 }
 
+# Nine Quake 2 duel reference maps (q2duel1..8, koldduel1; gallery/profiles/q2_refs.json).
+REFERENCE_Q2DUEL = {
+    'sightline_3d_p90':           (957,   1528,  1950,  'down', '90th-pct 3D combat sightline (u)'),
+    'sightline_3d_max':           (1126,  1765,  2250,  'down', 'longest 3D combat sightline (u)'),
+    'exposure_p90':               (0.213, 0.318, 0.430, 'down', '90th-pct visible-floor exposure share'),
+    'overlooked_by_area_k_p90':   (78.3,  173.1, 235.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
+    'overlook_net_p05':           (-0.121, -0.037, -0.175, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
+    'overlook_net_p95':           (0.059, 0.137, 0.205, 'down', '95th-pct overlook asymmetry (perch tail)'),
+    'killbox_share':              (0.048, 0.271, 0.360, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
+    'perch_share':                (0.017, 0.113, 0.180, 'down', 'floor share on uncountered perches'),
+    'disengage_p50_s':            (0.28,  0.64,  0.90,  'down', 'median disengage time to cover (s)'),
+    'disengage_p90_s':            (1.17,  1.55,  2.15,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.50,  1.14,  1.65,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'rail_sightline_share':       (0.083, 0.686, 0.850, 'down', 'floor share on long rail sightlines (>= 975u)'),
+}
+
+# Three Quake 2 DM/TDM reference maps (q2dm1, q2dm3, q2rdm2; gallery/profiles/q2_refs.json).
+REFERENCE_Q2DM = {
+    'sightline_3d_p90':           (1235,  1391,  1800,  'down', '90th-pct 3D combat sightline (u)'),
+    'sightline_3d_max':           (1653,  1946,  2500,  'down', 'longest 3D combat sightline (u)'),
+    'exposure_p90':               (0.191, 0.338, 0.450, 'down', '90th-pct visible-floor exposure share'),
+    'overlooked_by_area_k_p90':   (58.5,  258.6, 340.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
+    'overlook_net_p05':           (-0.134, -0.048, -0.195, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
+    'overlook_net_p95':           (0.063, 0.166, 0.245, 'down', '95th-pct overlook asymmetry (perch tail)'),
+    'killbox_share':              (0.048, 0.279, 0.370, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
+    'perch_share':                (0.016, 0.094, 0.160, 'down', 'floor share on uncountered perches'),
+    'disengage_p50_s':            (0.50,  0.71,  1.00,  'down', 'median disengage time to cover (s)'),
+    'disengage_p90_s':            (1.20,  1.55,  2.15,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.96,  1.53,  2.15,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'rail_sightline_share':       (0.337, 0.574, 0.750, 'down', 'floor share on long rail sightlines (>= 975u)'),
+}
+
+REFERENCE_Q2ALL = {
+    k: (
+        min(REFERENCE_Q2DUEL[k][0], REFERENCE_Q2DM[k][0]),
+        max(REFERENCE_Q2DUEL[k][1], REFERENCE_Q2DM[k][1]),
+        (min(REFERENCE_Q2DUEL[k][2], REFERENCE_Q2DM[k][2]) if REFERENCE_Q2DUEL[k][3] == 'up'
+         else max(REFERENCE_Q2DUEL[k][2], REFERENCE_Q2DM[k][2])),
+        REFERENCE_Q2DUEL[k][3],
+        REFERENCE_Q2DUEL[k][4],
+    )
+    for k in REFERENCE_Q2DUEL
+}
+
 # Exact worst single-hotspot ceilings across each classic reference pool (matching the
-# per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
-# emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
+# per-classic 'hotspots' records in gallery/profiles/combat_refs.json and q2_refs.json) so healthy
+# references emit zero false spatial kill-box or perch warnings while layouts exceeding them do.
 _HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=370.7, pc_overlooks_share=0.274)
 _HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=251.1, kb_area_k=429.8, pc_overlooks_k=598.5, pc_overlooks_share=0.253)
+_HOTSPOT_CEILINGS_Q2DUEL = dict(kb_overlooked_k=330.2, kb_area_k=252.7, pc_overlooks_k=451.8, pc_overlooks_share=0.269)
+_HOTSPOT_CEILINGS_Q2DM = dict(kb_overlooked_k=394.0, kb_area_k=436.2, pc_overlooks_k=761.9, pc_overlooks_share=0.341)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,
     'all': {k: max(_HOTSPOT_CEILINGS_DUEL[k], _HOTSPOT_CEILINGS_LARGE[k]) for k in _HOTSPOT_CEILINGS_DUEL},
+    'q2duel': _HOTSPOT_CEILINGS_Q2DUEL,
+    'q2dm': _HOTSPOT_CEILINGS_Q2DM,
+    'q2all': {k: max(_HOTSPOT_CEILINGS_Q2DUEL[k], _HOTSPOT_CEILINGS_Q2DM[k]) for k in _HOTSPOT_CEILINGS_Q2DUEL},
 }
+
+QW_REFS = ('duel', 'large', 'all')
+Q2_REFS = ('q2duel', 'q2dm', 'q2all')
+VALID_REFS = QW_REFS + Q2_REFS + ('auto',)
+
+
+def resolve_ref(res_or_loaded, ref=None):
+    """Resolve combatprofile --ref pool ('duel', 'large', 'all', 'q2duel', 'q2dm', 'q2all', or 'auto').
+
+    When `ref` is None, defaults to 'q2duel' for Q2 BSP38 and 'duel' for QW.
+    With `ref='auto'`, selects 'large'/'duel' on QW (floor_area_k > 1600 -> 'large')
+    and 'q2dm'/'q2duel' on Q2 (area >= 3000k, or spawns >= 10 with area >= 1700k,
+    or spawns >= 9 with area >= 2000k -> 'q2dm').
+    """
+    is_q2 = bool(res_or_loaded.get('is_q2')) or (res_or_loaded.get('game') == 'q2')
+    if ref is None:
+        return 'q2duel' if is_q2 else 'duel'
+    if ref == 'auto':
+        area_k = res_or_loaded.get('floor_area_k') or 0
+        spawns = res_or_loaded.get('spawns') or 0
+        if is_q2:
+            if (area_k >= 3000
+                    or (spawns >= 10 and area_k >= 1700)
+                    or (spawns >= 9 and area_k >= 2000)):
+                return 'q2dm'
+            return 'q2duel'
+        return 'large' if area_k > 1600 else 'duel'
+    if ref in QW_REFS or ref in Q2_REFS:
+        return ref
+    raise ValueError(
+        f"unknown --ref {ref!r} (expected one of {', '.join(VALID_REFS)})"
+    )
 
 
 def get_reference_table(ref='duel'):
@@ -1008,7 +1090,15 @@ def get_reference_table(ref='duel'):
         return REFERENCE_LARGE, 'ten larger QW classics'
     if ref == 'all':
         return REFERENCE_ALL, 'fifteen classic QW maps'
-    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', or 'all')")
+    if ref == 'q2duel':
+        return REFERENCE_Q2DUEL, 'nine Q2 duel reference maps'
+    if ref == 'q2dm':
+        return REFERENCE_Q2DM, 'three Q2 DM/TDM reference maps'
+    if ref == 'q2all':
+        return REFERENCE_Q2ALL, 'twelve Q2 reference maps'
+    raise ValueError(
+        f"unknown --ref {ref!r} (expected 'duel', 'large', 'all', 'q2duel', 'q2dm', or 'q2all')"
+    )
 
 
 def classify_metric(value, spec):
@@ -1029,6 +1119,57 @@ def classify_metric(value, spec):
     if value > hi:
         return 'LOW'
     return 'ok'
+
+
+def _grade_against_ref(metrics, killboxes, perches, resolved_ref):
+    """Grade summary metrics and top hotspots against a resolved reference pool."""
+    ref_table, _ = get_reference_table(resolved_ref)
+    verdicts = {
+        k: classify_metric(metrics[k], spec)
+        for k, spec in ref_table.items()
+        if k in metrics
+    }
+    warnings = []
+    for k, v in verdicts.items():
+        if v in ('HIGH', 'EXTREME'):
+            lo, hi, ext, _way, desc = ref_table[k]
+            warnings.append(dict(
+                severity=v.lower(),
+                metric=k,
+                value=metrics[k],
+                healthy_band=[lo, hi],
+                extreme_bound=ext,
+                message=f"{k}={metrics[k]} ({v} vs {resolved_ref} ref {lo}..{hi}): {desc}",
+            ))
+    hs_ceil = HOTSPOT_CEILINGS[resolved_ref]
+    if killboxes:
+        kb = killboxes[0]
+        if (verdicts.get('killbox_share') in ('HIGH', 'EXTREME')
+                or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
+                or kb['area_k'] > hs_ceil['kb_area_k']):
+            warnings.append(dict(
+                severity='high',
+                metric='killbox',
+                value=kb['max_overlooked_by_area_k'],
+                message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
+                         f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
+                         f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
+                         + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
+            ))
+    if perches:
+        pc = perches[0]
+        if (verdicts.get('perch_share') in ('HIGH', 'EXTREME')
+                or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
+                or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
+            warnings.append(dict(
+                severity='high',
+                metric='oppressive-perch',
+                value=pc['max_overlooks_area_k'],
+                message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
+                         f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
+                         f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
+            ))
+    return verdicts, warnings
 
 
 def _parse_origin_vec(ent):
@@ -1219,7 +1360,7 @@ def combat_profile(path, name=None, *,
                    shelter_max_sightline=None,
                    sample_cap=DEFAULT_SAMPLE_CAP,
                    max_slices=DEFAULT_MAX_SLICES,
-                   ref='duel',
+                   ref=None,
                    instagib=False,
                    cross_arena_ratio=DEFAULT_CROSS_ARENA_RATIO):
     """Run 3D combat visibility, overlook asymmetry, and disengage-time analysis on a BSP29/BSP38.
@@ -1236,13 +1377,17 @@ def combat_profile(path, name=None, *,
             or not (0.0 < cross_arena_ratio <= 1.0)
             or sample_cap <= 0 or max_slices <= 0):
         raise ValueError('range, overlook_dz, sample_cap, and max_slices must be positive; shelter_area_k >= 0; 0 < exposure_cut_ratio < 1; 0 < cross_arena_ratio <= 1')
-    ref_table, _ = get_reference_table(ref)
+    if ref is not None and ref not in VALID_REFS:
+        raise ValueError(f"unknown --ref {ref!r} (expected one of {', '.join(VALID_REFS)})")
 
     t0 = time.perf_counter()
     loaded = load_walkable_floor(path, name=name)
     B = loaded['bsp']
     game = loaded['game']
     is_q2 = loaded['is_q2']
+    resolved_ref = resolve_ref(loaded, ref)
+    ref_table, _ = get_reference_table(resolved_ref)
+    ref_calibrated = (is_q2 == (resolved_ref in Q2_REFS))
     cmodel = combat_model(game)
     eff_overlook_range = float(cmodel['overlook_range'] if overlook_range is None else overlook_range)
     eff_shelter_area_k = float(cmodel['shelter_area_k'] if shelter_area_k is None else shelter_area_k)
@@ -1522,51 +1667,7 @@ def combat_profile(path, name=None, *,
     if eff_shelter_max_sl > 0.0:
         metrics['rail_sightline_share'] = round(float((max_sl_3d >= eff_shelter_max_sl).mean()), 3)
 
-    if is_q2:
-        verdicts = {}
-        warnings = []
-    else:
-        verdicts = {k: classify_metric(metrics[k], spec) for k, spec in ref_table.items()}
-        warnings = []
-        for k, v in verdicts.items():
-            if v in ('HIGH', 'EXTREME'):
-                lo, hi, ext, _way, desc = ref_table[k]
-                warnings.append(dict(
-                    severity=v.lower(),
-                    metric=k,
-                    value=metrics[k],
-                    healthy_band=[lo, hi],
-                    extreme_bound=ext,
-                    message=f"{k}={metrics[k]} ({v} vs {ref} ref {lo}..{hi}): {desc}",
-                ))
-        hs_ceil = HOTSPOT_CEILINGS[ref]
-        if killboxes:
-            kb = killboxes[0]
-            if (verdicts['killbox_share'] in ('HIGH', 'EXTREME')
-                    or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
-                    or kb['area_k'] > hs_ceil['kb_area_k']):
-                warnings.append(dict(
-                    severity='high',
-                    metric='killbox',
-                    value=kb['max_overlooked_by_area_k'],
-                    message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
-                             f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
-                             f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
-                             + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
-                ))
-        if perches:
-            pc = perches[0]
-            if (verdicts['perch_share'] in ('HIGH', 'EXTREME')
-                    or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
-                    or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
-                warnings.append(dict(
-                    severity='high',
-                    metric='oppressive-perch',
-                    value=pc['max_overlooks_area_k'],
-                    message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
-                             f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
-                             f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
-                ))
+    verdicts, warnings = _grade_against_ref(metrics, killboxes, perches, resolved_ref)
 
     elapsed = time.perf_counter() - t0
     instagib_report = (
@@ -1579,8 +1680,9 @@ def combat_profile(path, name=None, *,
     res = dict(
         map=loaded['map'],
         game=game.name,
-        ref=ref,
-        ref_calibrated=not is_q2,
+        ref=resolved_ref,
+        ref_auto=(ref == 'auto'),
+        ref_calibrated=ref_calibrated,
         floor_area_k=loaded['floor_area_k'],
         eff_levels=loaded['eff_levels'],
         spawns=loaded['spawns'],
@@ -1658,11 +1760,15 @@ def compare_profiles(before, after, ref=None):
     if g_before != g_after:
         raise ValueError(f'combat diffs require matching games (got {g_before!r} vs {g_after!r})')
     is_q2 = (g_after == 'q2')
-    ref_name = ref or after.get('ref') or before.get('ref') or 'duel'
+    if ref is not None:
+        ref_name = resolve_ref(after, ref)
+    else:
+        ref_name = after.get('ref') or before.get('ref') or ('q2duel' if is_q2 else 'duel')
     ref_table, _ = get_reference_table(ref_name)
+    ref_calibrated = (is_q2 == (ref_name in Q2_REFS))
     m1, m2 = before['metrics'], after['metrics']
     dir_map = {k: spec[3] for k, spec in ref_table.items()}
-    dir_map['rail_sightline_share'] = 'down'
+    dir_map.setdefault('rail_sightline_share', 'down')
 
     deltas = {}
     for k in m1:
@@ -1673,12 +1779,7 @@ def compare_profiles(before, after, ref=None):
         pct = round(100.0 * (v2 - v1) / abs(v1), 1) if abs(v1) > 1e-9 else None
         trend = 'unchanged'
         tol = _diff_tolerance(k)
-        if is_q2:
-            way = dir_map.get(k)
-            if way is not None and abs(diff) > tol:
-                safer = (v2 < v1) if way == 'down' else (v2 > v1)
-                trend = 'tighter' if safer else 'looser'
-        elif k in ref_table:
+        if k in ref_table:
             lo, hi, _ext, way, _desc = ref_table[k]
             if way == 'down':
                 d1 = max(0.0, v1 - hi)
@@ -1697,25 +1798,43 @@ def compare_profiles(before, after, ref=None):
                     trend = 'tighter'
                 else:
                     trend = 'looser'
+        else:
+            way = dir_map.get(k)
+            if way is not None and abs(diff) > tol:
+                safer = (v2 < v1) if way == 'down' else (v2 > v1)
+                trend = 'tighter' if safer else 'looser'
         deltas[k] = dict(before=v1, after=v2, delta=diff, pct=pct, trend=trend)
+
+    if before.get('ref') == ref_name and 'verdicts' in before and 'warnings' in before:
+        b_verdicts, b_warnings = before['verdicts'], before['warnings']
+    else:
+        b_verdicts, b_warnings = _grade_against_ref(
+            m1, before.get('killboxes', ()), before.get('perches', ()), ref_name
+        )
+    if after.get('ref') == ref_name and 'verdicts' in after and 'warnings' in after:
+        a_verdicts, a_warnings = after['verdicts'], after['warnings']
+    else:
+        a_verdicts, a_warnings = _grade_against_ref(
+            m2, after.get('killboxes', ()), after.get('perches', ()), ref_name
+        )
 
     return dict(
         game=g_after,
-        ref_calibrated=not is_q2,
+        ref_calibrated=ref_calibrated,
         before_map=before['map'],
         after_map=after['map'],
         ref=ref_name,
         deltas=deltas,
-        before_warnings=len(before['warnings']),
-        after_warnings=len(after['warnings']),
+        before_warnings=len(b_warnings),
+        after_warnings=len(a_warnings),
         before_killboxes=len(before['killboxes']),
         after_killboxes=len(after['killboxes']),
         before_perches=len(before['perches']),
         after_perches=len(after['perches']),
         before=dict(map=before['map'], game=g_before, floor_area_k=before['floor_area_k'],
-                    metrics=m1, verdicts=before['verdicts'], warnings=before['warnings']),
+                    metrics=m1, verdicts=b_verdicts, warnings=b_warnings),
         after=dict(map=after['map'], game=g_after, floor_area_k=after['floor_area_k'],
-                   metrics=m2, verdicts=after['verdicts'], warnings=after['warnings']),
+                   metrics=m2, verdicts=a_verdicts, warnings=a_warnings),
     )
 
 
@@ -1795,13 +1914,14 @@ def format_report(res):
         return format_instagib_report(res)
     is_q2 = (res.get('game') == 'q2')
     ref_table, ref_label = get_reference_table(res['ref'])
+    auto_suffix = f", auto-selected --ref {res['ref']}" if res.get('ref_auto') else ''
     m = res['metrics']
     lines = []
     if is_q2:
         lines.append('game: q2')
         cm = res.get('combat_model') or combat_model(games.Q2)
         lines.append(
-            f"combat profile of {res['map']} (Q2 weapon/cover model; "
+            f"combat profile of {res['map']} (ref: {ref_label}{auto_suffix}; "
             f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
             f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
         )
@@ -1811,7 +1931,7 @@ def format_report(res):
             for k in ('overlook_range', 'exposure_cut_ratio', 'shelter_area_k', 'shelter_max_sightline')
             if k in cm and cm[k] is not None and base_cm.get(k) is not None
         )
-        cfg_label = 'custom settings' if overridden else 'uncalibrated defaults'
+        cfg_label = 'custom settings' if overridden else 'calibrated defaults'
         sl_part = (
             f" & sl < {cm['shelter_max_sightline']:g}u"
             if cm['shelter_max_sightline'] > 0
@@ -1824,20 +1944,26 @@ def format_report(res):
             f"cover cut {int(round(100 * (1.0 - cm['exposure_cut_ratio'])))}%, "
             f"shelter <= {cm['shelter_area_k']:g}k{sl_part}"
         )
-        for k, (_lo, _hi, _ext, _way, desc) in ref_table.items():
-            lines.append(f"   {k:27s} {str(m[k]):>7s}   {desc}")
-        if 'rail_sightline_share' in m:
+        for k, (lo, hi, ext, _way, desc) in ref_table.items():
+            if k not in m:
+                continue
+            v = m[k]
+            verd = res['verdicts'][k]
+            lines.append(f"   {k:27s} {str(v):>7s}   ref {lo}..{hi:<6} (ext {ext:<6})  {verd:7s}  {desc}")
+        if 'rail_sightline_share' in m and 'rail_sightline_share' not in ref_table:
             lines.append(
                 f"   {'rail_sightline_share':27s} {str(m['rail_sightline_share']):>7s}   "
                 f"floor share on long rail sightlines (>= {cm['shelter_max_sightline']:g}u)"
             )
     else:
         lines.append(
-            f"combat profile of {res['map']} (ref: {ref_label}; "
+            f"combat profile of {res['map']} (ref: {ref_label}{auto_suffix}; "
             f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
             f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
         )
         for k, (lo, hi, ext, _way, desc) in ref_table.items():
+            if k not in m:
+                continue
             v = m[k]
             verd = res['verdicts'][k]
             lines.append(f"   {k:27s} {str(v):>7s}   ref {lo}..{hi:<6} (ext {ext:<6})  {verd:7s}  {desc}")
@@ -1879,9 +2005,12 @@ def format_report(res):
                 f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100*pc['max_overlooks']))}% floor, "
                 f"counter-overlook {int(round(100*pc['mean_overlooked_by']))}%)"
             )
-    if is_q2:
-        lines.append("   note: Quake 2 classic reference bands are not calibrated yet (metrics reported without QW band grades)")
-    elif res['warnings']:
+    if not res.get('ref_calibrated', True):
+        lines.append(
+            f"   note: --ref {res['ref']} is a {'QW' if is_q2 else 'Q2'} pool, so these band grades are not "
+            f"calibrated for this {'Q2' if is_q2 else 'QW'} map"
+        )
+    if res['warnings']:
         lines.append("   WARNINGS:")
         for w in res['warnings']:
             lines.append(f"     [{w['severity'].upper()}] {w['message']}")
@@ -1896,16 +2025,23 @@ def format_diff_report(diff):
     lines = []
     if is_q2:
         lines.append('game: q2')
-        header_ref = 'Q2 uncalibrated'
-    else:
-        header_ref = f'ref: {ref_label}'
+    header_ref = f'ref: {ref_label}'
     lines.extend([
         f"combat diff: {diff['before_map']} -> {diff['after_map']} ({header_ref}):",
         f"   warnings: {diff['before_warnings']} -> {diff['after_warnings']} | "
         f"killboxes: {diff['before_killboxes']} -> {diff['after_killboxes']} | "
         f"perches: {diff['before_perches']} -> {diff['after_perches']}",
     ])
-    metric_keys = list(ref_table.keys()) + (['rail_sightline_share'] if 'rail_sightline_share' in diff['deltas'] else [])
+    if not diff.get('ref_calibrated', True):
+        lines.append(
+            f"   note: --ref {diff['ref']} is a {'QW' if is_q2 else 'Q2'} pool, so these band grades are not "
+            f"calibrated for this {'Q2' if is_q2 else 'QW'} map"
+        )
+    metric_keys = list(ref_table.keys()) + (
+        ['rail_sightline_share']
+        if 'rail_sightline_share' in diff['deltas'] and 'rail_sightline_share' not in ref_table
+        else []
+    )
     for k in metric_keys:
         if k not in diff['deltas']:
             continue
@@ -2190,8 +2326,9 @@ def main(argv=None):
     ap.add_argument('maps', nargs='*', help='Compiled BSP29/BSP38 map file(s)')
     ap.add_argument('--diff', nargs='+', metavar='BSP',
                     help='Compare two builds: --diff b1.bsp b2.bsp (or pass b1.bsp --diff b2.bsp)')
-    ap.add_argument('--ref', choices=('duel', 'large', 'all'), default='duel',
-                    help='Classic QW reference pool (default: duel)')
+    ap.add_argument('--ref', choices=VALID_REFS, default=None,
+                    help='Reference pool: duel, large, all (QW); q2duel, q2dm, q2all (Q2); or auto '
+                         '(default: duel for QW, q2duel for Q2)')
     ap.add_argument('--json', dest='json_out', help='Write structured JSON report to path')
     ap.add_argument('--png', dest='png_out', help='Write heatmap PNG to explicit file path (single map or diff)')
     ap.add_argument('--png-dir', dest='png_dir', help='Write heatmap PNG(s) into directory')
@@ -2206,9 +2343,9 @@ def main(argv=None):
     ap.add_argument('--max-disengage', type=float, default=DEFAULT_MAX_DISENGAGE,
                     help=f'Disengage search cap in walk units (default: {int(DEFAULT_MAX_DISENGAGE)})')
     ap.add_argument('--shelter-area-k', type=float, default=None,
-                    help='Visible area (k sq u) below which un-overlooked floor counts as cover (default: per-game; QW 64, Q2 48 uncalibrated)')
+                    help='Visible area (k sq u) below which un-overlooked floor counts as cover (default: per-game; QW 64, Q2 48)')
     ap.add_argument('--exposure-cut-ratio', type=float, default=None,
-                    help='Remaining visible-floor / watcher fraction that counts as cover, in (0, 1) (default: per-game; QW 0.50, Q2 0.35 uncalibrated)')
+                    help='Remaining visible-floor / watcher fraction that counts as cover, in (0, 1) (default: per-game; QW 0.50, Q2 0.35)')
     ap.add_argument('--shelter-max-sightline', type=float, default=None,
                     help='Max 3D sightline (u) allowed for sheltered cover; 0 disables (default: per-game; QW 0, Q2 975 = 1.5x rocket speed)')
     ap.add_argument('--sample-cap', type=int, default=DEFAULT_SAMPLE_CAP,
@@ -2247,9 +2384,10 @@ def main(argv=None):
                 p1, p2 = args.maps[0], args.diff[0]
             else:
                 ap.error('--diff requires exactly two BSP paths (e.g. --diff b1.bsp b2.bsp or b1.bsp --diff b2.bsp)')
-            b1 = combat_profile(p1, **common)
+            # Grade both builds against one pool: with --ref auto, use the newer build's pool for both
             b2 = combat_profile(p2, **common)
-            diff = compare_profiles(b1, b2, ref=args.ref)
+            b1 = combat_profile(p1, **{**common, 'ref': b2['ref']})
+            diff = compare_profiles(b1, b2, ref=b2['ref'])
             if args.png_out or args.png_dir:
                 out_png = args.png_out or os.path.join(args.png_dir, f"{b1['map']}_vs_{b2['map']}.diff.png")
                 os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
