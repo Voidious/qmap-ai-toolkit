@@ -518,24 +518,25 @@ class TestVprofileQ2(unittest.TestCase):
                 )
                 self.assertEqual(vprofile.build_floor_graph(str(p_v))['pad_specs'][0]['status'], exp, spd)
 
-            # 3. Level pitch=0 gap-crossing tunnel steps up <= 18u onto the far lip in Q2
-            p_gap = _write_q2_bsp(
-                td, 'q2_gap0.bsp',
-                _room_shell(-256, -192, 0, 384, 192, 320) + [
-                    _solid(-256, -192, 0, 0, 192, 128),
-                    _solid(192, -192, 0, 384, 192, 128),
-                ],
-                [
-                    {'classname': 'worldspawn'},
-                    {'classname': 'info_player_deathmatch', 'origin': '-128 0 152'},
-                    {'classname': 'info_player_deathmatch', 'origin': '256 0 152'},
-                    {'classname': 'trigger_push', 'model': '*1', 'angles': '0 360 0', 'speed': '45'},
-                ],
-                submodels=[[_solid(-32, -32, 128, 192, 32, 192)]],
-            )
-            sp_g = vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]
-            self.assertEqual(sp_g['status'], 'landed')
-            self.assertAlmostEqual(sp_g['land_pos'][2], 128.0, delta=1.0)
+            # 3. Level pitch=0 gap-crossing tunnels (64u, 96u, 192u) step up <= 18u onto the far lip in Q2
+            for gap_w, spd_k in ((64, '80'), (96, '60'), (192, '45')):
+                p_gap = _write_q2_bsp(
+                    td, f'q2_gap0_{gap_w}.bsp',
+                    _room_shell(-128, -96, 0, gap_w + 128, 96, 256) + [
+                        _solid(-128, -96, 0, 0, 96, 128),
+                        _solid(gap_w, -96, 0, gap_w + 128, 96, 128),
+                    ],
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-64 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': f'{gap_w + 64} 0 152'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '0 360 0', 'speed': spd_k},
+                    ],
+                    submodels=[[_solid(-32, -32, 128, gap_w, 32, 192)]],
+                )
+                sp_g = vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]
+                self.assertEqual(sp_g['status'], 'landed', (gap_w, spd_k))
+                self.assertAlmostEqual(sp_g['land_pos'][2], 128.0, delta=1.0, msg=(gap_w, spd_k))
 
             # 4. Multi-offset eave clip on a 96x128 two-brush chain + standalone shaft warning
             meta = {'triggers': [

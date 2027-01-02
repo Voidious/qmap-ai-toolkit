@@ -2551,26 +2551,28 @@ class TestTriggerPushReachability(unittest.TestCase):
             res_v = check.check_map(d_v, quiet=True)
             self.assertEqual(not any('cannot walk to' in p for p in res_v['problems']), exp_reach, spd)
 
-        # CDEFG-229: Q2-only 18u airborne step-up on level pitch=0 gap-crossing tunnel; -5 clears both
-        for pitch, exp_q1, exp_q2 in ((0, False, True), (-5, True, True)):
-            for gm, exp in (('q1', exp_q1), ('q2', exp_q2)):
-                g_t = MiniGrid(-256, 384, -192, 192, bot=-64, top=320)
-                g_t.carve((-256, -192, 384, 192), 0, 320)
-                g_t.fill((-256, -192, 0, 192), 0, 128, None)
-                g_t.fill((192, -192, 384, 192), 0, 128, None)
-                g_t.spawn(-128, 0, 128, 's1')
-                g_t.spawn(256, 0, 128, 's2')
-                d_t = g_t.to_dict()
-                if gm == 'q2':
-                    d_t['game'] = 'q2'
-                    d_t['player_starts'] = [(-128, 0, 128, 0)]
-                d_t['triggers'] = [{
-                    'classname': 'trigger_push',
-                    'rect': [-32, -32, 192, 32], 'z0': 128, 'z1': 192,
-                    'keys': {'angles': f'{pitch} 360 0', 'speed': 45},
-                }]
-                res_t = check.check_map(d_t, game=gm, quiet=True)
-                self.assertEqual(bool(res_t['env']['TELEPORTS']), exp, (pitch, gm))
+        # CDEFG-229: Q2-only 18u airborne step-up on level pitch=0 gap-crossing tunnels (64u, 96u, 192u);
+        # -5 deg clears both Q1 and Q2 cleanly across short and long gaps.
+        for gap_w, spd_k in ((64, 80), (96, 60), (192, 45)):
+            for pitch, exp_q1, exp_q2 in ((0, False, True), (-5, True, True)):
+                for gm, exp in (('q1', exp_q1), ('q2', exp_q2)):
+                    g_t = MiniGrid(-128, gap_w + 128, -96, 96, bot=-64, top=256)
+                    g_t.carve((-128, -96, gap_w + 128, 96), 0, 256)
+                    g_t.fill((-128, -96, 0, 96), 0, 128, None)
+                    g_t.fill((gap_w, -96, gap_w + 128, 96), 0, 128, None)
+                    g_t.spawn(-64, 0, 128, 's1')
+                    g_t.spawn(gap_w + 64, 0, 128, 's2')
+                    d_t = g_t.to_dict()
+                    if gm == 'q2':
+                        d_t['game'] = 'q2'
+                        d_t['player_starts'] = [(-64, 0, 128, 0)]
+                    d_t['triggers'] = [{
+                        'classname': 'trigger_push',
+                        'rect': [-32, -32, gap_w, 32], 'z0': 128, 'z1': 192,
+                        'keys': {'angles': f'{pitch} 360 0', 'speed': spd_k},
+                    }]
+                    res_t = check.check_map(d_t, game=gm, quiet=True)
+                    self.assertEqual(bool(res_t['env']['TELEPORTS']), exp, (gap_w, spd_k, pitch, gm))
 
         # CDEFG-241: check.py parity — vertical wall over narrow 48u lava pool does not snap to rim
         g_l = MiniGrid(-512, 704, -192, 192, bot=-64, top=768)
@@ -9256,18 +9258,23 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             # Under QW ground friction (4.0) from exit x=80, stops around ~120..136u (well short of ~184u flight)
             self.assertLess(sp_v['land_pos'][0], 150.0)
 
-            # 3. Level gap-crossing tunnel: Q1 pitch=0 sinks and misses; pitch=-5 clears cleanly
-            for pitch, exp_status in ((0, 'no_landing'), (-5, 'landed')):
-                p_gap = pathlib.Path(td) / f'q1_gap_{pitch}.bsp'
-                _write_boxes_room_bsp(
-                    p_gap,
-                    bounds=(-256, -192, 0, 384, 192, 320),
-                    solid_boxes=[(-256, -192, 0, 0, 192, 128), (192, -192, 0, 384, 192, 128)],
-                    spawns=[(-128, 0, 152), (256, 0, 152)],
-                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} 360 0', 'speed': '45'}],
-                    submodel_boxes=[(-32, -32, 128, 192, 32, 192)],
-                )
-                self.assertEqual(vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]['status'], exp_status, pitch)
+            # 3. Level gap-crossing tunnels (64u, 96u, 192u): Q1 pitch=0 sinks and drops into the
+            # gap (never crossing onto z=128); pitch=-5 clears cleanly onto the z=128 far ledge.
+            for gap_w, spd_k in ((64, '80'), (96, '60'), (192, '45')):
+                for pitch, exp_cross in ((0, False), (-5, True)):
+                    p_gap = pathlib.Path(td) / f'q1_gap_{gap_w}_{pitch}.bsp'
+                    _write_boxes_room_bsp(
+                        p_gap,
+                        bounds=(-128, -96, 0, gap_w + 128, 96, 256),
+                        solid_boxes=[(-128, -96, 0, 0, 96, 128), (gap_w, -96, 0, gap_w + 128, 96, 128)],
+                        spawns=[(-64, 0, 152), (gap_w + 64, 0, 152)],
+                        extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} 360 0', 'speed': spd_k}],
+                        submodel_boxes=[(-32, -32, 128, gap_w, 32, 192)],
+                    )
+                    sp_g = vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]
+                    crossed = (sp_g['status'] == 'landed' and sp_g['land_pos'] is not None
+                               and sp_g['land_pos'][2] >= 120.0)
+                    self.assertEqual(crossed, exp_cross, (gap_w, spd_k, pitch, sp_g))
 
     def test_q1_push_multi_offset_eave_clip_and_standalone_shaft_warnings(self):
         # CDEFG-252: vprofile.py --check catches off-center entries clipping an eave / missing

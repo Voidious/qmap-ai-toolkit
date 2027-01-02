@@ -6613,6 +6613,36 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if start_xy is None:
                 continue
 
+            hspd0 = math.hypot(v0[0], v0[1])
+            if (hspd0 > 1e-3 and f_start >= bz0 - 16.0
+                    and _push_ground_z(start_xy[0], start_xy[1], z_start, 2.0) is None):
+                # Horizontal/angled push suspended over a gap (e.g. a level gap-crossing tunnel):
+                # start from a grounded upstream ledge cell inside the trigger so the trajectory
+                # crosses the full gap from the upstream lip instead of spawning mid-gap at +0.5u
+                # above the floor.
+                ux_, uy_ = v0[0] / hspd0, v0[1] / hspd0
+                up_cands = []
+                for si_, sj_, sf_ in src:
+                    if sf_ != f_start:
+                        continue
+                    tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                    along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
+                    if along >= -1.0:
+                        continue
+                    if _push_hull_solid(tx_, ty_, z_start):
+                        continue
+                    if _push_ground_z(tx_, ty_, z_start, 2.0) is None:
+                        continue
+                    if _in_trig_push(tx_, ty_, z_start) is None:
+                        continue
+                    if not _push_horiz_clear(tx_, ty_, start_xy[0], start_xy[1], z_start):
+                        continue
+                    lat = abs((tx_ - cx) * (-uy_) + (ty_ - cy) * ux_)
+                    up_cands.append((lat, -along, tx_, ty_))
+                if up_cands:
+                    up_cands.sort()
+                    start_xy = (up_cands[0][2], up_cands[0][3])
+
             px, py, pz = start_xy[0], start_xy[1], z_start
             vx, vy, vz = v0
             land = None

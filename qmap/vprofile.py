@@ -6020,8 +6020,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     # Vertical-wall contact while falling (s1_down is False): only accept a genuine
                     # ledge-lip graze on the wall's solid side at lip height (never snapping backward
                     # across a narrow lava/slime pool onto an adjacent dry rim, and never stepping up
-                    # > 1u onto a higher ledge in Q1). Otherwise advance flush to the wall face and
-                    # drop straight down to its foot.
+                    # onto a higher ledge in Q1/QW where airborne step-up does not exist). Otherwise
+                    # advance flush to the wall face and drop straight down to its foot.
                     cand_lip = node_near(nxt_[0], nxt_[1], pos_[2])
                     if cand_lip is not None:
                         lx_, ly_ = cxy(nodes[cand_lip][0], nodes[cand_lip][1])
@@ -6031,7 +6031,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         if n_st is not None and math.hypot(float(n_st[0]), float(n_st[1])) > 0.1:
                             into_wall = ((lx_ - float(pos_[0])) * (-float(n_st[0]))
                                          + (ly_ - float(pos_[1])) * (-float(n_st[1]))) > 0.0
-                        if into_wall and feet_cur - 4.0 <= lf_ <= feet_cur + 1.0:
+                        if into_wall and feet_cur - 4.0 <= lf_ <= feet_cur + 1e-4:
                             land_ = cand_lip
                             break
                     v_[0] = v_[1] = 0.0
@@ -6147,6 +6147,37 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if start_cands:
                 start_cands.sort()
                 pos[0], pos[1] = start_cands[0][1], start_cands[0][2]
+        hspd0 = math.hypot(float(v0[0]), float(v0[1]))
+        if (hspd0 > 1e-3 and not S1(*pos) and f_start >= float(M['mn'][2]) - 16.0
+                and _grounded_floor_z(float(pos[0]), float(pos[1]), float(pos[2]), 2.0) is None):
+            # Horizontal/angled push suspended over a gap (e.g. a level gap-crossing tunnel):
+            # start from a grounded upstream ledge cell inside the trigger so the trajectory
+            # crosses the full gap from the upstream lip instead of spawning mid-gap at +1u
+            # above the floor. Ignore brushes whose source cells are only downstream or far
+            # below the brush (e.g. mid-air top redirects fed by a vertical shaft).
+            ux_, uy_ = float(v0[0]) / hspd0, float(v0[1]) / hspd0
+            up_cands = []
+            for s in src:
+                if abs(F[s] - f_start) > 0.5:
+                    continue
+                si_, sj_, _ = nodes[s]
+                tx_, ty_ = cxy_col(si_, sj_)
+                along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
+                if along >= -1.0:
+                    continue
+                if S1(tx_, ty_, float(pos[2])):
+                    continue
+                if _grounded_floor_z(tx_, ty_, float(pos[2]), 2.0) is None:
+                    continue
+                if in_push_idx(np.array([tx_, ty_, float(pos[2])], float))[1] is None:
+                    continue
+                if not _trace_clear_box(tx_, ty_, float(pos[2]), float(pos[0]), float(pos[1]), float(pos[2])):
+                    continue
+                lat = abs((tx_ - cx) * (-uy_) + (ty_ - cy) * ux_)
+                up_cands.append((lat, -along, tx_, ty_))
+            if up_cands:
+                up_cands.sort()
+                pos[0], pos[1] = up_cands[0][2], up_cands[0][3]
         start_x, start_y, start_z = float(pos[0]), float(pos[1]), float(pos[2])
         start_clear = not S1(start_x, start_y, start_z)
         land, hit_solid, max_pz, moved_xy, touched_pushes = _sim_push_launch(
