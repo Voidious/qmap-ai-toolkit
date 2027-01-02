@@ -1942,7 +1942,7 @@ balance**.
     4-tuples `(side_or_angle, width, z_lo, z_top)` (where `z_top` and `z_lo` are **absolute world
     Z**, not opening height above `z0`; raises `ValueError` on `width <= 0`, `z_top <= z_lo`,
     openings completely outside `[z0, z1]`, or malformed tuples, and records a `rotunda_warnings` note when stacked openings on the same side
-    differ by a narrow `<= 16u`/side sliver). By default (`per_arc_u=False`), `fit_u=True` wraps U
+    differ by a narrow `< 8u`/side sliver). By default (`per_arc_u=False`), `fit_u=True` wraps U
     globally around the full uncut perimeter; for **focal-motif wall textures in opened rotundas**,
     pair plain doorway jambs with `per_arc_u=True` so U fits/centers independently on each
     doorway-split arc segment instead of slicing motifs at quadrant corners.

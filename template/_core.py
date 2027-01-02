@@ -4650,40 +4650,18 @@ def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, 
                 if abs(w_i - w_j) <= 1e-3:
                     continue
                 step_w = abs(w_i - w_j) / 2.0
+                if step_w >= 8.0:
+                    continue
                 w_lo, w_hi = min(w_i, w_j), max(w_i, w_j)
                 key = (round(a_i % 360.0, 2), round(w_lo, 2), round(w_hi, 2))
                 if key in warned_pairs:
                     continue
-                # Check if the step-out band [w_lo/2, w_hi/2] intersects any angled (non-axial) facet
-                hits_angled = False
-                rad = math.radians(a_i)
-                dx_o, dy_o = math.cos(rad), math.sin(rad)
-                px_o, py_o = -dy_o, dx_o
-                hw_lo, hw_hi = w_lo / 2.0, w_hi / 2.0
-                for k_f in range(sides):
-                    vk_f, vkn_f = v_pts[k_f], v_pts[(k_f + 1) % sides]
-                    L_f = lens[k_f]
-                    ux_f, uy_f = (vk_f[0] - vkn_f[0]) / L_f, (vk_f[1] - vkn_f[1]) / L_f
-                    if abs(ux_f) > 0.999 or abs(uy_f) > 0.999:
-                        continue
-                    # Midpoint or endpoints on front half-space within the step-out band
-                    d0 = (vkn_f[0] - cx) * dx_o + (vkn_f[1] - cy) * dy_o
-                    d1 = (vk_f[0] - cx) * dx_o + (vk_f[1] - cy) * dy_o
-                    if max(d0, d1) <= 0.0:
-                        continue
-                    p0 = (vkn_f[0] - cx) * px_o + (vkn_f[1] - cy) * py_o
-                    p1 = (vk_f[0] - cx) * px_o + (vk_f[1] - cy) * py_o
-                    plo, phi = min(p0, p1), max(p0, p1)
-                    if (phi > hw_lo + 1e-3 and plo < hw_hi - 1e-3) or (phi > -hw_hi + 1e-3 and plo < -hw_lo - 1e-3):
-                        hits_angled = True
-                        break
-                if step_w < 16.0 or (hits_angled and step_w <= 16.0):
-                    warned_pairs.add(key)
-                    ROTUNDA_WARNINGS.append(
-                        f'warning: rotunda(({cx}, {cy}), r={radius}): stacked openings at {a_i % 360.0:g} deg '
-                        f'have mismatched widths ({w_lo:g}u vs {w_hi:g}u, {step_w:g}u/side sliver); '
-                        f'align stacked opening widths or widen the step to avoid narrow spandrel cuts'
-                    )
+                warned_pairs.add(key)
+                ROTUNDA_WARNINGS.append(
+                    f'warning: rotunda(({cx}, {cy}), r={radius}): stacked openings at {a_i % 360.0:g} deg '
+                    f'differ by {step_w:g}u/side ({w_lo:g}u vs {w_hi:g}u), producing a narrow < 8u spandrel wedge; '
+                    f'align stacked widths or widen the step >= 8u/side for cleaner geometry'
+                )
     gid = _next_group()
     s_cur = 0.0
     for k in range(sides):

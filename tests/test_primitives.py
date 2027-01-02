@@ -463,8 +463,9 @@ spawn(512, 0, 0, 180, 's')
                 self.assertEqual(chk['prism_separation'], [])
 
     def test_rotunda_stacked_openings_preserve_exact_planes_and_warn_slivers(self):
-        # Belfry-style stacked openings of mismatched width (288u below 320u) + extreme 2u sliver
-        for upper_w, exp_step in ((320, '16u/side'), (292, '2u/side')):
+        # Belfry-style stacked openings (288u below 320u, 16u/side — now clean/warning-free)
+        # plus narrow < 8u/side slivers (288u below 292u, 2u/side — warns while keeping exact planes)
+        for upper_w, exp_step in ((320, None), (292, '2u/side')):
             with self.subTest(upper_w=upper_w):
                 layout = f"""
 _rb = rotunda(-640, -448, 384, 0, 576, 'rot', sides=12, openings=[
@@ -477,8 +478,11 @@ spawn(-640, -448, 0, 90, 's1', sym=False)
 """
                 ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
                 warns = ns['rotunda_warnings']()
-                self.assertEqual(len(warns), 1, warns)
-                self.assertIn(exp_step, warns[0])
+                if exp_step is None:
+                    self.assertEqual(warns, [], warns)
+                else:
+                    self.assertEqual(len(warns), 1, warns)
+                    self.assertIn(exp_step, warns[0])
                 with tempfile.TemporaryDirectory() as td:
                     mp, _, data = _build_and_dump(ns, td)
                     _, warnings, _ = _parse_map_clean(mp)
@@ -506,9 +510,10 @@ spawn(-640, -448, 0, 90, 's1', sym=False)
                         df = float(f.normal @ f.vertices[0])
                         self.assertAlmostEqual(df, d0, places=3, msg=f'plane dist drifted: {df} vs {d0}')
 
-        # Aligned stacked widths and wide-step openings emit zero rotunda_warnings
+        # Aligned stacked widths and >= 8u/side steps emit zero rotunda_warnings
         for ops_src in (
             "[('+y', 320, 0, 208), ('+y', 320, 256, 416)]",
+            "[('+y', 128, 0, 160), ('+y', 144, 256, 416)]",
             "[('+y', 128, 0, 160), ('+y', 256, 256, 416)]",
         ):
             layout_ok = f"""
