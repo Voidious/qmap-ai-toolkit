@@ -7,6 +7,7 @@ or directly:
 """
 import contextlib
 import io
+import json
 import math
 import pathlib
 import random
@@ -980,6 +981,498 @@ class TestQuake2CollisionRules(unittest.TestCase):
                     self.assertNotIn('Traceback', proc.stderr)
                     self.assertNotIn('UnicodeDecodeError', proc.stderr)
                     self.assertIn('compares .map source files, not compiled .bsp files', proc.stderr)
+
+
+def rotated_prism_faces(cx, cy, z0, z1, r, angle_deg, n_sides=6, tex='wall1', digits=2):
+    """Build a vertical regular prism with vertices rounded to `digits` decimals (mimicking curved primitives)."""
+    verts = []
+    for k in range(n_sides):
+        ang = math.radians(angle_deg + k * (360.0 / n_sides))
+        verts.append((round(cx + r * math.cos(ang), digits), round(cy + r * math.sin(ang), digits)))
+    faces = [
+        f'( {verts[0][0]} {verts[0][1]} {z0} ) ( {verts[1][0]} {verts[1][1]} {z0} ) ( {verts[2][0]} {verts[2][1]} {z0} ) {tex} 0 0 0 1 1',
+        f'( {verts[0][0]} {verts[0][1]} {z1} ) ( {verts[2][0]} {verts[2][1]} {z1} ) ( {verts[1][0]} {verts[1][1]} {z1} ) {tex} 0 0 0 1 1',
+    ]
+    for k in range(n_sides):
+        x0, y0 = verts[k]
+        x1, y1 = verts[(k + 1) % n_sides]
+        # Outward normal for CCW polygon in XY: (p3 - p1) x (p2 - p1)
+        faces.append(
+            f'( {x0} {y0} {z0} ) ( {x0} {y0} {z1} ) ( {x1} {y1} {z0} ) {tex} 0 0 0 1 1'
+        )
+    return faces
+
+
+class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
+    def setUp(self):
+        self.base = entity_block('worldspawn', brush_block(box_faces(-256, -256, -256, 256, 256, -240, 'wall1')))
+
+    def _run_declared_cli(self, map_a, map_b, declared_obj, extra_args=(), *, eq_flag=False):
+        with tempfile.TemporaryDirectory() as td:
+            tdp = pathlib.Path(td)
+            pa, pb = tdp / 'a.map', tdp / 'b.map'
+            pd = tdp / 'changes.json'
+            pa.write_text(map_a, encoding='utf-8', newline='\n')
+            pb.write_text(map_b, encoding='utf-8', newline='\n')
+            if isinstance(declared_obj, str):
+                pd.write_text(declared_obj, encoding='utf-8', newline='\n')
+            else:
+                pd.write_text(json.dumps(declared_obj), encoding='utf-8', newline='\n')
+            decl_args = [f'--declared={pd}'] if eq_flag else ['--declared', str(pd)]
+            proc = subprocess.run(
+                [sys.executable, str(COLLIDE_CMP), str(pa), str(pb), *decl_args, *extra_args],
+                capture_output=True, text=True,
+            )
+            return proc.returncode, proc.stdout, proc.stderr
+
+    def test_declared_boxes_pass_and_report_added_removed_per_box(self):
+        # Old has a 32x32x32 block at [128..160]; new removes it and adds a 32x32x16 plinth at [0..32].
+        # At step=8: added = 4*4*2 = 32 voxels, removed = 4*4*4 = 64 voxels.
+        old_map = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(128, 0, 0, 160, 32, 32, 'wall1')),
+        )
+        new_map = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 16, 'wall1')),
+        )
+        schemas = (
+            ('flat_dict', {
+                'add_plinth': [0, 0, 0, 32, 32, 16],
+                'remove_block': [128, 0, 0, 160, 32, 32],
+                'untouched': [-128, -128, 0, -96, -96, 32],
+            }, False),
+            ('nested_dict', {
+                'add_plinth': [[0, 0, 0], [32, 32, 16]],
+                'remove_block': {'min': [128, 0, 0], 'max': [160, 32, 32]},
+                'untouched': {'box': [-128, -128, 0, -96, -96, 32]},
+            }, True),
+            ('named_list', [
+                {'name': 'add_plinth', 'box': [0, 0, 0, 32, 32, 16]},
+                {'name': 'remove_block', 'min': [128, 0, 0], 'max': [160, 32, 32]},
+                {'name': 'untouched', 'aabb': [[-128, -128, 0], [-96, -96, 32]]},
+            ], False),
+        )
+        for label, payload, eq_flag in schemas:
+            with self.subTest(schema=label):
+                rc, out, err = self._run_declared_cli(old_map, new_map, payload, eq_flag=eq_flag)
+                self.assertEqual(rc, 0, msg=f'{label}: stdout={out}\nstderr={err}')
+                self.assertIn('COLLISION DIFFERS (all declared): 96 voxels (+32/-64', out)
+                self.assertIn('PROJECTILE COLLISION DIFFERS (all declared): 96 voxels (+32/-64', out)
+                self.assertIn('declared [add_plinth]: +32/-0 voxels (32 total)', out)
+                self.assertIn('declared [remove_block]: +0/-64 voxels (64 total)', out)
+                self.assertIn('declared [untouched]: +0/-0 voxels (0 total)', out)
+                self.assertIn('undeclared: 0 voxels', out)
+                self.assertNotIn('UNDECLARED:', out)
+
+    def test_declared_boxes_fail_when_any_diff_outside_declared_boxes(self):
+        old_map = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(-64, 0, 0, -48, 16, 16, 'wall1')),
+        )
+        new_map = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 16, 'wall1')),       # declared (+32)
+            brush_block(box_faces(128, 128, 0, 144, 144, 16, 'wall1')),  # undeclared (+8)
+        )
+        # Old block at [-64..-48, 0..16, 0..16] is also undeclared (-8).
+        rc, out, err = self._run_declared_cli(
+            old_map, new_map,
+            {'declared_plinth': [0, 0, 0, 32, 32, 16]},
+        )
+        self.assertEqual(rc, 1, msg=f'stdout={out}\nstderr={err}')
+        self.assertIn('COLLISION DIFFERS: 48 voxels (+40/-8, step=8, 3 ROI(s), 16 undeclared)', out)
+        self.assertIn('declared [declared_plinth]: +32/-0 voxels (32 total)', out)
+        self.assertIn('UNDECLARED: 16 voxels (+8/-8)', out)
+        # Sample points on the UNDECLARED line must come from the undeclared regions, not [0..32]
+        undec_line = [ln for ln in out.splitlines() if 'UNDECLARED:' in ln][0]
+        self.assertTrue('(-60.0,' in undec_line or '(132.0,' in undec_line, msg=undec_line)
+        self.assertNotIn('(4.0, 4.0, 4.0)', undec_line)
+
+    def test_declared_partial_box_coverage_within_single_roi_xy_and_z(self):
+        # Single 64x64x64 brush (512 voxels at step=8, 1 ROI): verify partial coverage in XY,
+        # Z, both XY+Z, and disjoint Z within the same ROI.
+        big_cube = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 64, 64, 'wall1')),
+        )
+        cases = (
+            ('partial_xy', [0, 0, 0, 32, 32, 64], 128, 384),
+            ('partial_z', [0, 0, 0, 64, 64, 32], 256, 256),
+            ('partial_xy_and_z', [0, 0, 16, 32, 48, 48], 96, 416),
+            ('disjoint_z', [0, 0, 64, 64, 64, 128], 0, 512),
+        )
+        for label, box, exp_decl, exp_undec in cases:
+            with self.subTest(case=label):
+                rc, out, err = self._run_declared_cli(self.base, big_cube, {'part': box})
+                self.assertEqual(rc, 1, msg=f'{label}: stdout={out}\nstderr={err}')
+                self.assertIn(
+                    f'COLLISION DIFFERS: 512 voxels (+512/-0, step=8, 1 ROI(s), {exp_undec} undeclared)',
+                    out,
+                )
+                self.assertIn(f'declared [part]: +{exp_decl}/-0 voxels ({exp_decl} total)', out)
+                self.assertIn(f'UNDECLARED: {exp_undec} voxels (+{exp_undec}/-0)', out)
+
+    def test_declared_overlapping_boxes_and_class_scoped_declarations(self):
+        old_map = self.base
+        new_solid = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 16, 'wall1')),
+        )
+        # Two overlapping boxes both covering the added 32-voxel plinth -> total stays 32, undeclared 0
+        rc, out, err = self._run_declared_cli(
+            old_map, new_solid,
+            {
+                'box_a': [0, 0, 0, 32, 32, 16],
+                'box_b': [16, 0, 0, 48, 32, 16],
+            },
+        )
+        self.assertEqual(rc, 0, msg=f'stdout={out}\nstderr={err}')
+        self.assertIn('COLLISION DIFFERS (all declared): 32 voxels (+32/-0', out)
+        self.assertIn('declared [box_a]: +32/-0 voxels (32 total)', out)
+        self.assertIn('declared [box_b]: +16/-0 voxels (16 total)', out)
+        self.assertIn('undeclared: 0 voxels', out)
+
+        # Box scoped to ["solid"] catches unexpected projectile-solid diff on a wall brush (no bogus proj reuse)
+        rc_s, out_s, _ = self._run_declared_cli(
+            old_map, new_solid,
+            [{'name': 'clip_only', 'box': [0, 0, 0, 32, 32, 16], 'classes': ['solid']}],
+        )
+        self.assertEqual(rc_s, 1, msg=out_s)
+        self.assertIn('COLLISION DIFFERS (all declared): 32 voxels (+32/-0', out_s)
+        self.assertIn('PROJECTILE COLLISION DIFFERS: 32 voxels (+32/-0, step=8, 1 ROI(s), 32 undeclared)', out_s)
+
+        # Same solid-only declaration passes when the added brush is actually a clip bevel
+        new_clip = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 16, 'clip')),
+        )
+        rc_c, out_c, _ = self._run_declared_cli(
+            old_map, new_clip,
+            [{'name': 'clip_only', 'box': [0, 0, 0, 32, 32, 16], 'classes': ['solid']}],
+        )
+        self.assertEqual(rc_c, 0, msg=out_c)
+        self.assertIn('COLLISION DIFFERS (all declared): 32 voxels (+32/-0', out_c)
+        self.assertIn('hull-0/contents identical: projectile collision', out_c)
+
+        # Non-solid class diff (water -> lava) must fail if undeclared and pass if declared
+        water_map = self.base + entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 32, 32, 16, '*water')))
+        lava_map = self.base + entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 32, 32, 16, '*lava')))
+        rc_wl_fail, out_wl_fail, _ = self._run_declared_cli(water_map, lava_map, {})
+        self.assertEqual(rc_wl_fail, 1, msg=out_wl_fail)
+        self.assertIn('WATER CONTENTS DIFFER: 32 voxels (+0/-32', out_wl_fail)
+        self.assertIn('LAVA CONTENTS DIFFER: 32 voxels (+32/-0', out_wl_fail)
+        rc_wl_ok, out_wl_ok, _ = self._run_declared_cli(
+            water_map, lava_map, {'pool_swap': [0, 0, 0, 32, 32, 16]},
+        )
+        self.assertEqual(rc_wl_ok, 0, msg=out_wl_ok)
+        self.assertIn('WATER CONTENTS DIFFER (all declared): 32 voxels (+0/-32', out_wl_ok)
+        self.assertIn('LAVA CONTENTS DIFFER (all declared): 32 voxels (+32/-0', out_wl_ok)
+
+    def test_declared_identical_maps_and_invalid_inputs(self):
+        rc_id, out_id, err_id = self._run_declared_cli(
+            self.base, self.base, {'unused': [0, 0, 0, 32, 32, 32]},
+        )
+        self.assertEqual(rc_id, 0, msg=f'stdout={out_id}\nstderr={err_id}')
+        self.assertIn('declared audit (1 box(es)): 0 diff voxels (0 undeclared)', out_id)
+
+        rc_empty_ok, _, _ = self._run_declared_cli(self.base, self.base, [])
+        self.assertEqual(rc_empty_ok, 0)
+
+        bad_payloads = (
+            ('bad_json', '{not json'),
+            ('top_int', '42'),
+            ('empty_name', {'': [0, 0, 0, 16, 16, 16]}),
+            ('dup_name', [
+                {'name': 'dup', 'box': [0, 0, 0, 16, 16, 16]},
+                {'name': 'dup', 'box': [16, 0, 0, 32, 16, 16]},
+            ]),
+            ('inverted_bounds', {'bad': [32, 0, 0, 0, 16, 16]}),
+            ('zero_thick', {'bad': [0, 0, 0, 0, 16, 16]}),
+            ('bool_coord', {'bad': [False, 0, 0, 16, 16, 16]}),
+            ('wrong_arity', {'bad': [0, 0, 0, 16]}),
+            ('bad_class', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'classes': ['bogus']}}),
+            ('empty_classes', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'classes': []}}),
+            ('typo_class_key', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'class': ['sky']}}),
+            ('typo_list_key', [{'name': 'bad', 'box': [0, 0, 0, 16, 16, 16], 'class': ['solid']}]),
+            ('name_in_dict_value', {'bad': {'name': 'bad', 'box': [0, 0, 0, 16, 16, 16]}}),
+            ('mixed_geom_keys', {'bad': {'box': [0, 0, 0, 16, 16, 16], 'min': [0, 0, 0], 'max': [16, 16, 16]}}),
+        )
+        for label, payload in bad_payloads:
+            with self.subTest(bad=label):
+                rc, _, err = self._run_declared_cli(self.base, self.base, payload)
+                self.assertEqual(rc, 2, msg=f'{label}: stderr={err}')
+                self.assertNotIn('Traceback', err)
+
+        # Optional documentation keys (note/reason/description) remain accepted
+        rc_note, _, err_note = self._run_declared_cli(
+            self.base, self.base,
+            [{'name': 'documented', 'box': [0, 0, 0, 16, 16, 16], 'note': 'plinth', 'reason': 'visual pass'}],
+        )
+        self.assertEqual(rc_note, 0, msg=err_note)
+
+        # UTF-8 BOM in changes.json (e.g. from Windows editors) is accepted cleanly
+        rc_bom, out_bom, err_bom = self._run_declared_cli(
+            self.base, self.base,
+            '\ufeff' + json.dumps({'bom_box': [0, 0, 0, 16, 16, 16]}),
+        )
+        self.assertEqual(rc_bom, 0, msg=f'stdout={out_bom}\nstderr={err_bom}')
+        self.assertIn('declared audit (1 box(es)): 0 diff voxels (0 undeclared)', out_bom)
+
+        # Missing declared file exits 2 cleanly
+        with tempfile.TemporaryDirectory() as td:
+            tdp = pathlib.Path(td)
+            pa = tdp / 'a.map'
+            pa.write_text(self.base, encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(COLLIDE_CMP), str(pa), str(pa), '--declared', str(tdp / 'missing.json')],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertNotIn('Traceback', proc.stderr)
+            self.assertIn('cannot read declared file', proc.stderr)
+
+    def test_curved_primitive_sub_rounding_deltas_do_not_trigger_spurious_warning(self):
+        # Two overlapping curved-style prisms whose vertices are rounded to 0.01u produce
+        # sub-0.05u parallel-plane drift (~0.001-0.02u) on matching angled facets.
+        p_old = brush_block(rotated_prism_faces(0.0, 0.0, 0, 64, 48.0, 15.0, n_sides=12, digits=2))
+        p_new = brush_block(rotated_prism_faces(0.0, 0.0, 0, 64, 48.01, 15.0, n_sides=12, digits=2))
+        map_a = self.base + entity_block('worldspawn', p_old)
+        map_b = self.base + entity_block('worldspawn', p_new)
+        rc, out, err = run_cli(map_a, map_b, extra_args=('--step', '8'))
+        self.assertEqual(rc, 0, msg=f'stdout={out}\nstderr={err}')
+        self.assertNotIn('parallel planes as close as', err)
+        self.assertNotIn('MiB/slice', err)
+        self.assertNotIn('unresolved', out)
+
+    def test_distant_non_overlapping_rois_do_not_pair_parallel_planes(self):
+        # Two 64-unit cubes 1000 units apart in Y whose X planes differ globally by 0.5u:
+        # neither ROI has any sub-64u feature, so --step 8 must not warn about a 0.5u gap.
+        map_a = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 64, 64, 'wall1')),
+        )
+        map_b = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0.5, 1000, 0, 64.5, 1064, 64, 'wall1')),
+        )
+        rc, out, err = run_cli(map_a, map_b, extra_args=('--step', '8'))
+        self.assertEqual(rc, 1, msg=f'stdout={out}\nstderr={err}')
+        self.assertNotIn('parallel planes as close as', err)
+        self.assertNotIn('not examined', out)
+
+    def test_real_local_thin_gap_and_bridged_crack_still_warn(self):
+        # 1) Shifted overlapping wall by 1u -> must warn about 1 unit gap
+        map_a = self.base + entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 16, 64, 64, 'wall1')))
+        map_b = self.base + entity_block('worldspawn', brush_block(box_faces(1, 0, 0, 17, 64, 64, 'wall1')))
+        rc, out, err = run_cli(map_a, map_b, extra_args=('--step', '8'))
+        self.assertIn('parallel planes as close as 1 unit', err)
+        self.assertIn('try --step 0.5', err)
+
+        # 2) Solid wall split into two halves with a 1u crack between x=16 and x=17 (bridged in same ROI)
+        whole = self.base + entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 32, 64, 64, 'wall1')))
+        cracked = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 16, 64, 64, 'wall1')),
+            brush_block(box_faces(17, 0, 0, 32, 64, 64, 'wall1')),
+        )
+        _, _, err_crack = run_cli(whole, cracked, extra_args=('--step', '8'))
+        self.assertIn('parallel planes as close as 1 unit', err_crack)
+        self.assertIn('try --step 0.5', err_crack)
+
+        # 3) Real 0.1u shift (>= MIN_PLANE_GAP = 0.05u) on overlapping brushes still warns
+        map_c = self.base + entity_block('worldspawn', brush_block(box_faces(0.1, 0, 0, 16.1, 64, 64, 'wall1')))
+        _, _, err_tenth = run_cli(map_a, map_c, extra_args=('--step', '8'))
+        self.assertIn('parallel planes as close as 0.1 units', err_tenth)
+
+        # 4) Unresolved thin shift outside declared boxes must refuse to certify (exit 2)
+        rc_unr, out_unr, err_unr = self._run_declared_cli(
+            map_a, map_b, {'unused': [100, 100, 0, 132, 132, 32]}, extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_unr, 2, msg=f'stdout={out_unr}\nstderr={err_unr}')
+        self.assertIn('cannot certify --declared', out_unr)
+        self.assertNotIn('0 diff voxels (0 undeclared)', out_unr)
+
+    def test_declared_refuses_to_certify_unresolved_geometry_outside_boxes(self):
+        # 1) Declared plinth + undeclared 3u-thick clip wall placed strictly between step=8 voxel
+        #    centers (x in [125, 128], between 124 and 132): must exit 2 at step 8, exit 1 at step 1.
+        plinth = brush_block(box_faces(0, 0, 0, 32, 32, 16, 'wall1'))
+        thin_clip = brush_block(box_faces(125, 0, 0, 128, 64, 64, 'clip'))
+        map_a = self.base
+        map_b = self.base + entity_block('worldspawn', plinth, thin_clip)
+        decl_plinth = {'plinth': [0, 0, 0, 32, 32, 16]}
+        rc8, out8, err8 = self._run_declared_cli(map_a, map_b, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc8, 2, msg=f'stdout={out8}\nstderr={err8}')
+        solid_section = out8.split('PROJECTILE COLLISION DIFFERS')[0]
+        self.assertIn('COLLISION DIFFERS (cannot certify declared):', solid_section)
+        self.assertIn('UNRESOLVED outside declared boxes: features down to 3 units', solid_section)
+        self.assertNotIn('(all declared)', solid_section)
+        self.assertNotIn('undeclared: 0 voxels', solid_section)
+        # Clip does not affect projectile hull, so proj remains cleanly certified
+        self.assertIn('PROJECTILE COLLISION DIFFERS (all declared):', out8)
+        rc1, out1, err1 = self._run_declared_cli(map_a, map_b, decl_plinth, extra_args=('--step', '1'))
+        self.assertEqual(rc1, 1, msg=f'stdout={out1}\nstderr={err1}')
+        self.assertIn('UNDECLARED:', out1)
+
+        # 2) Declared solid block + undeclared 4u water-surface drop strictly between step=8 centers
+        #    (z=5..9, between z=4 and z=12): must exit 2 at step 8, exit 1 at step 2.
+        w_old = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(-128, -128, -32, -64, -64, 9, '*water')),
+        )
+        w_new = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(-128, -128, -32, -64, -64, 5, '*water')),
+        )
+        rc_w8, out_w8, err_w8 = self._run_declared_cli(w_old, w_new, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_w8, 2, msg=f'stdout={out_w8}\nstderr={err_w8}')
+        self.assertIn('cannot certify --declared', out_w8)
+        rc_w2, out_w2, err_w2 = self._run_declared_cli(w_old, w_new, decl_plinth, extra_args=('--step', '2'))
+        self.assertEqual(rc_w2, 1, msg=f'stdout={out_w2}\nstderr={err_w2}')
+        self.assertIn('WATER CONTENTS DIFFER:', out_w2)
+        self.assertIn('UNDECLARED:', out_w2)
+
+        # 3) Protrusion < step past declared box: 19u-tall plinth vs 16u-tall box (z=16..19 sits
+        #    between step=8 centers 12 and 20): must exit 2 at step 8, exit 1 at step 1.
+        tall_plinth = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 32, 32, 19, 'wall1')),
+        )
+        rc_p8, out_p8, err_p8 = self._run_declared_cli(self.base, tall_plinth, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_p8, 2, msg=f'stdout={out_p8}\nstderr={err_p8}')
+        self.assertIn('cannot certify declared', out_p8)
+        self.assertIn('features down to 3 units', out_p8)
+        self.assertIn('cannot certify --declared', err_p8)
+        rc_p1, out_p1, err_p1 = self._run_declared_cli(self.base, tall_plinth, decl_plinth, extra_args=('--step', '1'))
+        self.assertEqual(rc_p1, 1, msg=f'stdout={out_p1}\nstderr={err_p1}')
+        self.assertIn('UNDECLARED:', out_p1)
+
+        # 4) Strict '<' (not '<='): unchanged re-split 8u-thick brush outside boxes exits 0 at step 8,
+        #    and thin 2u brush fully covered by declared boxes (including touching boxes) exits 0.
+        lamp_a = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(128, 0, 0, 192, 32, 8, 'wall1')),
+        )
+        lamp_b = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(128, 0, 0, 160, 32, 8, 'wall1')),
+            brush_block(box_faces(160, 0, 0, 192, 32, 8, 'wall1')),
+        )
+        rc_lamp, out_lamp, err_lamp = self._run_declared_cli(lamp_a, lamp_b, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_lamp, 0, msg=f'stdout={out_lamp}\nstderr={err_lamp}')
+
+        thin_inside = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 32, 2, 'wall1')),
+        )
+        rc_in, out_in, err_in = self._run_declared_cli(
+            self.base, thin_inside,
+            {
+                'left': [0, 0, 0, 32, 32, 16],
+                'right': [32, 0, 0, 64, 32, 16],
+            },
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_in, 0, msg=f'stdout={out_in}\nstderr={err_in}')
+
+        # 5) Slightly oversized declared boxes (grown by 1u or 4u) nicking an adjacent re-split
+        #    unchanged floor/wall brush must still exit 0 at step 8 (artificial box-cut strips
+        #    widen cleanly into the larger brush), while a real 3u pinched gap still exits 2.
+        resplit_a = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(32, -64, -16, 160, 128, 64, 'wall1')),
+        )
+        resplit_b = self.base + entity_block(
+            'worldspawn',
+            plinth,
+            brush_block(box_faces(32, -64, -16, 96, 128, 64, 'wall1')),
+            brush_block(box_faces(96, -64, -16, 160, 128, 64, 'wall1')),
+        )
+        for pad in (1, 4):
+            with self.subTest(oversized_pad=pad):
+                rc_ov, out_ov, err_ov = self._run_declared_cli(
+                    resplit_a, resplit_b,
+                    {'plinth': [-pad, -pad, -pad, 32 + pad, 32 + pad, 16 + pad]},
+                    extra_args=('--step', '8'),
+                )
+                self.assertEqual(rc_ov, 0, msg=f'pad={pad}: stdout={out_ov}\nstderr={err_ov}')
+                self.assertIn('(all declared)', out_ov)
+
+        # Real 3u pinched gap between two declared boxes across a differing brush must exit 2
+        # at step 8 (x=25..28 lies strictly between step=8 voxel centers 20 and 28? Use x=21..24,
+        # strictly between 20 and 28!).
+        wide_bar = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 32, 16, 'wall1')),
+        )
+        rc_pinch, out_pinch, err_pinch = self._run_declared_cli(
+            self.base, wide_bar,
+            {
+                'left': [0, 0, 0, 21, 32, 16],
+                'right': [24, 0, 0, 64, 32, 16],
+            },
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_pinch, 2, msg=f'stdout={out_pinch}\nstderr={err_pinch}')
+        self.assertIn('features down to 3 units', out_pinch)
+
+        # 6) Thin undeclared angled wedge ramp (64u long, 6u tall in z=5..11, strictly between
+        #    step=8 centers 4 and 12; no close parallel planes): exits 2 at step 8, 1 at step 2,
+        #    and 0 at step 8 when covered by a declared box.
+        x0, x1, y0, y1, z0, z1 = 128, 192, 0, 64, 5, 11
+        wedge_faces = [
+            f'( {x0} {y0} {z0} ) ( {x1} {y0} {z0} ) ( {x1} {y1} {z0} ) wall1 0 0 0 1 1',   # bottom (-z)
+            f'( {x1} {y0} {z0} ) ( {x1} {y0} {z1} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # back (+x)
+            f'( {x0} {y0} {z0} ) ( {x0} {y0} {z1} ) ( {x1} {y0} {z1} ) wall1 0 0 0 1 1',   # side (-y)
+            f'( {x0} {y1} {z0} ) ( {x1} {y1} {z0} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # side (+y)
+            f'( {x0} {y0} {z0} ) ( {x0} {y1} {z0} ) ( {x1} {y1} {z1} ) wall1 0 0 0 1 1',   # sloped top
+        ]
+        ramp_map = self.base + entity_block('worldspawn', plinth, brush_block(wedge_faces))
+        rc_r8, out_r8, err_r8 = self._run_declared_cli(self.base, ramp_map, decl_plinth, extra_args=('--step', '8'))
+        self.assertEqual(rc_r8, 2, msg=f'stdout={out_r8}\nstderr={err_r8}')
+        self.assertIn('features down to 6 units', out_r8)
+        rc_r2, out_r2, err_r2 = self._run_declared_cli(self.base, ramp_map, decl_plinth, extra_args=('--step', '2'))
+        self.assertEqual(rc_r2, 1, msg=f'stdout={out_r2}\nstderr={err_r2}')
+        self.assertIn('UNDECLARED:', out_r2)
+        rc_r_ok, out_r_ok, err_r_ok = self._run_declared_cli(
+            self.base, ramp_map,
+            {'plinth': [0, 0, 0, 32, 32, 16], 'ramp': [128, 0, 5, 192, 64, 11]},
+            extra_args=('--step', '8'),
+        )
+        self.assertEqual(rc_r_ok, 0, msg=f'stdout={out_r_ok}\nstderr={err_r_ok}')
+
+    def test_declared_step_advice_falls_back_to_gap_when_half_gap_over_budget(self):
+        # 2000 x 2000 x 1000 ROI: at step=0.5 it is 32G voxels (over 10G limit), while at step=1
+        # it is 4G voxels (4M slice, fits budget). Advice should suggest --step 1 instead of dead-ending.
+        comps = [([0.0, 0.0, 0.0], [2000.0, 2000.0, 1000.0])]
+        advice = cc._declared_step_advice(comps, 1.0)
+        self.assertIn('rerun with --step 1 or extend the declared box', advice)
+        self.assertNotIn('compare a narrower pair', advice)
+
+        # Tiny ROI: half-gap (0.5) fits comfortably
+        small_comps = [([0.0, 0.0, 0.0], [64.0, 64.0, 64.0])]
+        self.assertIn('rerun with --step 0.5 or extend the declared box', cc._declared_step_advice(small_comps, 1.0))
+
+        # Huge ROI with tiny gap (0.05): both 0.025 and 0.05 exceed budget
+        over_advice = cc._declared_step_advice(comps, 0.05)
+        self.assertIn('resolving at --step 0.05 needs', over_advice)
+        self.assertIn('extend the declared box', over_advice)
+        self.assertIn('compare a narrower pair', over_advice)
+
+        # Rounding down: 1.1265889u gap must suggest --step 1.12658 (never 1.12659 which exceeds
+        # the 1e-6 certification tolerance), while float drift a hair below a clean step (like
+        # 1.15 - 1e-8 -> half=0.574999995) keeps the clean number 0.575 within 1e-7.
+        round_advice = cc._declared_step_advice(comps, 1.1265889)
+        self.assertIn('rerun with --step 1.12658 or extend the declared box', round_advice)
+        self.assertNotIn('1.12659', round_advice)
+        self.assertEqual(cc._floor_step_str(1.14999999 / 2.0), '0.575')
+        self.assertEqual(cc._floor_step_str(1.15 - 1e-14), '1.15')
+        for val in (1.1265889, 0.9999999, 9.999999, 0.05, 0.5, 1.0, 1.14999999 / 2.0, 2.730000000000018):
+            s = cc._floor_step_str(val)
+            self.assertLessEqual(float(s), val + 1e-7, msg=f'val={val} -> {s}')
+            self.assertFalse(val < float(s) - 1e-6, msg=f'val={val} -> {s} would re-trigger exit 2')
 
 
 if __name__ == '__main__':

@@ -644,6 +644,24 @@ class TestTexgenQ2Modes(unittest.TestCase):
         self.assertIn('no `.wal`', agents)
         self.assertIn('no `.pak`', agents)
 
+    def test_texgen_fbm_supports_fractional_anisotropy_scales(self):
+        import texgen
+
+        for sy, sx in ((0.25, 1), (1, 0.25), (0.1, 0.35), (1.5, 0.5), (0.01, 0.01), (100.5, 100.5), (0, 1)):
+            with self.subTest(sy=sy, sx=sx):
+                out = texgen.fbm(64, 64, seed=42, base=4, octaves=4, sy=sy, sx=sx)
+                self.assertEqual(out.shape, (64, 64))
+                self.assertTrue(np.isfinite(out).all())
+                self.assertGreaterEqual(float(out.min()), 0.0)
+                self.assertLessEqual(float(out.max()), 1.0)
+        # Determinism and directional stretching check (low sy -> smoother vertically than horizontally)
+        a = texgen.fbm(64, 64, seed=7, base=4, octaves=4, sy=0.25, sx=1.0)
+        b = texgen.fbm(64, 64, seed=7, base=4, octaves=4, sy=0.25, sx=1.0)
+        np.testing.assert_array_equal(a, b)
+        dy = float(np.abs(np.diff(a, axis=0)).mean())
+        dx = float(np.abs(np.diff(a, axis=1)).mean())
+        self.assertLess(dy, dx)
+
 
 if __name__ == '__main__':
     unittest.main()
