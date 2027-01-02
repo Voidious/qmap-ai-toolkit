@@ -2252,7 +2252,38 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertEqual(texcheck._normalize_decals(norm_once), norm_once)
             self.assertTrue(norm_once[0][9])
 
-            # 5. Non-bool seamless raises ValueError (matching inlay() & freestanding=)
+            # 5. Malformed decals entries must not shift decal_meta indices onto later valid panels
+            malformed_decals = [
+                'malformed-entry',
+                {'bounds': [-4, 0, 0]},
+                [-4, 0, 0, 0, 64, 160, 'gate_tile', 16],
+            ]
+            self.assertEqual(
+                len(texcheck.panel_tile_checks(
+                    [q2_face], decals=malformed_decals, decal_meta={'0': {'seamless': True}},
+                )),
+                1,
+            )
+            self.assertEqual(
+                texcheck.panel_tile_checks(
+                    [q2_face], decals=malformed_decals, decal_meta={'2': {'seamless': True}},
+                ),
+                [],
+            )
+            self.assertEqual(
+                len(texcheck.panel_tile_checks(
+                    [q2_face], decals=malformed_decals, decal_meta=[{'seamless': True}, {}, {}],
+                )),
+                1,
+            )
+            self.assertEqual(
+                texcheck.panel_tile_checks(
+                    [q2_face], decals=malformed_decals, decal_meta=[{}, {}, {'seamless': True}],
+                ),
+                [],
+            )
+
+            # 6. Non-bool seamless raises ValueError (matching inlay() & freestanding=)
             with self.assertRaises(ValueError):
                 _build_panel_map(
                     'gate_bad_seamless',
