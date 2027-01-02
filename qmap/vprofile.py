@@ -6832,6 +6832,9 @@ def _dijkstra_csr_single(indptr, indices, weights, src, n_nodes):
     return dist
 
 
+# NOTE: parallel=True initializes Numba's thread pool (matching combatprofile.py / q2modes.py).
+# On Linux, multiprocessing callers that invoke vprofile.profile() in the parent should use
+# 'spawn' (like tests/run_parallel.py) rather than 'fork()' afterwards.
 @njit(parallel=True, cache=True)
 def _dijkstra_csr_batch(indptr, indices, weights, sources, targets, n_nodes):
     """Run Dijkstra from each source in parallel and collect distances to all targets."""
