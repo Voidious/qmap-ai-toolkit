@@ -37,7 +37,9 @@ the existing build/check exit-code conventions. Pass extra CLI flags (such as
 `--seamless-texture GLOB`, `--wall-dark-threshold N`, `--panel-texture GLOB`,
 `--ignore CODE`, or `--strict`) through `TEXCHECK_FLAGS` in both Q1 and Q2 builds;
 `TEXCHECK_FLAGS` is split using shell quoting rules without pathname expansion so
-wildcard globs like `*bronze*` or `'*bronze*'` are forwarded literally.
+wildcard globs like `*bronze*` or `'*bronze*'` are forwarded literally. With `--strict`,
+any non-ignored finding makes `build.sh` exit 1; on Q2 this happens before packaging
+(after removing any previous `.pak`), so no `<map>.pak` is written.
 
 ## Checks
 
@@ -292,6 +294,8 @@ no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
 - **Build integration:** `TEXCHECK=1 GAME=q2 bash template/build.sh` runs `texcheck.py` with
   `--bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"` (plus `--json "$N.json"`
   when present and any extra options in `TEXCHECK_FLAGS`, forwarded without shell glob expansion).
+  With `--strict` in `TEXCHECK_FLAGS`, any non-ignored finding makes `build.sh` exit 1 before
+  packaging (after clearing any prior `<NAME>.pak`), so no `.pak` is written.
 
 ## Template course anchors
 

@@ -2266,8 +2266,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (`wall_lighting`, plus opt-in `--wall-dark-threshold N` for `dark-wall` findings).
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build; pass extra `texcheck.py` CLI
   options via `TEXCHECK_FLAGS` (e.g. `TEXCHECK=1 TEXCHECK_FLAGS="--seamless-texture *bronze* --strict" bash build.sh`,
-  forwarded safely without shell glob expansion in both Q1 and Q2 builds). Use `--strict` for exit 1 on findings;
-  review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
+  forwarded safely without shell glob expansion in both Q1 and Q2 builds). With `--strict`, any
+  non-ignored finding makes `build.sh` exit 1 — on Q2 this happens before packaging (after clearing
+  any previous `.pak`), so no `.pak` is written. Review `NOT CHECKED` coverage and intentional seams.
+  See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
   (Q1 and Q2) whenever a custom-textured map leaves default `bk_*` / `*water_bk` / `sky_bk` blockout
   textures on movers (`plat()`/`door()`/`button()`/`secret_door()`), `EDGE_TEX` / `arch_door(..., trim=True)`,
