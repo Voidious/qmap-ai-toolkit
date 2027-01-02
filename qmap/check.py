@@ -6611,6 +6611,40 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     cands.sort()
                     start_xy = (cands[0][1], cands[0][2])
             if start_xy is None:
+                # Trigger overhangs a ledge edge by too little for a player to stand on the lower floor
+                # that set f_start: search higher source floors for the nearest clear start (checking
+                # the trigger center and local offsets first so narrow 32u chutes stay centered).
+                alt_cands = []
+                for sf_ in sorted({f_ for _, _, f_ in src if f_ > f_start}):
+                    tz_ = float(sf_) + hull_z + 0.5
+                    if not _push_hull_solid(cx, cy, tz_):
+                        g_pri = 0 if _push_ground_z(cx, cy, tz_, 2.0) is not None else 1
+                        if g_pri == 0:
+                            f_start, start_xy, z_start = sf_, (cx, cy), tz_
+                            break
+                        alt_cands.append((g_pri, 0.0, sf_, cx, cy))
+                    for ox_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                        for oy_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                            tx_, ty_ = cx + ox_, cy + oy_
+                            if (bx0 - hull_half <= tx_ <= bx1 + hull_half
+                                    and by0 - hull_half <= ty_ <= by1 + hull_half
+                                    and not _push_hull_solid(tx_, ty_, tz_)):
+                                g_pri = 0 if _push_ground_z(tx_, ty_, tz_, 2.0) is not None else 1
+                                alt_cands.append((g_pri, round(math.hypot(tx_ - cx, ty_ - cy), 3), sf_, tx_, ty_))
+                if start_xy is None:
+                    for si_, sj_, sf_ in src:
+                        if sf_ <= f_start:
+                            continue
+                        tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                        tz_ = float(sf_) + hull_z + 0.5
+                        if not _push_hull_solid(tx_, ty_, tz_):
+                            g_pri = 0 if _push_ground_z(tx_, ty_, tz_, 2.0) is not None else 1
+                            alt_cands.append((g_pri, round(math.hypot(tx_ - cx, ty_ - cy), 3), sf_, tx_, ty_))
+                    if alt_cands:
+                        _, _, f_start, tx_, ty_ = min(alt_cands)
+                        start_xy = (tx_, ty_)
+                        z_start = float(f_start) + hull_z + 0.5
+            if start_xy is None:
                 continue
 
             def _upstream_ledge_start(min_f=None):
