@@ -35,6 +35,19 @@ MAP_ARG=${1:-${BUILD_MAP:-}}
 MODE_FILE=""
 REF_FILE=""
 
+run_texcheck() {
+    if [ -n "${TEXCHECK_FLAGS:-}" ]; then
+        TEXCHECK_FLAGS="$TEXCHECK_FLAGS" python3 -c 'import os, shlex, subprocess, sys
+try:
+    extra = shlex.split(os.environ["TEXCHECK_FLAGS"])
+except ValueError as exc:
+    sys.exit(f"Invalid TEXCHECK_FLAGS: {exc}")
+sys.exit(subprocess.call([sys.executable, sys.argv[1], *sys.argv[2:], *extra]))' "$QMAP/texcheck.py" "$@"
+    else
+        python3 "$QMAP/texcheck.py" "$@"
+    fi
+}
+
 if [ -n "$MAP_ARG" ]; then
     if [ -f "$MAP_ARG" ]; then
         MAP_FILE="$MAP_ARG"
@@ -252,7 +265,7 @@ PY
     if [ "${TEXCHECK:-0}" = "1" ]; then
         TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json")
         [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
-        python3 "$QMAP/texcheck.py" "${TEXCHECK_ARGS[@]}"
+        run_texcheck "${TEXCHECK_ARGS[@]}"
     fi
     if [ "$PAK" != "0" ]; then
         PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
@@ -307,6 +320,6 @@ else
     if [ "${TEXCHECK:-0}" = "1" ]; then
         TEXCHECK_ARGS=("$N.map" --bsp "$N.bsp" --report "$N.texcheck.json")
         [ -f "$N.json" ] && TEXCHECK_ARGS+=(--json "$N.json")
-        python3 "$QMAP/texcheck.py" "${TEXCHECK_ARGS[@]}"
+        run_texcheck "${TEXCHECK_ARGS[@]}"
     fi
 fi

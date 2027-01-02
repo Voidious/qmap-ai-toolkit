@@ -2138,6 +2138,127 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertIsNone(rep_map_only['wall_lighting'])
             self.assertIn('dark walls: no companion BSP', rep_map_only['coverage']['skipped'])
 
+    def test_panel_seamless_opt_out_and_decal_meta(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wad = root / 'panels.wad'
+            write_wad(wad, {
+                'bk_z0_wall': (128, 128), 'bk_z0_flr': (64, 64), 'bk_z0_ceil': (64, 64),
+                'bk_z0_strp': (64, 16), 'bk_z1_wall': (128, 128), 'bk_z1_flr': (64, 64),
+                'bk_z1_ceil': (64, 64), 'bk_z1_strp': (64, 16), 'bk_wlamp': (32, 32),
+                'bk_base': (64, 32), 'bk_trim': (64, 16),
+                'gate_tile': (16, 64), 'fl_rel_sluice': (128, 128), 'sg_hang': (16, 64),
+            })
+
+            def _build_panel_map(stem, panel_src, sym='none'):
+                env = {'__name__': 'template_panel_seamless_test'}
+                for name in ('_core.py', '_out.py'):
+                    p = ROOT / 'template' / name
+                    exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), env)
+                env['NAME'] = stem
+                env['WAD'] = wad.name
+                env['SYM'] = sym
+                env['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+                env['spawn'](-192, -192, 0, 0, 's1', sym=False)
+                exec(compile(panel_src, '<panel_seamless_layout>', 'exec'), env)
+                mp = root / f'{stem}.map'
+                jp = root / f'{stem}.json'
+                env['write_map'](str(mp))
+                env['dump'](str(jp))
+                return mp, jp, json.loads(jp.read_text(encoding='utf-8'))
+
+            # 1. Repeating 16x64 gate texture up a 160u panel() triggers panel-tile-fraction by default
+            default_mp, _default_jp, default_data = _build_panel_map(
+                'gate_default',
+                "panel((-256, -32, -252, 32), 0, 160, 'gate_tile', tex_px=16, sym=False)\n",
+            )
+            self.assertNotIn('decal_meta', default_data)
+            self.assertEqual(len(default_data['decals']), 1)
+            self.assertEqual(len(default_data['decals'][0]), 8)
+            rep_default = texcheck.audit(default_mp, wad_paths=[str(wad)])
+            frac_default = [f for f in rep_default['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_default), 1, frac_default)
+            self.assertEqual(frac_default[0]['faces'][0]['texture'], 'gate_tile')
+
+            # 2. panel(..., seamless=True) + freestanding=True preserves 8/9-tuple `decals` and emits `decal_meta`,
+            #    skips panel-tile-fraction even with matching --panel-texture glob, while still flagging non-seamless panels.
+            seam_mp, _seam_jp, seam_data = _build_panel_map(
+                'gate_seamless',
+                "panel((-256, -32, -252, 32), 0, 160, 'gate_tile', tex_px=16, sym=True, seamless=True)\n"
+                "panel((-48, -4, 48, 4), 64, 224, 'sg_hang', tex_px=32, sym=False, freestanding=True, seamless=True)\n"
+                "panel((-48, 252, 48, 256), 64, 160, 'fl_rel_sluice', tex_px=96, sym=False)\n",
+                sym='rotate',
+            )
+            self.assertEqual(len(seam_data['decals']), 4)
+            self.assertEqual(len(seam_data['decals'][0]), 8)
+            self.assertEqual(len(seam_data['decals'][1]), 8)
+            self.assertEqual(len(seam_data['decals'][2]), 9)
+            self.assertIs(seam_data['decals'][2][8], True)
+            self.assertEqual(len(seam_data['decals'][3]), 8)
+            self.assertEqual(
+                seam_data['decal_meta'],
+                {'0': {'seamless': True}, '1': {'seamless': True}, '2': {'seamless': True}},
+            )
+            rep_seam = texcheck.audit(
+                seam_mp, wad_paths=[str(wad)], panel_textures=('gate_*', 'sg_*'),
+            )
+            frac_seam = [f for f in rep_seam['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_seam), 1, frac_seam)
+            self.assertEqual(frac_seam[0]['faces'][0]['texture'], 'fl_rel_sluice')
+
+            # 3. Seamless-only panel passes --strict cleanly (modulo mixed blockout room) and does not
+            #    trigger NOT CHECKED when texture period is unknown
+            only_seam_mp, _only_seam_jp, _ = _build_panel_map(
+                'gate_only_seamless',
+                "panel((-256, -32, -252, 32), 0, 160, 'gate_tile', tex_px=16, sym=False, seamless=True)\n",
+            )
+            rep_only_seam = texcheck.audit(only_seam_mp, wad_paths=[str(wad)])
+            self.assertEqual(
+                [f for f in rep_only_seam['findings'] if f['code'] == 'panel-tile-fraction'],
+                [],
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_strict = texcheck.main([
+                    str(only_seam_mp), '--wad', str(wad), '--ignore', 'leftover-blockout', '--strict',
+                ])
+            self.assertEqual(rc_strict, 0)
+            rep_no_wad = texcheck.audit(only_seam_mp, wad_paths=[])
+            self.assertNotIn('panel tile fraction: faces with unknown texture periods', rep_no_wad['coverage']['skipped'])
+            rep_default_no_wad = texcheck.audit(default_mp, wad_paths=[])
+            self.assertIn('panel tile fraction: faces with unknown texture periods', rep_default_no_wad['coverage']['skipped'])
+
+            # 4. Direct panel_tile_checks(..., decal_meta=...), dict-form seamless, Q2 leaf matching, and idempotency
+            q2_face = texcheck.Face(
+                'model *0 face 10', 'q2_set/gate_tile',
+                np.array([[0.0, 0.0, 0.0], [0.0, 64.0, 0.0], [0.0, 64.0, 160.0], [0.0, 0.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(16, 64), game='q2',
+            )
+            raw_decals = [[-4, 0, 0, 0, 64, 160, 'gate_tile', 16]]
+            self.assertEqual(len(texcheck.panel_tile_checks([q2_face], decals=raw_decals)), 1)
+            self.assertEqual(
+                texcheck.panel_tile_checks([q2_face], decals=raw_decals, decal_meta={'0': {'seamless': True}}),
+                [],
+            )
+            self.assertEqual(
+                texcheck.panel_tile_checks(
+                    [q2_face],
+                    decals=[{'bounds': [-4, 0, 0, 0, 64, 160], 'tex': 'gate_tile', 'tex_px': 16, 'seamless': True}],
+                ),
+                [],
+            )
+            norm_once = texcheck._normalize_decals(raw_decals, decal_meta={'0': {'seamless': True}})
+            self.assertEqual(texcheck._normalize_decals(norm_once), norm_once)
+            self.assertTrue(norm_once[0][9])
+
+            # 5. Non-bool seamless raises ValueError (matching inlay() & freestanding=)
+            with self.assertRaises(ValueError):
+                _build_panel_map(
+                    'gate_bad_seamless',
+                    "panel((-256, -32, -252, 32), 0, 160, 'gate_tile', tex_px=16, sym=False, seamless='yes')\n",
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7309,11 +7309,15 @@ panel((-224, 252, -96, 256), 64, 160, 'sg_wall', tex_px=128, sym=False)
 panel((92, -48, 96, 48), 64, 160, 'sg_prism_backed', tex_px=128, sym=False)
 # Intentional mid-air hanging banner with freestanding=True
 panel((-48, -4, 48, 4), 128, 192, 'sg_hang', tex_px=128, sym=False, freestanding=True)
+# Repeating wall panel with seamless=True (backed) and freestanding+seamless (unbacked)
+panel((-224, -256, -96, -252), 0, 160, 'sg_gate_rep', tex_px=16, sym=False, seamless=True)
+panel((-48, 60, 48, 64), 128, 192, 'sg_hang_rep', tex_px=16, sym=False, freestanding=True, seamless=True)
 """
         ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
         d_ok = _dump_template_data(ns_ok)
         self.assertEqual(check.check_panels(d_ok), [])
         self.assertEqual(check.check_map(d_ok, quiet=True)['panel_problems'], [])
+        self.assertEqual(d_ok.get('decal_meta'), {'3': {'seamless': True}, '4': {'seamless': True}})
         # Verify freestanding=True panel serializes cleanly to Q1 and Q2 .map output.
         with tempfile.TemporaryDirectory() as td:
             q1_map = pathlib.Path(td) / 'panel_q1.map'

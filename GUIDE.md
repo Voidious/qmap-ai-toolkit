@@ -29,7 +29,7 @@ template/               START HERE for a new map
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/curved_stairs()/rotundas/cylinders, axial & diagonal ramps, off-grid stairs(), clip() / PLAYERCLIP & stairs(..., clip=True),
                         aligned one-way & two-way slipgates, tele_pit() [recessed depth & inset=]/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers/jumppad()/push_volume(), point_light(color=...) overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+                        keys/sigils/gates/secret_door/button/triggers/jumppad()/push_volume(), point_light(color=...) overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=/seamless=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
@@ -37,7 +37,7 @@ template/               START HERE for a new map
                         MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns, OpenRA2 arena & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
                         ambient_*/target_speaker soundscapes, off-grid stairs() step brushes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate, viewer-right fit/center UVs),
                         aligned slipgates / tele_pit & Q2 tele_pad pads / shared tele_dest entities, SP/episode entities & wiring
-                        warnings, KTX race_route_start/marker chains, bottom-anchored low rail UVs, off-grid inlays, surface_textures/inlays/liquid_meta/push_meta JSON exports, and 16-unit floor minlight skins
+                        warnings, KTX race_route_start/marker chains, bottom-anchored low rail UVs, off-grid inlays, surface_textures/inlays/decal_meta/liquid_meta/push_meta JSON exports, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, bk_door, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
@@ -2256,15 +2256,17 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
   checks local wall-course/U seams (use `--seamless-texture GLOB` to skip patternless solid/metal
   wall textures), 64u `*` portal centers, `func_plat` / auto-discovered `inlay()` & vertical
-  `panel()` decals (via companion `<NAME>.json` or `--json`; opt out repeating floor patches via
-  `inlay(..., seamless=True)`) / `--panel-texture` (horizontal, vertical, or angled) fractional
+  `panel()` decals (via companion `<NAME>.json` or `--json`; opt out repeating floor/wall surfaces via
+  `inlay(..., seamless=True)` or `panel(..., seamless=True)`) / `--panel-texture` (horizontal, vertical, or angled) fractional
   panel tiling, `panel()` `tex_px` width matching, and inlay/panel UV
   origin alignment (`panel-tile-fraction`), uncontained vertical liquid faces (`uncontained-liquid`),
   leftover `bk_*` / `*_bk` blockout textures mixed into custom-textured maps (`leftover-blockout`),
   WAD textures, illusionary liquid/sky contents, sky overlays/curtains, compiled pitch-black
   standable floor samples (`dark-floor`), and advisory compiled vertical-wall lightmap percentiles
   (`wall_lighting`, plus opt-in `--wall-dark-threshold N` for `dark-wall` findings).
-  `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
+  `TEXCHECK=1 bash build.sh` adds advisory lint to the template build; pass extra `texcheck.py` CLI
+  options via `TEXCHECK_FLAGS` (e.g. `TEXCHECK=1 TEXCHECK_FLAGS="--seamless-texture *bronze* --strict" bash build.sh`,
+  forwarded safely without shell glob expansion in both Q1 and Q2 builds). Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
   (Q1 and Q2) whenever a custom-textured map leaves default `bk_*` / `*water_bk` / `sky_bk` blockout

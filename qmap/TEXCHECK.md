@@ -18,6 +18,7 @@ python3 qmap/texcheck.py map_b4.bsp --seamless-texture '*metal*' --seamless-text
 python3 qmap/texcheck.py map_b4.bsp --wall-dark-threshold 6 --strict
 python3 qmap/texcheck.py q2map_b1.map --bsp q2map_b1.bsp --path . --strict
 TEXCHECK=1 bash template/build.sh
+TEXCHECK=1 TEXCHECK_FLAGS="--seamless-texture *bronze* --wall-dark-threshold 6 --strict" bash template/build.sh
 TEXCHECK=1 GAME=q2 bash template/build.sh
 ```
 
@@ -30,9 +31,13 @@ necessary for WAD references and original brush entity classification.
 Exit codes are **0** for completed advisory checks, **1** for non-ignored
 findings with `--strict`, and **2** for input errors or a sampling-budget refusal.
 Missing coverage is printed as `NOT CHECKED` and recorded in JSON; exit 0 alone
-does not establish that every check ran. The optional build integration runs
+does not establish that every check ran. The optional build integration (`TEXCHECK=1`) runs
 advisory checks after compilation and writes `<map>.texcheck.json`, preserving
-the existing build/check exit-code conventions.
+the existing build/check exit-code conventions. Pass extra CLI flags (such as
+`--seamless-texture GLOB`, `--wall-dark-threshold N`, `--panel-texture GLOB`,
+`--ignore CODE`, or `--strict`) through `TEXCHECK_FLAGS` in both Q1 and Q2 builds;
+`TEXCHECK_FLAGS` is split using shell quoting rules without pathname expansion so
+wildcard globs like `*bronze*` or `'*bronze*'` are forwarded literally.
 
 ## Checks
 
@@ -42,7 +47,7 @@ the existing build/check exit-code conventions.
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide Q1 `*` or Q2 `SURF_WARP` portal whose projected world-U center is not 32 modulo 64. |
-| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` floor/ceiling surface or vertical `panel()` decal from companion `<NAME>.json` (`inlays`/`decals`, checking integer tile span, `(0, 0) mod (w, h)` UV origin alignment, and `panel()` `tex_px` vs actual texture width; opt out plain repeating inlays with `inlay(..., seamless=True)`), or opt-in `--panel-texture GLOB` surface (horizontal, vertical, or angled; non-horizontal glob matches skip thin `<= 16u` slab/lift rim faces) whose projected UV span is not an integer multiple of its texture period. |
+| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` floor/ceiling surface or vertical `panel()` decal from companion `<NAME>.json` (`inlays`/`decals`, checking integer tile span, `(0, 0) mod (w, h)` UV origin alignment, and `panel()` `tex_px` vs actual texture width; opt out plain repeating inlays or vertical panels with `inlay(..., seamless=True)` or `panel(..., seamless=True)`), or opt-in `--panel-texture GLOB` surface (horizontal, vertical, or angled; non-horizontal glob matches skip thin `<= 16u` slab/lift rim faces) whose projected UV span is not an integer multiple of its texture period. |
 | `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
 | `missing-wad` | A Q1 source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied Q1 WAD set or Q2 `textures/` tree, or a compiled face without texture pixels/dimensions. |
@@ -139,7 +144,8 @@ floors/walls outside declared `inlay()`/`panel()` rects are not flagged unless s
 `--panel-texture`. Fix by sizing the platform or `inlay()` rect to an integer multiple of the
 texture size, passing the texture's true pixel width as `tex_px=` on `panel()`, passing
 `fit=True` (with `tex_px`) on `plat()` for a clean single tile, passing `seamless=True` on
-`inlay()` for plain repeating floor/ceiling textures, or ignoring intentionally
+`inlay()` or `panel()` for plain repeating floor/ceiling/wall surfaces (persisted in `<NAME>.json`
+via `inlays` / `decal_meta`), or ignoring intentionally
 seamless/centered decks via `--ignore panel-tile-fraction`.
 
 ### Leftover blockout textures
@@ -284,7 +290,8 @@ no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
   TRANS66 / ALPHATEST`), `PLAYERCLIP`, and liquids (`WATER`, `SLIME`, `LAVA`) remain active in
   compiled BSP38 brushes; `texcheck.py` flags those active contents on `func_detail_illusionary`.
 - **Build integration:** `TEXCHECK=1 GAME=q2 bash template/build.sh` runs `texcheck.py` with
-  `--bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"`.
+  `--bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"` (plus `--json "$N.json"`
+  when present and any extra options in `TEXCHECK_FLAGS`, forwarded without shell glob expansion).
 
 ## Template course anchors
 

@@ -681,10 +681,29 @@ def _match_inlay_index(face, inlays):
     return None
 
 
-def _normalize_decals(raw_decals):
-    """Normalize generator JSON `decals` entries into `(x0, y0, z0, x1, y1, z1, tex_lower, tex_px, freestanding)`."""
+def _lookup_decal_meta(decal_meta, raw_idx):
+    """Look up optional metadata dict for raw `decals` index from companion `decal_meta`."""
+    if isinstance(decal_meta, dict):
+        meta = decal_meta.get(str(raw_idx))
+        if isinstance(meta, dict):
+            return meta
+        meta = decal_meta.get(raw_idx)
+        if isinstance(meta, dict):
+            return meta
+    elif isinstance(decal_meta, (list, tuple)) and 0 <= raw_idx < len(decal_meta):
+        meta = decal_meta[raw_idx]
+        if isinstance(meta, dict):
+            return meta
+    return None
+
+
+def _normalize_decals(raw_decals, decal_meta=None):
+    """Normalize generator JSON `decals` (plus optional `decal_meta`) into
+    `(x0, y0, z0, x1, y1, z1, tex_lower, tex_px, freestanding, seamless)` tuples."""
     out = []
-    for entry in raw_decals or ():
+    for raw_idx, entry in enumerate(raw_decals or ()):
+        meta = _lookup_decal_meta(decal_meta, raw_idx)
+        meta_seamless = bool(meta.get('seamless', False)) if meta else False
         if isinstance(entry, dict):
             bounds = entry.get('bounds')
             rect = entry.get('rect')
@@ -698,10 +717,12 @@ def _normalize_decals(raw_decals):
             tex = entry.get('tex')
             tex_px = entry.get('tex_px')
             freestanding = bool(entry.get('freestanding', False))
+            seamless = bool(entry.get('seamless', False)) or meta_seamless
         elif isinstance(entry, (list, tuple)) and len(entry) >= 7:
             x0, y0, z0, x1, y1, z1, tex = entry[:7]
             tex_px = entry[7] if len(entry) > 7 else None
             freestanding = bool(entry[8]) if len(entry) > 8 else False
+            seamless = (bool(entry[9]) if len(entry) > 9 else False) or meta_seamless
         else:
             continue
         if tex is None:
@@ -723,7 +744,7 @@ def _normalize_decals(raw_decals):
         nx0, nx1 = min(coords[0], coords[3]), max(coords[0], coords[3])
         ny0, ny1 = min(coords[1], coords[4]), max(coords[1], coords[4])
         nz0, nz1 = min(coords[2], coords[5]), max(coords[2], coords[5])
-        out.append((nx0, ny0, nz0, nx1, ny1, nz1, str(tex).lower(), px_val, freestanding))
+        out.append((nx0, ny0, nz0, nx1, ny1, nz1, str(tex).lower(), px_val, freestanding, seamless))
     return out
 
 
@@ -737,7 +758,7 @@ def _match_decal_index(face, decals):
     fx0, fy0, fz0 = (float(face.vertices[:, axis].min()) for axis in range(3))
     fx1, fy1, fz1 = (float(face.vertices[:, axis].max()) for axis in range(3))
     for idx in range(len(decals) - 1, -1, -1):
-        dx0, dy0, dz0, dx1, dy1, dz1, dtex, _dpx, _dfs = decals[idx]
+        dx0, dy0, dz0, dx1, dy1, dz1, dtex, _dpx, _dfs, _dseamless = decals[idx]
         if name != dtex and not (face.game == 'q2' and '/' not in dtex and stem == dtex):
             continue
         if dx1 - dx0 <= dy1 - dy0:
@@ -785,18 +806,18 @@ def _load_companion_json(path, map_path, bsp_path, json_path=None):
             data = json.loads(cand.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError):
             continue
-        if isinstance(data, dict) and any(k in data for k in ('inlays', 'decals', 'cols', 'liquids', 'liquid_meta')):
+        if isinstance(data, dict) and any(k in data for k in ('inlays', 'decals', 'decal_meta', 'cols', 'liquids', 'liquid_meta')):
             return cand, data
     return None, None
 
 
-def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals=()):
+def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals=(), decal_meta=None):
     """Detect non-integer texture tiling (and off-origin UVs / `tex_px` width mismatch) on
     `func_plat` top faces, auto-discovered generator `inlays` and vertical `panel()` `decals`,
     and opt-in `--panel-texture` panels/inlays of any orientation (skipping non-horizontal
     `--panel-texture` glob matches whose short side is `<= 16u`, such as slab/lift rims)."""
     norm_inlays = _normalize_inlays(inlays)
-    norm_decals = _normalize_decals(decals)
+    norm_decals = _normalize_decals(decals, decal_meta=decal_meta)
     groups = defaultdict(list)
     for face in faces:
         if not face.period:
@@ -810,6 +831,8 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals
         if inlay_idx is not None and norm_inlays[inlay_idx][7]:
             continue
         decal_idx = None if (is_plat_top or inlay_idx is not None) else _match_decal_index(face, norm_decals)
+        if decal_idx is not None and norm_decals[decal_idx][9]:
+            continue
         is_pattern = (not is_plat_top and inlay_idx is None and decal_idx is None and bool(patterns)
                       and _match_texture_globs(face.texture, patterns))
         if not (is_plat_top or inlay_idx is not None or decal_idx is not None or is_pattern):
@@ -1798,7 +1821,10 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
         raise ValueError(f'input not found: {path}')
     resolved_json_path, companion_meta = _load_companion_json(path, map_path, bsp_path, json_path=json_path)
     json_inlays = _normalize_inlays(companion_meta.get('inlays')) if companion_meta else []
-    json_decals = _normalize_decals(companion_meta.get('decals')) if companion_meta else []
+    json_decals = _normalize_decals(
+        companion_meta.get('decals'),
+        decal_meta=companion_meta.get('decal_meta'),
+    ) if companion_meta else []
     json_liquids = companion_meta.get('liquids') if companion_meta else None
     json_liquid_meta = companion_meta.get('liquid_meta') if companion_meta else None
     if game != 'auto':
@@ -1928,8 +1954,9 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
         inlay_idx = _match_inlay_index(face, json_inlays)
         if inlay_idx is not None:
             return not json_inlays[inlay_idx][7]
-        if _match_decal_index(face, json_decals) is not None:
-            return True
+        decal_idx = _match_decal_index(face, json_decals)
+        if decal_idx is not None:
+            return not json_decals[decal_idx][9]
         return bool(panel_textures) and _match_texture_globs(face.texture, panel_textures)
 
     if any(_needs_panel_period(face) for face in geometry):
