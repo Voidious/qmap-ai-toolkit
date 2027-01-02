@@ -1404,11 +1404,11 @@ def _declared_step_advice(comps, ugap):
     half = ugap / 2.0
     half_fits, _ = _format_step_recommendation(comps, half)
     if half_fits:
-        return f'rerun with --step {half:g}'
+        return f'rerun with --step {half:g} or extend the declared box'
     gap_fits, gap_over = _format_step_recommendation(comps, ugap)
     if gap_fits:
-        return f'rerun with --step {ugap:g}'
-    return f'resolving at --step {ugap:g} needs {gap_over}; compare a narrower pair'
+        return f'rerun with --step {ugap:g} or extend the declared box'
+    return f'resolving at --step {ugap:g} needs {gap_over}; extend the declared box or compare a narrower pair'
 
 
 def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
