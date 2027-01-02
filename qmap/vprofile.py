@@ -5846,6 +5846,248 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     def in_push(pos):
         return in_push_idx(pos)[1]
 
+    # QW (pmove.c) & Q2 (p_move.c) PM_CatagorizePosition: a grounded player stays grounded unless
+    # velocity[2] > 180, so grounded starts with 0 <= vz <= 180 slide with floor friction (vz = 0)
+    # instead of flying; mid-air entries (no standable floor directly below) apply vz normally.
+    # Q2 PM_StepSlideMove also steps up <= STEPSIZE (18u) while airborne; Q1/QW never does.
+    push_unground_vz = 180.0
+    push_friction = float(game.friction)
+    push_stopspeed = float(game.stop_speed)
+    push_ground_probe = 0.25 if B.is_q2 else 1.0
+    step_f = float(step)
+
+    def _grounded_floor_z(px_, py_, pz_, probe_dn):
+        n_g, ep_g = _trace_hit_normal(px_, py_, pz_, px_, py_, pz_ - probe_dn)
+        if n_g is not None and n_g[2] >= trace.FLOOR_NORMAL_Z:
+            return float(ep_g[2]) if ep_g is not None else float(pz_)
+        return None
+
+    def _try_step_up(pos_cur, nxt_p):
+        """Try an engine STEPSIZE (18u) step-up from pos_cur toward nxt_p (matching PM_GroundMove
+        when grounded and Q2 PM_StepSlideMove when airborne). Returns settled pos or None."""
+        px_, py_, pz_ = float(pos_cur[0]), float(pos_cur[1]), float(pos_cur[2])
+        nx_, ny_, nz_ = float(nxt_p[0]), float(nxt_p[1]), float(nxt_p[2])
+        if S1(px_, py_, pz_ + 0.1):
+            return None
+        n_up, ep_up = _trace_hit_normal(px_, py_, pz_, px_, py_, pz_ + step_f)
+        up_z = float(ep_up[2]) if ep_up is not None else (pz_ + step_f)
+        if up_z <= pz_ + 0.1:
+            return None
+        if S1(nx_, ny_, up_z) or not _trace_clear_box(px_, py_, up_z, nx_, ny_, up_z):
+            return None
+        n_dn, ep_dn = _trace_hit_normal(nx_, ny_, up_z, nx_, ny_, up_z - step_f)
+        if n_dn is None or n_dn[2] < trace.FLOOR_NORMAL_Z or ep_dn is None:
+            return None
+        if S1(ep_dn[0], ep_dn[1], ep_dn[2]):
+            return None
+        if (is_hazard(LC(ep_dn[0], ep_dn[1], ep_dn[2] - feet_probe))
+                or is_hazard(LC(ep_dn[0], ep_dn[1], ep_dn[2] - hull_z + 1.0))):
+            return None
+        if ep_dn[2] <= nz_ + 0.1:
+            return None
+        return np.array([float(ep_dn[0]), float(ep_dn[1]), float(ep_dn[2])], float)
+
+    def _sim_push_launch(sx_, sy_, sz_, init_idx, init_v):
+        pos_ = np.array([sx_, sy_, sz_], float)
+        v_ = init_v.copy()
+        land_ = None
+        hit_solid_ = False
+        max_pz_ = float(sz_)
+        moved_xy_ = False
+        touched_ = {init_idx}
+        was_airborne_ = False
+        for tick_ in range(600):
+            pi_hit, pv = in_push_idx(pos_)
+            if pv is not None:
+                touched_.add(pi_hit)
+                v_ = pv.copy()
+            if is_hazard(LC(pos_[0], pos_[1], pos_[2] - feet_probe)):
+                hit_solid_ = True
+                break
+            g_z = None
+            if v_[2] <= push_unground_vz and not (was_airborne_ and v_[2] < -1.0):
+                probe_dn = 1.1 if tick_ == 0 else push_ground_probe
+                g_z = _grounded_floor_z(pos_[0], pos_[1], pos_[2], probe_dn)
+            if g_z is not None:
+                if not S1(pos_[0], pos_[1], g_z):
+                    pos_[2] = g_z
+                v_[2] = 0.0
+                spd = math.hypot(float(v_[0]), float(v_[1]))
+                if pv is None:
+                    if spd < 1.0:
+                        hit_solid_ = True
+                        land_ = node_near(pos_[0], pos_[1], pos_[2])
+                        break
+                    ctrl = push_stopspeed if spd < push_stopspeed else spd
+                    new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                    if new_spd < 1.0:
+                        hit_solid_ = True
+                        land_ = node_near(pos_[0], pos_[1], pos_[2])
+                        break
+                    scale = new_spd / spd
+                    v_[0] *= scale
+                    v_[1] *= scale
+                elif spd >= 1.0:
+                    ctrl = push_stopspeed if spd < push_stopspeed else spd
+                    new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                    scale = new_spd / spd
+                    v_[0] *= scale
+                    v_[1] *= scale
+                if abs(v_[0]) > 1e-3 or abs(v_[1]) > 1e-3:
+                    moved_xy_ = True
+                else:
+                    # Pure vertical (or zero) push with vz <= 180 while grounded: stays pinned on floor.
+                    hit_solid_ = True
+                    if pv is None:
+                        land_ = node_near(pos_[0], pos_[1], pos_[2])
+                    break
+                nxt_ = np.array([pos_[0] + v_[0] * 0.01, pos_[1] + v_[1] * 0.01, pos_[2]], float)
+                if S1(*nxt_):
+                    step_res = _try_step_up(pos_, nxt_)
+                    if step_res is not None:
+                        pos_ = step_res
+                        if pos_[2] > max_pz_:
+                            max_pz_ = float(pos_[2])
+                        continue
+                    if pv is not None:
+                        if abs(v_[0]) >= abs(v_[1]) and not S1(nxt_[0], pos_[1], pos_[2]):
+                            v_[1] = 0.0
+                            pos_[0] = nxt_[0]
+                        elif not S1(pos_[0], nxt_[1], pos_[2]):
+                            v_[0] = 0.0
+                            pos_[1] = nxt_[1]
+                        elif not S1(nxt_[0], pos_[1], pos_[2]):
+                            v_[1] = 0.0
+                            pos_[0] = nxt_[0]
+                        else:
+                            hit_solid_ = True
+                            break
+                    else:
+                        hit_solid_ = True
+                        land_ = node_near(pos_[0], pos_[1], pos_[2])
+                        break
+                else:
+                    pos_ = nxt_
+                if pos_[2] > max_pz_:
+                    max_pz_ = float(pos_[2])
+                continue
+
+            was_airborne_ = True
+            v_[2] -= g_eff * 0.01
+            if abs(v_[0]) > 1e-3 or abs(v_[1]) > 1e-3:
+                moved_xy_ = True
+            nxt_ = pos_ + v_ * 0.01
+            if S1(*nxt_):
+                # Q2-only 18u airborne step-up (PM_StepSlideMove in pmove.c; never in Q1/QW).
+                if B.is_q2 and (abs(v_[0]) > 1e-3 or abs(v_[1]) > 1e-3) and (
+                        not S1(pos_[0], pos_[1], nxt_[2]) or S1(nxt_[0], nxt_[1], pos_[2])):
+                    step_res = _try_step_up(pos_, nxt_)
+                    if step_res is not None:
+                        pos_ = step_res
+                        if pos_[2] > max_pz_:
+                            max_pz_ = float(pos_[2])
+                        if v_[2] < 0 and in_push(pos_) is None:
+                            hit_solid_ = True
+                            land_ = node_near(pos_[0], pos_[1], pos_[2])
+                            break
+                        continue
+                if v_[2] < 0 and in_push(nxt_) is None:
+                    hit_solid_ = True
+                    if is_hazard(LC(pos_[0], pos_[1], pos_[2] - feet_probe)):
+                        break
+                    n_st, end_p = _trace_hit_normal(pos_[0], pos_[1], pos_[2], nxt_[0], nxt_[1], nxt_[2])
+                    s1_down = S1(pos_[0], pos_[1], nxt_[2])
+                    if s1_down and (n_st is None or n_st[2] <= 0.0):
+                        if n_st is not None:
+                            v_ = v_ - 1.01 * min(0.0, float(v_ @ n_st)) * n_st
+                        n_st, end_p = _trace_hit_normal(pos_[0], pos_[1], pos_[2], pos_[0], pos_[1], nxt_[2])
+                    if n_st is not None and 0.0 < n_st[2] < trace.FLOOR_NORMAL_Z:
+                        # Contacted a steep (normal.z < 0.7) slope while falling: keep sliding down
+                        # its face to the foot instead of snapping via node_near() across a hazard.
+                        vn = float(v_ @ n_st)
+                        if vn < 0.0:
+                            v_ = v_ - 1.01 * vn * n_st
+                        out_p = pos_ + 0.25 * n_st
+                        if not S1(*out_p):
+                            pos_ = out_p
+                        continue
+                    if s1_down:
+                        hp = end_p if end_p is not None else np.array([pos_[0], pos_[1], nxt_[2]], float)
+                        if (is_hazard(LC(hp[0], hp[1], hp[2] - feet_probe))
+                                or is_hazard(LC(hp[0], hp[1], hp[2] - hull_z + 1.0))):
+                            break
+                        land_ = node_near(hp[0], hp[1], pos_[2])
+                        break
+                    # Vertical-wall contact while falling (s1_down is False): only accept a genuine
+                    # ledge-lip graze on the wall's solid side at lip height (never snapping backward
+                    # across a narrow lava/slime pool onto an adjacent dry rim, and never stepping up
+                    # onto a higher ledge in Q1/QW where airborne step-up does not exist). Otherwise
+                    # advance flush to the wall face and drop straight down to its foot.
+                    cand_lip = node_near(nxt_[0], nxt_[1], pos_[2])
+                    if cand_lip is not None:
+                        lx_, ly_ = cxy(nodes[cand_lip][0], nodes[cand_lip][1])
+                        lf_ = float(F[cand_lip])
+                        feet_cur = float(pos_[2]) - hull_z
+                        into_wall = True
+                        if n_st is not None and math.hypot(float(n_st[0]), float(n_st[1])) > 0.1:
+                            into_wall = ((lx_ - float(pos_[0])) * (-float(n_st[0]))
+                                         + (ly_ - float(pos_[1])) * (-float(n_st[1]))) > 0.0
+                        if into_wall and feet_cur - 4.0 <= lf_ <= feet_cur + 1e-4:
+                            land_ = cand_lip
+                            break
+                    v_[0] = v_[1] = 0.0
+                    if end_p is not None and not S1(end_p[0], end_p[1], nxt_[2]):
+                        pos_[0], pos_[1], pos_[2] = end_p[0], end_p[1], nxt_[2]
+                    elif (end_p is not None and not S1(end_p[0], end_p[1], end_p[2])
+                          and (math.hypot(float(end_p[0]) - float(pos_[0]),
+                                          float(end_p[1]) - float(pos_[1])) > 1e-3
+                               or float(end_p[2]) < float(pos_[2]) - 1e-4)):
+                        pos_ = end_p
+                    else:
+                        pos_[2] = nxt_[2]
+                    continue
+                if S1(pos_[0], pos_[1], nxt_[2]):
+                    v_[2] = 0.0
+                    if pv is not None:
+                        if not S1(nxt_[0], nxt_[1], pos_[2]):
+                            # A brush pressing the player onto the floor or a ceiling still carries
+                            # them along it (matching check.py); the push renews v each frame.
+                            pos_[0], pos_[1] = nxt_[0], nxt_[1]
+                        elif abs(v_[0]) >= abs(v_[1]) and not S1(nxt_[0], pos_[1], pos_[2]):
+                            v_[1] = 0.0
+                            pos_[0] = nxt_[0]
+                        elif not S1(pos_[0], nxt_[1], pos_[2]):
+                            v_[0] = 0.0
+                            pos_[1] = nxt_[1]
+                        elif not S1(nxt_[0], pos_[1], pos_[2]):
+                            v_[1] = 0.0
+                            pos_[0] = nxt_[0]
+                        else:
+                            v_[0] = v_[1] = 0.0
+                elif pv is not None:
+                    # Slide along and up (or down) the face of a wall or ledge, as the engine's
+                    # move does; prefer the larger horizontal component on corner grazes.
+                    if abs(v_[0]) >= abs(v_[1]) and not S1(nxt_[0], pos_[1], nxt_[2]):
+                        v_[1] = 0.0
+                        pos_[0], pos_[2] = nxt_[0], nxt_[2]
+                    elif not S1(pos_[0], nxt_[1], nxt_[2]):
+                        v_[0] = 0.0
+                        pos_[1], pos_[2] = nxt_[1], nxt_[2]
+                    elif not S1(nxt_[0], pos_[1], nxt_[2]):
+                        v_[1] = 0.0
+                        pos_[0], pos_[2] = nxt_[0], nxt_[2]
+                    else:
+                        v_[0] = v_[1] = 0.0
+                        pos_[2] = nxt_[2]
+                else:
+                    v_[0] = v_[1] = 0.0
+                max_pz_ = max(max_pz_, float(pos_[2]))
+                continue
+            pos_ = nxt_
+            if pos_[2] > max_pz_:
+                max_pz_ = float(pos_[2])
+        return land_, hit_solid_, max_pz_, moved_xy_, touched_
+
     pad_specs = []
     pad_touched = []
     for p_idx, (M, v0, sp_key, ang) in enumerate(PUSH):
@@ -5906,96 +6148,109 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if start_cands:
                 start_cands.sort()
                 pos[0], pos[1] = start_cands[0][1], start_cands[0][2]
+        def _upstream_ledge_start(min_f=None):
+            """Grounded upstream source cell at floor >= min_f (each at its own z), or None."""
+            hspd0 = math.hypot(float(v0[0]), float(v0[1]))
+            if hspd0 <= 1e-3:
+                return None
+            floor_lo = float(M['mn'][2]) - 16.0 if min_f is None else max(float(M['mn'][2]) - 16.0, min_f)
+            ux_, uy_ = float(v0[0]) / hspd0, float(v0[1]) / hspd0
+            cands = []
+            for s in src:
+                if F[s] < floor_lo or F[s] < f_start - 0.5:
+                    continue
+                tx_, ty_ = cxy_col(nodes[s][0], nodes[s][1])
+                tz_ = float(F[s]) + hull_z + 1.0
+                along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
+                if (along >= -1.0 or S1(tx_, ty_, tz_) or _grounded_floor_z(tx_, ty_, tz_, 2.0) is None
+                        or in_push_idx(np.array([tx_, ty_, tz_], float))[1] is None
+                        or not _trace_clear_box(tx_, ty_, tz_, cx, cy, tz_)):
+                    continue
+                lat = round(abs((ty_ - cy) * ux_ - (tx_ - cx) * uy_), 3)
+                cands.append((lat, -along, tx_, ty_, tz_))
+            return min(cands)[2:] if cands else None
+
+        if not S1(*pos) and _grounded_floor_z(float(pos[0]), float(pos[1]), float(pos[2]), 2.0) is None:
+            up_s = _upstream_ledge_start()
+            if up_s is not None:
+                pos[0], pos[1], pos[2] = up_s
         start_x, start_y, start_z = float(pos[0]), float(pos[1]), float(pos[2])
         start_clear = not S1(start_x, start_y, start_z)
-        v = v0.copy()
-        land = None
-        hit_solid = False
-        max_pz = start_z
-        moved_xy = False
-        touched_pushes = {p_idx}
-        for _ in range(600):
-            pi_hit, pv = in_push_idx(pos)
-            if pv is not None:
-                touched_pushes.add(pi_hit)
-                v = pv.copy()
-            v[2] -= g_eff * 0.01
-            if abs(v[0]) > 1e-3 or abs(v[1]) > 1e-3:
-                moved_xy = True
-            nxt = pos + v * 0.01
-            if S1(*nxt):
-                if v[2] < 0 and in_push(nxt) is None:
-                    hit_solid = True
-                    if is_hazard(LC(pos[0], pos[1], pos[2] - feet_probe)):
-                        break
-                    n_st, end_p = _trace_hit_normal(pos[0], pos[1], pos[2], nxt[0], nxt[1], nxt[2])
-                    s1_down = S1(pos[0], pos[1], nxt[2])
-                    if s1_down and (n_st is None or n_st[2] <= 0.0):
-                        if n_st is not None:
-                            v = v - 1.01 * min(0.0, float(v @ n_st)) * n_st
-                        n_st, end_p = _trace_hit_normal(pos[0], pos[1], pos[2], pos[0], pos[1], nxt[2])
-                    if n_st is not None and 0.0 < n_st[2] < trace.FLOOR_NORMAL_Z:
-                        # Contacted a steep (normal.z < 0.7) slope while falling: keep sliding down
-                        # its face to the foot instead of snapping via node_near() across a hazard.
-                        vn = float(v @ n_st)
-                        if vn < 0.0:
-                            v = v - 1.01 * vn * n_st
-                        out_p = pos + 0.25 * n_st
-                        if not S1(*out_p):
-                            pos = out_p
-                        continue
-                    if s1_down and end_p is not None and is_hazard(LC(end_p[0], end_p[1], end_p[2] - feet_probe)):
-                        break
-                    land = node_near(nxt[0], nxt[1], pos[2])
-                    if land is not None or s1_down:
-                        break
-                    # Flew into a wall while falling, too high up for a floor in reach: drop down its
-                    # face and land at its foot (matching check.py).
-                    v[0] = v[1] = 0
-                    pos[2] = nxt[2]
-                    continue
-                if S1(pos[0], pos[1], nxt[2]):
-                    v[2] = 0
-                    if pv is not None:
-                        if not S1(nxt[0], nxt[1], pos[2]):
-                            # A brush pressing the player onto the floor or a ceiling still carries
-                            # them along it (matching check.py); the push renews v each frame.
-                            pos[0], pos[1] = nxt[0], nxt[1]
-                        elif abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], pos[2]):
-                            v[1] = 0
-                            pos[0] = nxt[0]
-                        elif not S1(pos[0], nxt[1], pos[2]):
-                            v[0] = 0
-                            pos[1] = nxt[1]
-                        elif not S1(nxt[0], pos[1], pos[2]):
-                            v[1] = 0
-                            pos[0] = nxt[0]
-                        else:
-                            v[0] = v[1] = 0
-                elif pv is not None:
-                    # Slide along and up (or down) the face of a wall or ledge, as the engine's
-                    # move does; prefer the larger horizontal component on corner grazes.
-                    if abs(v[0]) >= abs(v[1]) and not S1(nxt[0], pos[1], nxt[2]):
-                        v[1] = 0
-                        pos[0], pos[2] = nxt[0], nxt[2]
-                    elif not S1(pos[0], nxt[1], nxt[2]):
-                        v[0] = 0
-                        pos[1], pos[2] = nxt[1], nxt[2]
-                    elif not S1(nxt[0], pos[1], nxt[2]):
-                        v[1] = 0
-                        pos[0], pos[2] = nxt[0], nxt[2]
-                    else:
-                        v[0] = v[1] = 0
-                        pos[2] = nxt[2]
-                else:
-                    v[0] = v[1] = 0
-                max_pz = max(max_pz, float(pos[2]))
-                continue
-            pos = nxt
-            if pos[2] > max_pz:
-                max_pz = float(pos[2])
-
+        land, hit_solid, max_pz, moved_xy, touched_pushes = _sim_push_launch(
+            start_x, start_y, start_z, p_idx, v0,
+        )
         src_set = set(src)
+        if v0[2] <= push_unground_vz and (
+                land is None or land in src_set
+                or (f_start < float(M['mn'][2]) - 16.0 and float(F[land]) <= f_start + step)):
+            # Pinned on a trench floor under a gap tunnel: players also enter from the ledge above it.
+            up_s = _upstream_ledge_start(min_f=f_start + step + 1e-3)
+            if up_s is not None:
+                res_u = _sim_push_launch(*up_s, p_idx, v0)
+                u_land = res_u[0]
+                use_u = (
+                    (land is None and u_land is not None)
+                    or (land in src_set and u_land is not None and u_land not in src_set)
+                    or (land is not None and land not in src_set and u_land is not None
+                        and u_land not in src_set and float(F[u_land]) > f_start + step)
+                )
+                if use_u:
+                    start_x, start_y, start_z = up_s
+                    start_clear = True
+                    land, hit_solid, max_pz, moved_xy, touched_pushes = res_u
+
+        # Multi-offset footprint simulation (CDEFG-252): simulate 4 inset edges/corners across
+        # the push footprint so --check catches off-center entries that miss upper redirect brushes
+        # or clip eaves/walls.
+        offset_launches = []
+        if start_clear:
+            bx0_o, by0_o = float(M['mn'][0]), float(M['mn'][1])
+            bx1_o, by1_o = float(M['mx'][0]), float(M['mx'][1])
+            ox_lim = max(0.0, (bx1_o - bx0_o) * 0.5 - hull_half - 0.5)
+            oy_lim = max(0.0, (by1_o - by0_o) * 0.5 - hull_half - 0.5)
+            cand_offs = []
+            if ox_lim > 1.0 and oy_lim > 1.0:
+                cand_offs = [
+                    (cx - ox_lim, cy - oy_lim), (cx + ox_lim, cy - oy_lim),
+                    (cx - ox_lim, cy + oy_lim), (cx + ox_lim, cy + oy_lim),
+                ]
+            elif ox_lim > 1.0:
+                cand_offs = [(cx - ox_lim, cy), (cx + ox_lim, cy)]
+            elif oy_lim > 1.0:
+                cand_offs = [(cx, cy - oy_lim), (cx, cy + oy_lim)]
+            for px_o, py_o in cand_offs:
+                if math.hypot(px_o - start_x, py_o - start_y) < 1.0:
+                    continue
+                if S1(px_o, py_o, start_z) or is_hazard(LC(px_o, py_o, start_z - feet_probe)):
+                    continue
+                if not _trace_clear_box(start_x, start_y, start_z, px_o, py_o, start_z):
+                    continue
+                o_land, o_hit, o_max_pz, o_moved, o_touched = _sim_push_launch(
+                    px_o, py_o, start_z, p_idx, v0,
+                )
+                o_land_pos = None
+                if o_land is not None:
+                    oli, olj, olf = nodes[o_land]
+                    olx, oly = cxy(oli, olj)
+                    o_land_pos = (float(olx), float(oly), float(olf))
+                if not o_moved and o_max_pz - hull_z > f_start + step:
+                    o_status = 'vertical_lift'
+                elif o_land is not None:
+                    o_status = 'landed'
+                elif o_hit:
+                    o_status = 'no_landing_floor'
+                else:
+                    o_status = 'no_landing'
+                offset_launches.append(dict(
+                    offset=(round(float(px_o), 1) + 0.0, round(float(py_o), 1) + 0.0),
+                    delta=(round(float(px_o) - start_x, 1) + 0.0, round(float(py_o) - start_y, 1) + 0.0),
+                    land_pos=o_land_pos,
+                    status=o_status,
+                    apex_feet=round(float(o_max_pz) - hull_z, 1) + 0.0,
+                    moved_xy=bool(o_moved),
+                    touched_pushes=sorted(o_touched),
+                ))
+
         step_off_nodes = []
         step_off_positions = []
         apex_feet = None
@@ -6158,12 +6413,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             land=land,
             land_pos=land_pos,
             status=status,
+            pure_vertical=bool(abs(float(v0[0])) < 1e-3 and abs(float(v0[1])) < 1e-3 and float(v0[2]) > push_unground_vz),
+            feeds_redirect=bool(moved_xy and abs(float(v0[0])) < 1e-3 and abs(float(v0[1])) < 1e-3),
+            offset_launches=offset_launches,
         )
         pad_spec['start_positions'] = [
             (*map(float, cxy(nodes[s_][0], nodes[s_][1])), float(F[s_])) for s_ in src if F[s_] <= f_start + 0.5
         ]
         if apex_feet is not None:
             pad_spec['apex_feet'] = round(apex_feet, 1) + 0.0
+        elif not moved_xy and start_clear and pad_spec['pure_vertical']:
+            pad_spec['apex_feet'] = round(max_pz - hull_z, 1) + 0.0
         if step_off_positions:
             pad_spec['step_off_nodes'] = step_off_nodes
             pad_spec['step_off_positions'] = step_off_positions
@@ -6191,6 +6451,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         spec_j['land_pos'] = feeder['land_pos']
         spec_j['status'] = feeder['status']
         spec_j['chained_from'] = best_i
+        if 'offset_launches' in feeder:
+            spec_j['offset_launches'] = feeder['offset_launches']
         if 'apex_feet' in feeder:
             spec_j['apex_feet'] = feeder['apex_feet']
         if 'step_off_nodes' in feeder:
@@ -8809,7 +9071,7 @@ def _check_diag_ramps(G, json_diag_ramps):
     return issues, checked
 
 
-def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_Z):
+def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_Z, *, warnings_out=None):
     """Compare each push pad's simulated landing against the intended destination in JSON `pushes`.
 
     Returns (misses, checked_count). A miss is reported when:
@@ -8895,16 +9157,99 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 
         used.add(best_idx)
         spec = pad_specs[best_idx]
+        target_chain_idx = None
         if z1_opt is not None and (_dest_only(spec, dx, dy, dz) or spec.get('chained_from') is not None):
             # Either this brush's own source floor is only on its destination side, or it has no
             # direct source floor and relied on chained_from: judge it by lower chain feeders while
             # ignoring any feeder that is itself only entered from the destination side.
+            target_chain_idx = best_idx
             def _fed_err(f_):
                 pts = f_.get('step_off_positions') or ([f_['land_pos']] if f_.get('land_pos') else [])
                 return min((math.hypot(q[0] - dx, q[1] - dy) + 4.0 * abs(q[2] - dz) for q in pts), default=1e9)
             fed = [pad_specs[f_] for f_ in spec.get('fed_by', ()) if not _dest_only(pad_specs[f_], dx, dy, dz)]
             spec = dict(min(fed, key=_fed_err)) if fed else dict(
                 spec, land_pos=None, step_off_positions=None, status='dest_only_source')
+
+        def _check_offsets(spec_obj, *, is_vertical):
+            offs = spec_obj.get('offset_launches') or ()
+            if not offs:
+                return None
+            bad_offs = []
+            for ol in offs:
+                ox_, oy_ = ol['offset']
+                dox_, doy_ = ol['delta']
+                if is_vertical:
+                    if not ol.get('moved_xy'):
+                        o_apex = ol.get('apex_feet')
+                        if o_apex is None or o_apex < dz - 1e-3:
+                            o_apex_s = f'{o_apex:g}' if o_apex is not None else 'none'
+                            bad_offs.append((
+                                1e6 + abs((o_apex or 0.0) - dz),
+                                ol,
+                                f'off-center entry at ({ox_:g}, {oy_:g}) only reaches z={o_apex_s} (< intended {dz:g})',
+                                None,
+                                None,
+                            ))
+                        continue
+                if target_chain_idx is not None and target_chain_idx not in (ol.get('touched_pushes') or ()):
+                    olp = ol.get('land_pos')
+                    if olp is None or abs(olp[2] - dz) > max_z:
+                        bad_offs.append((
+                            1e7,
+                            ol,
+                            f'off-center entry at ({ox_:g}, {oy_:g}) missed upper redirect brush',
+                            None,
+                            None,
+                        ))
+                        continue
+                olp = ol.get('land_pos')
+                if olp is None:
+                    bad_offs.append((
+                        1e6,
+                        ol,
+                        f'off-center entry at ({ox_:g}, {oy_:g}) did not land on walkable floor',
+                        None,
+                        None,
+                    ))
+                    continue
+                olx, oly, olf = olp
+                d_raw = math.hypot(olx - dx, oly - dy)
+                d_shift = math.hypot(olx - (dx + dox_), oly - (dy + doy_))
+                d_eff = min(d_raw, d_shift)
+                dz_o = olf - dz
+                if abs(dz_o) > max_z or d_eff > max_xy:
+                    rs = []
+                    if d_eff > max_xy:
+                        rs.append(f'{d_eff:.0f}u off target (> {max_xy:g}u)')
+                    if abs(dz_o) > max_z:
+                        rs.append(f'on another floor (z={olf:g} vs intended {dz:g})')
+                    bad_offs.append((
+                        (1e5 if abs(dz_o) > max_z else 0.0) + d_eff,
+                        ol,
+                        f'off-center entry at ({ox_:g}, {oy_:g}): ' + '; '.join(rs),
+                        round(d_eff, 1),
+                        round(dz_o, 1) + 0.0,
+                    ))
+            if not bad_offs:
+                return None
+            bad_offs.sort(key=lambda item: -item[0])
+            _sev, worst_ol, worst_msg, w_dxy, w_dz = bad_offs[0]
+            prefix = f'{len(bad_offs)}/{len(offs)} off-center entries failed ({worst_msg})'
+            w_lp = worst_ol.get('land_pos')
+            return dict(
+                kind='off_center',
+                pad_center=pad_center,
+                intended=intended,
+                landed=(round(w_lp[0], 1) + 0.0, round(w_lp[1], 1) + 0.0, round(w_lp[2], 1) + 0.0) if w_lp else None,
+                dist_xy=w_dxy,
+                dz=w_dz,
+                speed_key=spec_obj['speed_key'],
+                offset=worst_ol['offset'],
+                failed_count=len(bad_offs),
+                total_offsets=len(offs),
+                reasons=[prefix],
+            )
+
         step_off = spec.get('step_off_positions')
         if step_off:
             # Purely vertical lift: passes when any reachable bordering ledge cell covers the
@@ -8924,6 +9269,9 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                     best_c_key = ck
                     best_cand = (lx, ly, lf, d_xy, dz_e)
             if matched:
+                off_warn = _check_offsets(spec, is_vertical=True)
+                if off_warn is not None and warnings_out is not None:
+                    warnings_out.append(off_warn)
                 continue
             lx, ly, lf, dist_xy, dz_err = best_cand
             far_xy = dist_xy > max_xy
@@ -9001,7 +9349,68 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
                 speed_key=spec['speed_key'],
                 reason='; '.join(reasons),
             ))
+        else:
+            off_warn = _check_offsets(spec, is_vertical=False)
+            if off_warn is not None and warnings_out is not None:
+                warnings_out.append(off_warn)
     return misses, checked
+
+
+def _check_push_shaft_warnings(pad_specs):
+    """Warn on standalone straight-up (angles=-1) trigger_push shafts lacking a top redirect
+    or clean exit margin above z1 (CDEFG-252)."""
+    warnings = []
+    for spec in pad_specs or ():
+        if spec.get('status') in ('skipped_spawnflags', 'no_source_floor'):
+            continue
+        if not spec.get('pure_vertical') or spec.get('feeds_redirect'):
+            continue
+        bx0, by0, bz0 = spec['mn']
+        bx1, by1, bz1 = spec['mx']
+        bw, bd, bh = bx1 - bx0, by1 - by0, bz1 - bz0
+        apex_feet = spec.get('apex_feet')
+        reasons = []
+        exit_margin = None
+        if apex_feet is not None:
+            exit_margin = round(float(apex_feet) - float(bz1), 1) + 0.0
+            if exit_margin < 32.0:
+                reasons.append(
+                    f'only {exit_margin:g}u exit margin above z1={bz1:g} '
+                    f'(apex {apex_feet:g}; ceiling/speed traps players with vx=vy=0 — '
+                    f'lower z1 or add a top redirect)'
+                )
+        snag_zs = set()
+        for lx, ly, lf in (spec.get('step_off_positions') or ()):
+            if not (bz0 + 48.0 < lf <= bz1 + 1e-3):
+                continue
+            dx_e = max(0.0, bx0 - (lx + 8.0), (lx - 8.0) - bx1)
+            dy_e = max(0.0, by0 - (ly + 8.0), (ly - 8.0) - by1)
+            if math.hypot(dx_e, dy_e) < 32.0 - 1e-6:
+                snag_zs.add(round(lf, 1) + 0.0)
+        if snag_zs:
+            zs_s = ', '.join(f'{z_:g}' for z_ in sorted(snag_zs))
+            reasons.append(
+                f'top z1={bz1:g} overlaps bordering ledge(s) at z={zs_s} (< 32u away; '
+                f'trigger_push zeros horizontal velocity and snags walk-offs)'
+            )
+        if reasons and ((bh >= 128.0 and max(bw, bd) >= 96.0) or max(bw, bd) >= 128.0 or bh >= 192.0):
+            reasons.append(
+                f'wide/tall standalone angles=-1 shaft ({bw:g}x{bd:g}x{bh:g}u) lacking a top redirect '
+                f'(add an upper redirect brush or use a setback angled jumppad)'
+            )
+        if reasons:
+            cx_, cy_ = spec['center']
+            warnings.append(dict(
+                kind='standalone_shaft',
+                pad_center=(round(cx_, 1) + 0.0, round(cy_, 1) + 0.0, round(bz0, 1) + 0.0),
+                mn=spec['mn'],
+                mx=spec['mx'],
+                speed_key=spec['speed_key'],
+                exit_margin=exit_margin,
+                snag_ledges=sorted(snag_zs),
+                reasons=reasons,
+            ))
+    return warnings
 
 
 def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASSAGE,
@@ -9181,7 +9590,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_ramps = map_data.get('ramps') if (map_data and isinstance(map_data.get('ramps'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
-    pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes, max_z=float(step))
+    pad_offset_warnings = []
+    pad_misses, pads_checked = _check_push_pads(
+        G['pad_specs'], json_pushes, max_z=float(step), warnings_out=pad_offset_warnings,
+    )
+    push_warnings = pad_offset_warnings + _check_push_shaft_warnings(G['pad_specs'])
     blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
     blocked_ramps, ramps_checked = _check_ramps(G, json_ramps)
     diag_ramp_issues, diag_ramps_checked = _check_diag_ramps(G, json_diag_ramps)
@@ -9209,6 +9622,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         items_notes=items_notes,
         pad_misses=pad_misses,
         pads_checked=pads_checked,
+        push_warnings=push_warnings,
         blocked_stairs=blocked_stairs,
         stairs_checked=stairs_checked,
         blocked_ramps=blocked_ramps,
@@ -15291,6 +15705,14 @@ def check_report(res):
         else:
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): no landing, "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
+    for pw in c.get('push_warnings', []):
+        px_, py_, pz0_ = pw['pad_center']
+        detail = '; '.join(pw['reasons'])
+        if pw.get('kind') == 'off_center':
+            print(f"   WARNING: PUSH PAD at ({px_:g}, {py_:g}, {pz0_:g}): {detail}")
+        else:
+            pz1_ = pw['mx'][2]
+            print(f"   WARNING: PUSH SHAFT at ({px_:g}, {py_:g}, z={pz0_:g}..{pz1_:g}): {detail}")
     blocked_stairs = c.get('blocked_stairs', [])
     if blocked_stairs:
         bad = True

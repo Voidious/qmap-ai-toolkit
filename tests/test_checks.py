@@ -2493,6 +2493,168 @@ class TestTriggerPushReachability(unittest.TestCase):
                 has_unreach = any('cannot walk to' in p for p in res_a['problems'])
                 self.assertEqual(has_unreach, not should_reach, (game, ang_r, res_a['problems']))
 
+    def test_check_push_dropoff_snag_180_threshold_q2_stepup_and_wall_lava(self):
+        # CDEFG-252: straight-up push_volume within < 32u of an elevated drop-off ledge (z_ledge in (z0+48, z1])
+        def _snag_map(rect, z0, z1, ang='-90 0 0', spd=60, wall_between=False, extra_triggers=()):
+            g = MiniGrid(-256, 256, -128, 192, bot=-128, top=448)
+            g.carve((-256, -128, 256, 192), -64, 384)
+            g.fill((-256, 64, 256, 192), -64, 128, None)  # elevated drop-off ledge at y=64, z=128
+            if wall_between:
+                g.fill((-256, 48, 256, 64), 128, 384, None)
+            g.spawn(-128, -64, -64, 'lo')
+            g.spawn(0, 128, 128, 'hi')
+            d = g.to_dict()
+            d['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': list(rect), 'z0': z0, 'z1': z1,
+                'keys': {'angles': ang, 'speed': spd},
+            }] + list(extra_triggers)
+            return check.check_map(d, quiet=True)
+
+        # Flush (0u) and 16u away with z_ledge=128 in (-16, 224] or standalone z_ledge == z1=128 -> warned
+        self.assertTrue(_snag_map((-48, -32, 48, 64), -64, 224)['push_warnings'])
+        self.assertTrue(_snag_map((-48, -32, 48, 48), -64, 128)['push_warnings'])
+        # Safe: 32u setback (y1=32 vs ledge y=64), z1 lowered below z_ledge, solid wall, horizontal push,
+        # angled redirect/jumppad onto flush deck, or flush z1 == z_ledge topped by an angled redirect brush
+        self.assertEqual(_snag_map((-48, -32, 48, 32), -64, 224)['push_warnings'], [])
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 112)['push_warnings'], [])
+        self.assertEqual(_snag_map((-48, -32, 48, 48), -64, 224, wall_between=True)['push_warnings'], [])
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 224, ang='0 360 0')['push_warnings'], [])
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 224, ang='-45 90 0')['push_warnings'], [])
+        top_redirect = {
+            'classname': 'trigger_push',
+            'rect': [-48, -32, 48, 64], 'z0': 128, 'z1': 176,
+            'keys': {'angles': '-45 90 0', 'speed': 45},
+        }
+        self.assertEqual(_snag_map((-48, -32, 48, 64), -64, 128, extra_triggers=[top_redirect])['push_warnings'], [])
+        # Mid-height ledge (z_ledge=128 < z1=224) still warns even with a redirect at z=224..272
+        high_redirect = {
+            'classname': 'trigger_push',
+            'rect': [-48, -32, 48, 64], 'z0': 224, 'z1': 272,
+            'keys': {'angles': '-45 90 0', 'speed': 45},
+        }
+        self.assertTrue(_snag_map((-48, -32, 48, 64), -64, 224, extra_triggers=[high_redirect])['push_warnings'])
+
+        # CDEFG-229: 180 u/s grounded unground threshold (speed=180 fails, 190 lifts)
+        for spd, exp_reach in ((18, False), (19, True)):
+            g_v = MiniGrid(-256, 256, -192, 192, bot=-64, top=320)
+            g_v.carve((-256, -192, 256, 192), 0, 320)
+            g_v.fill((64, -192, 256, 192), 0, 64, None)
+            g_v.spawn(-128, 0, 0, 's1')
+            g_v.spawn(160, 0, 64, 's2')
+            d_v = g_v.to_dict()
+            d_v['triggers'] = [{
+                'classname': 'trigger_push',
+                'rect': [0, -32, 64, 32], 'z0': 0, 'z1': 64,
+                'keys': {'angles': '-90 0 0', 'speed': spd},
+            }]
+            res_v = check.check_map(d_v, quiet=True)
+            self.assertEqual(not any('cannot walk to' in p for p in res_v['problems']), exp_reach, spd)
+
+        # CDEFG-229: Q2-only 18u airborne step-up on level pitch=0 gap-crossing tunnels (64u, 96u, 192u);
+        # -5 deg clears both Q1 and Q2 cleanly across short and long gaps.
+        for gap_w, spd_k in ((64, 80), (96, 60), (192, 45)):
+            for pitch, exp_q1, exp_q2 in ((0, False, True), (-5, True, True)):
+                for gm, exp in (('q1', exp_q1), ('q2', exp_q2)):
+                    g_t = MiniGrid(-128, gap_w + 128, -96, 96, bot=-64, top=256)
+                    g_t.carve((-128, -96, gap_w + 128, 96), 0, 256)
+                    g_t.fill((-128, -96, 0, 96), 0, 128, None)
+                    g_t.fill((gap_w, -96, gap_w + 128, 96), 0, 128, None)
+                    g_t.spawn(-64, 0, 128, 's1')
+                    g_t.spawn(gap_w + 64, 0, 128, 's2')
+                    d_t = g_t.to_dict()
+                    if gm == 'q2':
+                        d_t['game'] = 'q2'
+                        d_t['player_starts'] = [(-64, 0, 128, 0)]
+                    d_t['triggers'] = [{
+                        'classname': 'trigger_push',
+                        'rect': [-32, -32, gap_w, 32], 'z0': 128, 'z1': 192,
+                        'keys': {'angles': f'{pitch} 360 0', 'speed': spd_k},
+                    }]
+                    res_t = check.check_map(d_t, game=gm, quiet=True)
+                    self.assertEqual(bool(res_t['env']['TELEPORTS']), exp, (gap_w, spd_k, pitch, gm))
+
+        # Gap tunnels start from the near ledge even when the far ledge is lower (the lower floor sets
+        # f_start), a shallow trench under the gap is itself a source floor (including z0 reaching the
+        # trench with yaw=0), or the trigger ends short of the far wall over a head-grazing trench.
+        for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+            ('down16', 112, 0, 160, 112, 0, 360),
+            ('trench32', 128, 96, 160, 128, -5, 360),
+            ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+            ('trench32_short112', 128, 96, 112, 128, -5, 360),
+        ):
+            for gm in ('q1', 'q2'):
+                g_u = MiniGrid(-128, 288, -96, 96, bot=-64, top=256)
+                g_u.carve((-128, -96, 288, 96), 0, 256)
+                g_u.fill((-128, -96, 0, 96), 0, 128, None)
+                g_u.fill((160, -96, 288, 96), 0, far_z, None)
+                if trench_z:
+                    g_u.fill((0, -96, 160, 96), 0, trench_z, None)
+                g_u.spawn(-64, 0, 128, 's1')
+                d_u = g_u.to_dict()
+                if gm == 'q2':
+                    d_u['game'] = 'q2'
+                    d_u['player_starts'] = [(-64, 0, 128, 0)]
+                d_u['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [-32, -32, trig_x1, 32], 'z0': trig_z0, 'z1': 192,
+                    'keys': {'angles': f'{pitch} {yaw} 0', 'speed': 45},
+                }]
+                dests = check.check_map(d_u, game=gm, quiet=True)['env']['TELEPORTS'].values()
+                self.assertTrue(any(-128 + 16 * q[0] >= 160 and q[2] == far_z for q in dests), (lbl, gm))
+
+        # Launch pad overhanging its ledge by 8-16u: the lower floor sets f_start but has no room to stand
+        # inside the trigger, so the push must still launch from the ledge instead of being dropped
+        # (including 64u-wide chutes and 64u-wide far doorways).
+        for ov, drop, pitch, spd_k, half_y, far_door in (
+            (8, 16, -60, 80, 96, False),
+            (16, 32, -60, 80, 96, False),
+            (16, 48, -45, 70, 96, False),
+            (8, 32, -60, 80, 32, False),
+            (8, 32, -45, 70, 96, True),
+        ):
+            for gm in ('q1', 'q2'):
+                g_o = MiniGrid(-256, 704, -96, 96, bot=-64, top=768)
+                g_o.carve((-256, -half_y, 704, half_y), 0, 704)
+                g_o.fill((-256, -half_y, 0, half_y), 0, 128, None)
+                g_o.fill((0, -half_y, 256, half_y), 0, 128 - drop, None)
+                g_o.fill((256, -half_y, 704, half_y), 0, 128, None)
+                if far_door:
+                    g_o.fill((256, -96, 304, -32), 128, 704, None)
+                    g_o.fill((256, 32, 304, 96), 128, 704, None)
+                g_o.spawn(-128, 0, 128, 's1')
+                d_o = g_o.to_dict()
+                if gm == 'q2':
+                    d_o['game'] = 'q2'
+                    d_o['player_starts'] = [(-128, 0, 128, 0)]
+                pad_hy = min(32, half_y)
+                d_o['triggers'] = [{
+                    'classname': 'trigger_push',
+                    'rect': [-64, -pad_hy, ov, pad_hy], 'z0': 128, 'z1': 144,
+                    'keys': {'angles': f'{pitch} 360 0', 'speed': spd_k},
+                }]
+                dests = check.check_map(d_o, game=gm, quiet=True)['env']['TELEPORTS'].values()
+                far_x = 304 if far_door else 256
+                self.assertTrue(any(-256 + 16 * q[0] >= far_x and q[2] == 128 for q in dests), (ov, drop, half_y, far_door, gm))
+
+        # CDEFG-241: check.py parity — vertical wall over narrow 48u lava pool does not snap to rim
+        g_l = MiniGrid(-512, 704, -192, 192, bot=-64, top=768)
+        g_l.carve((-512, -192, 704, 192), 0, 768)
+        g_l.fill((384, -192, 608, 192), 0, 192, None)
+        g_l.fill((608, -192, 656, 192), 0, 176, None)
+        g_l.fill((656, -192, 704, 192), 0, 448, None)
+        g_l.spawn(-400, 0, 0, 's1')
+        g_l.spawn(416, 0, 192, 's2')
+        d_l = g_l.to_dict()
+        d_l['liquids'] = [([608, -192, 656, 192], 176, 192, '*lava_bk')]
+        d_l['triggers'] = [{
+            'classname': 'trigger_push',
+            'rect': [-64, -32, 0, 32], 'z0': 0, 'z1': 16,
+            'keys': {'angles': '-45 360 0', 'speed': 95},
+        }]
+        res_l = check.check_map(d_l, quiet=True)
+        self.assertEqual(res_l['env']['TELEPORTS'], {})
+
 
 class TestBlindPockets(unittest.TestCase):
     def _arena_with_corridor(self, length=320, width=128):
@@ -4708,9 +4870,18 @@ class TestVprofilePushPads(unittest.TestCase):
                         self.assertIn('own destination floor', chk3['pad_misses'][0]['reason'])
 
             # A redirect that pushes up and sideways into the ledge slides the player up its face.
+            # At speed=25 (vz=176.8 <= 180), QW PM_CatagorizePosition grounds the player once they
+            # clear the z=192 lip (coasting to ~72u under floor friction); at speed=26 (vz=183.8 > 180),
+            # they unground and arc out to ~152u.
+            chk_face_g = _pads('ledge_face_grounded', [flush_ledge], [
+                ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
+                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 25, [80, 0, 192]),
+            ], [(-128, 0, 24), (272, 0, 216)])
+            self.assertEqual((chk_face_g['pads_checked'], chk_face_g['pad_misses']), (1, []))
+            self.assertEqual(chk_face_g['spawn_pairs_cut'], [])
             chk_face = _pads('ledge_face', [flush_ledge], [
                 ((-32, -32, 0, 32, 32, 192), '-90 0 0', 60, None),
-                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 25, [148, 0, 192]),
+                ((-32, -32, 192, 32, 32, 240), '-45 360 0', 26, [148, 0, 192]),
             ], [(-128, 0, 24), (272, 0, 216)])
             self.assertEqual((chk_face['pads_checked'], chk_face['pad_misses']), (1, []))
             self.assertEqual(chk_face['spawn_pairs_cut'], [])
@@ -9164,6 +9335,234 @@ class TestVprofileSteepSlopes(unittest.TestCase):
                 submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
             )
             self.assertNotEqual(vprofile.build_floor_graph(str(p2))['pad_specs'][0]['status'], 'landed')
+
+    def test_q1_push_vertical_wall_narrow_lava_pool_does_not_snap_to_rim(self):
+        # CDEFG-241: Q1 (BSP29) push hitting a vertical wall above a narrow (<= 48u) sunk or
+        # raised lava/slime pool must report no_landing_floor instead of snapping sideways onto
+        # the adjacent dry rim; dry floor at the wall foot and genuine lip grazes still land.
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                # 48u sunk lava pool at vertical wall foot (x=608..656, wall x=656..704)
+                ('sunk48_lava', [
+                    (384, -192, 0, 608, 192, 192),
+                    (608, -192, 0, 656, 192, 176),
+                    (656, -192, 0, 704, 192, 448),
+                ], [((608, -192, 176, 656, 192, 192), -5)], '95'),
+                # 40u sunk lava pool at vertical wall foot (x=616..656, wall x=656..704; >32u hull fits)
+                ('sunk40_lava', [
+                    (384, -192, 0, 616, 192, 192),
+                    (616, -192, 0, 656, 192, 176),
+                    (656, -192, 0, 704, 192, 448),
+                ], [((616, -192, 176, 656, 192, 192), -5)], '95'),
+                # 32u raised lava strip at vertical wall foot (x=624..656, z=192..208)
+                ('raised32_lava', [
+                    (384, -192, 0, 656, 192, 192),
+                    (656, -192, 0, 704, 192, 448),
+                ], [((624, -192, 192, 656, 192, 208), -5)], '95'),
+                # 48u sunk slime pool at vertical wall foot (contents=-4)
+                ('sunk48_slime', [
+                    (384, -192, 0, 608, 192, 192),
+                    (608, -192, 0, 656, 192, 176),
+                    (656, -192, 0, 704, 192, 448),
+                ], [((608, -192, 176, 656, 192, 192), -4)], '95'),
+            ]
+            for label, sboxes, lboxes, spd in cases:
+                with self.subTest(case=label):
+                    p = pathlib.Path(td) / f'q1_vwall_{label}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=(-512, -192, 0, 704, 192, 768),
+                        solid_boxes=sboxes,
+                        liquid_boxes=lboxes,
+                        spawns=[(-400, 0, 24), (416, 0, 216)],
+                        extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': spd}],
+                        submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+                    )
+                    self.assertEqual(
+                        vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'],
+                        'no_landing_floor',
+                        label,
+                    )
+            # Control: dry floor at the vertical wall foot still drops down and lands cleanly
+            p_dry = pathlib.Path(td) / 'q1_vwall_dry.bsp'
+            _write_boxes_room_bsp(
+                p_dry,
+                bounds=(-512, -192, 0, 704, 192, 768),
+                solid_boxes=[(384, -192, 0, 656, 192, 192), (656, -192, 0, 704, 192, 448)],
+                spawns=[(-400, 0, 24), (416, 0, 216)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': '95'}],
+                submodel_boxes=[(-64, -32, 0, 0, 32, 16)],
+            )
+            self.assertEqual(vprofile.build_floor_graph(str(p_dry))['pad_specs'][0]['status'], 'landed')
+
+    def test_q1_push_180_unground_threshold_and_gap_tunnel_no_airborne_stepup(self):
+        # CDEFG-229: grounded trigger_push with 0 < vz <= 180 stays grounded (never ungrounds),
+        # shallow floor vents slide with floor friction, and Q1 level pitch=0 gap tunnels do NOT
+        # step up onto the far lip while pitch=-5 clears cleanly.
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Straight-up lift on floor: speed=180 stays pinned, speed=190 lifts
+            for spd, exp_status in (('18', 'no_landing_floor'), ('19', 'vertical_lift')):
+                p = pathlib.Path(td) / f'q1_v180_{spd}.bsp'
+                _write_boxes_room_bsp(
+                    p,
+                    bounds=(-256, -192, 0, 256, 192, 320),
+                    solid_boxes=[(64, -192, 0, 256, 192, 64)],
+                    spawns=[(-128, 0, 24), (160, 0, 88)],
+                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': spd}],
+                    submodel_boxes=[(0, -32, 0, 64, 32, 64)],
+                )
+                self.assertEqual(vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'], exp_status, spd)
+
+            # 2. Shallow floor vent (-30, 0) @ 300 u/s (vz=150 <= 180): stays grounded & stops early
+            p_vent = pathlib.Path(td) / 'q1_vent30.bsp'
+            _write_boxes_room_bsp(
+                p_vent,
+                bounds=(-128, -128, 0, 512, 128, 256),
+                solid_boxes=[],
+                spawns=[(-64, 0, 24), (384, 0, 24)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-30 360 0', 'speed': '30'}],
+                submodel_boxes=[(0, -32, 0, 64, 32, 64)],
+            )
+            sp_v = vprofile.build_floor_graph(str(p_vent))['pad_specs'][0]
+            self.assertEqual(sp_v['status'], 'landed')
+            # Under QW ground friction (4.0) from exit x=80, stops around ~120..136u (well short of ~184u flight)
+            self.assertLess(sp_v['land_pos'][0], 150.0)
+
+            # 3. Level gap-crossing tunnels (64u, 96u, 192u): Q1 pitch=0 sinks and drops into the
+            # gap (never crossing onto z=128); pitch=-5 clears cleanly onto the z=128 far ledge.
+            for gap_w, spd_k in ((64, '80'), (96, '60'), (192, '45')):
+                for pitch, exp_cross in ((0, False), (-5, True)):
+                    p_gap = pathlib.Path(td) / f'q1_gap_{gap_w}_{pitch}.bsp'
+                    _write_boxes_room_bsp(
+                        p_gap,
+                        bounds=(-128, -96, 0, gap_w + 128, 96, 256),
+                        solid_boxes=[(-128, -96, 0, 0, 96, 128), (gap_w, -96, 0, gap_w + 128, 96, 128)],
+                        spawns=[(-64, 0, 152), (gap_w + 64, 0, 152)],
+                        extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} 360 0', 'speed': spd_k}],
+                        submodel_boxes=[(-32, -32, 128, gap_w, 32, 192)],
+                    )
+                    sp_g = vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]
+                    crossed = (sp_g['status'] == 'landed' and sp_g['land_pos'] is not None
+                               and sp_g['land_pos'][2] >= 120.0)
+                    self.assertEqual(crossed, exp_cross, (gap_w, spd_k, pitch, sp_g))
+
+    def test_q1_push_gap_tunnel_lower_far_ledge_and_shallow_trench_start_on_near_ledge(self):
+        with tempfile.TemporaryDirectory() as td:
+            for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+                ('down16', 112, 0, 160, 112, 0, 360),
+                ('trench32', 128, 96, 160, 128, -5, 360),
+                ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+                ('trench32_short112', 128, 96, 112, 128, -5, 360),
+            ):
+                p = pathlib.Path(td) / f'q1_gap_{lbl}.bsp'
+                boxes = [(-128, -96, 0, 0, 96, 128), (160, -96, 0, 288, 96, far_z)]
+                if trench_z:
+                    boxes.append((0, -96, 0, 160, 96, trench_z))
+                _write_boxes_room_bsp(
+                    p,
+                    bounds=(-128, -96, 0, 288, 96, 256),
+                    solid_boxes=boxes,
+                    spawns=[(-64, 0, 152), (224, 0, far_z + 24)],
+                    extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} {yaw} 0', 'speed': '45'}],
+                    submodel_boxes=[(-32, -32, trig_z0, trig_x1, 32, 192)],
+                )
+                sp = vprofile.build_floor_graph(str(p))['pad_specs'][0]
+                self.assertEqual(sp['status'], 'landed', lbl)
+                self.assertGreater(sp['land_pos'][0], 160.0, lbl)
+                self.assertAlmostEqual(sp['land_pos'][2], far_z, delta=1.0, msg=lbl)
+
+    def test_q1_push_multi_offset_eave_clip_and_standalone_shaft_warnings(self):
+        # CDEFG-252: vprofile.py --check catches off-center entries clipping an eave / missing
+        # an upper redirect brush, and warns on wide/tall standalone angles=-1 shafts lacking a
+        # top redirect or clean exit margin above z1.
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Wide 96x128 two-brush chain (flume-style): center hits dest, north side clips an
+            # eave at y=48..128, z=256..320 (falling short onto z=0) -> caught by multi-offset check.
+            bounds = (-256, -192, 0, 384, 192, 448)
+            deck = (160, -192, 0, 384, 192, 128)
+            eave = (64, 32, 128, 160, 192, 320)
+            lower_box = (-48, -64, 0, 48, 64, 192)
+            upper_box = (-48, -64, 192, 48, 64, 240)
+            meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-48, -64, 48, 64], 'z0': 0, 'z1': 192,
+                 'keys': {'angles': '-90 0 0', 'speed': 55}},
+                {'classname': 'trigger_push', 'rect': [-48, -64, 48, 64], 'z0': 192, 'z1': 240,
+                 'keys': {'angles': '-35 360 0', 'speed': 45}, 'dest': [360, 0, 128], 'simulate': True},
+            ]}
+            mj = pathlib.Path(td) / 'chain_off.json'
+            mj.write_text(json.dumps(meta), encoding='utf-8')
+            p_clip = pathlib.Path(td) / 'chain_off_clip.bsp'
+            _write_boxes_room_bsp(
+                p_clip, bounds=bounds, solid_boxes=[deck, eave],
+                spawns=[(-128, 0, 24), (272, 0, 152)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '55'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-35 360 0', 'speed': '45'},
+                ],
+                submodel_boxes=[lower_box, upper_box],
+            )
+            chk_clip = vprofile.profile(str(p_clip), map_json=str(mj))['_check']
+            self.assertEqual(chk_clip['pad_misses'], [])
+            self.assertEqual(len(chk_clip['push_warnings']), 1)
+            self.assertEqual(chk_clip['push_warnings'][0]['kind'], 'off_center')
+            self.assertIn('off-center', chk_clip['push_warnings'][0]['reasons'][0])
+            # Removing the side eave clears the multi-offset check (and top redirect avoids shaft warning)
+            p_clear = pathlib.Path(td) / 'chain_off_clear.bsp'
+            _write_boxes_room_bsp(
+                p_clear, bounds=bounds, solid_boxes=[deck],
+                spawns=[(-128, 0, 24), (272, 0, 152)],
+                extra_ents=[
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '55'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-35 360 0', 'speed': '45'},
+                ],
+                submodel_boxes=[lower_box, upper_box],
+            )
+            chk_clear = vprofile.profile(str(p_clear), map_json=str(mj))['_check']
+            self.assertEqual(chk_clear['pad_misses'], [])
+            self.assertEqual(chk_clear['push_warnings'], [])
+
+            # 2. Standalone angles=-1 shaft flush with z=128 ledge & tight ceiling (< 32u above z1)
+            p_warn = pathlib.Path(td) / 'shaft_warn.bsp'
+            _write_boxes_room_bsp(
+                p_warn,
+                bounds=(0, 0, 0, 512, 384, 240),
+                solid_boxes=[(256, 0, 0, 512, 384, 128)],
+                spawns=[(96, 192, 24), (384, 192, 152)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '55'}],
+                submodel_boxes=[(160, 128, 0, 256, 256, 176)],
+            )
+            chk_warn = vprofile.profile(str(p_warn), map_json=False)['_check']
+            self.assertEqual(len(chk_warn['push_warnings']), 1)
+            joined = ' '.join(chk_warn['push_warnings'][0]['reasons'])
+            self.assertIn('exit margin', joined)
+            self.assertIn('snags walk-offs', joined)
+            self.assertIn('lacking a top redirect', joined)
+
+            # 3. Clean tall (64x64x208 with ample exit margin) and wide flat (128x128x16) standalone
+            # angles=-1 shafts without exit-margin or ledge-snag hazards must not warn on size alone.
+            p_tall_ok = pathlib.Path(td) / 'shaft_tall_ok.bsp'
+            _write_boxes_room_bsp(
+                p_tall_ok,
+                bounds=(0, 0, 0, 512, 384, 512),
+                solid_boxes=[(320, 0, 0, 512, 384, 224)],
+                spawns=[(96, 192, 24), (416, 192, 248)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '70'}],
+                submodel_boxes=[(192, 160, 0, 256, 224, 208)],
+            )
+            chk_tall_ok = vprofile.profile(str(p_tall_ok), map_json=False)['_check']
+            self.assertEqual(chk_tall_ok['push_warnings'], [])
+
+            p_flat_ok = pathlib.Path(td) / 'pad_wide_flat_ok.bsp'
+            _write_boxes_room_bsp(
+                p_flat_ok,
+                bounds=(0, 0, 0, 512, 384, 512),
+                solid_boxes=[(320, 0, 0, 512, 384, 128)],
+                spawns=[(96, 192, 24), (416, 192, 152)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '60'}],
+                submodel_boxes=[(160, 128, 0, 288, 256, 16)],
+            )
+            chk_flat_ok = vprofile.profile(str(p_flat_ok), map_json=False)['_check']
+            self.assertEqual(chk_flat_ok['push_warnings'], [])
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')

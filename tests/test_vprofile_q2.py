@@ -437,6 +437,182 @@ class TestVprofileQ2(unittest.TestCase):
                 with self.subTest(case=name):
                     self.assertNotEqual(_run(td, name, extra_world, speed), 'landed')
 
+    def test_q2_push_vertical_wall_narrow_lava_pool_does_not_snap_to_rim(self):
+        # CDEFG-241: Q2 (IBSP:38) push hitting a vertical wall above a narrow (<= 48u) sunk or
+        # raised lava/slime pool must report no_landing_floor instead of snapping onto the dry rim.
+        def _run(td, name, extra_world, speed=95):
+            ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '-400 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '420 0 216'},
+                {'classname': 'trigger_push', 'model': '*1', 'angles': '-45 360 0', 'speed': str(speed)},
+            ]
+            world = _room_shell(-512, -192, 0, 704, 192, 768) + extra_world
+            p = str(_write_q2_bsp(td, name, world, ents, submodels=[[_solid(-64, -32, 0, 0, 32, 16)]]))
+            return vprofile.build_floor_graph(p)['pad_specs'][0]['status']
+
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                ('q2_vwall_sunk48_lava.bsp', [
+                    _solid(384, -192, 0, 608, 192, 192),
+                    _solid(608, -192, 0, 656, 192, 176),
+                    _solid(656, -192, 0, 704, 192, 448),
+                    _solid(608, -192, 176, 656, 192, 192, contents=trace.CONTENTS_LAVA),
+                ]),
+                ('q2_vwall_raised32_lava.bsp', [
+                    _solid(384, -192, 0, 656, 192, 192),
+                    _solid(656, -192, 0, 704, 192, 448),
+                    _solid(624, -192, 192, 656, 192, 208, contents=trace.CONTENTS_LAVA),
+                ]),
+                ('q2_vwall_sunk48_slime.bsp', [
+                    _solid(384, -192, 0, 608, 192, 192),
+                    _solid(608, -192, 0, 656, 192, 176),
+                    _solid(656, -192, 0, 704, 192, 448),
+                    _solid(608, -192, 176, 656, 192, 192, contents=trace.CONTENTS_SLIME),
+                ]),
+            ]
+            for name, extra_world in cases:
+                with self.subTest(case=name):
+                    self.assertEqual(_run(td, name, extra_world), 'no_landing_floor')
+            # Control: dry floor at the foot of the vertical wall still drops down and lands
+            self.assertEqual(_run(td, 'q2_vwall_dry.bsp', [
+                _solid(384, -192, 0, 656, 192, 192),
+                _solid(656, -192, 0, 704, 192, 448),
+            ]), 'landed')
+
+    def test_q2_push_180_threshold_airborne_stepup_and_multi_offset_safety(self):
+        # CDEFG-229 & CDEFG-252 on Q2 (IBSP:38):
+        # 1. Shallow (-30, 0) @ 300 u/s floor vent (vz=150 <= 180) stays grounded and stops ~104..115u
+        # 2. Grounded straight-up lift at 180 u/s stays pinned; 190 u/s lifts
+        # 3. Level pitch=0 gap-crossing tunnel steps up <= 18u onto the far lip in Q2
+        # 4. Multi-offset check flags side eave clips and standalone shaft warnings fire on flush/tight shafts
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Shallow (-30, 0) @ 300 vent
+            p_vent = _write_q2_bsp(
+                td, 'q2_vent30.bsp', _room_shell(-128, -128, 0, 512, 128, 256),
+                [
+                    {'classname': 'worldspawn'},
+                    {'classname': 'info_player_deathmatch', 'origin': '-64 0 24'},
+                    {'classname': 'info_player_deathmatch', 'origin': '384 0 24'},
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-30 360 0', 'speed': '30'},
+                ],
+                submodels=[[_solid(0, -32, 0, 64, 32, 64)]],
+            )
+            sp_v = vprofile.build_floor_graph(str(p_vent))['pad_specs'][0]
+            self.assertEqual(sp_v['status'], 'landed')
+            self.assertGreaterEqual(sp_v['land_pos'][0], 90.0)
+            self.assertLessEqual(sp_v['land_pos'][0], 130.0)
+
+            # 2. 180 vs 190 vertical lift on floor
+            for spd, exp in (('18', 'no_landing_floor'), ('19', 'vertical_lift')):
+                p_v = _write_q2_bsp(
+                    td, f'q2_v180_{spd}.bsp',
+                    _room_shell(-256, -192, 0, 256, 192, 320) + [_solid(64, -192, 0, 256, 192, 64)],
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-128 0 24'},
+                        {'classname': 'info_player_deathmatch', 'origin': '160 0 88'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': spd},
+                    ],
+                    submodels=[[_solid(0, -32, 0, 64, 32, 64)]],
+                )
+                self.assertEqual(vprofile.build_floor_graph(str(p_v))['pad_specs'][0]['status'], exp, spd)
+
+            # 3. Level pitch=0 gap-crossing tunnels (64u, 96u, 192u) step up <= 18u onto the far lip in Q2
+            for gap_w, spd_k in ((64, '80'), (96, '60'), (192, '45')):
+                p_gap = _write_q2_bsp(
+                    td, f'q2_gap0_{gap_w}.bsp',
+                    _room_shell(-128, -96, 0, gap_w + 128, 96, 256) + [
+                        _solid(-128, -96, 0, 0, 96, 128),
+                        _solid(gap_w, -96, 0, gap_w + 128, 96, 128),
+                    ],
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-64 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': f'{gap_w + 64} 0 152'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '0 360 0', 'speed': spd_k},
+                    ],
+                    submodels=[[_solid(-32, -32, 128, gap_w, 32, 192)]],
+                )
+                sp_g = vprofile.build_floor_graph(str(p_gap))['pad_specs'][0]
+                self.assertEqual(sp_g['status'], 'landed', (gap_w, spd_k))
+                self.assertAlmostEqual(sp_g['land_pos'][2], 128.0, delta=1.0, msg=(gap_w, spd_k))
+
+            # 3b. Gap tunnels with a lower far ledge or shallow trench start on the near ledge
+            for lbl, far_z, trench_z, trig_x1, trig_z0, pitch, yaw in (
+                ('down16', 112, 0, 160, 112, 0, 360),
+                ('trench32', 128, 96, 160, 128, -5, 360),
+                ('trench32_z0_96_yaw0', 128, 96, 160, 96, -5, 0),
+                ('trench32_short112', 128, 96, 112, 128, -5, 360),
+            ):
+                solids_u = _room_shell(-128, -96, 0, 288, 96, 256) + [
+                    _solid(-128, -96, 0, 0, 96, 128),
+                    _solid(160, -96, 0, 288, 96, far_z),
+                ]
+                if trench_z:
+                    solids_u.append(_solid(0, -96, 0, 160, 96, trench_z))
+                p_u = _write_q2_bsp(
+                    td, f'q2_gap_{lbl}.bsp', solids_u,
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_deathmatch', 'origin': '-64 0 152'},
+                        {'classname': 'info_player_deathmatch', 'origin': f'224 0 {far_z + 24}'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': f'{pitch} {yaw} 0', 'speed': '45'},
+                    ],
+                    submodels=[[_solid(-32, -32, trig_z0, trig_x1, 32, 192)]],
+                )
+                sp_u = vprofile.build_floor_graph(str(p_u))['pad_specs'][0]
+                self.assertEqual(sp_u['status'], 'landed', lbl)
+                self.assertGreater(sp_u['land_pos'][0], 160.0, lbl)
+                self.assertAlmostEqual(sp_u['land_pos'][2], far_z, delta=1.0, msg=lbl)
+
+            # 4. Multi-offset eave clip on a 96x128 two-brush chain + standalone shaft warning
+            meta = {'triggers': [
+                {'classname': 'trigger_push', 'rect': [-48, -64, 48, 64], 'z0': 0, 'z1': 192,
+                 'keys': {'angles': '-90 0 0', 'speed': 55}},
+                {'classname': 'trigger_push', 'rect': [-48, -64, 48, 64], 'z0': 192, 'z1': 240,
+                 'keys': {'angles': '-35 360 0', 'speed': 45}, 'dest': [360, 0, 128], 'simulate': True},
+            ]}
+            mj = Path(td) / 'q2_chain_off.json'
+            mj.write_text(json.dumps(meta), encoding='utf-8')
+            p_clip = _write_q2_bsp(
+                td, 'q2_chain_clip.bsp',
+                _room_shell(-256, -192, 0, 384, 192, 448) + [
+                    _solid(160, -192, 0, 384, 192, 128),
+                    _solid(64, 32, 128, 160, 192, 320),
+                ],
+                [
+                    {'classname': 'worldspawn'},
+                    {'classname': 'info_player_deathmatch', 'origin': '-128 0 24'},
+                    {'classname': 'info_player_deathmatch', 'origin': '272 0 152'},
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '55'},
+                    {'classname': 'trigger_push', 'model': '*2', 'angles': '-35 360 0', 'speed': '45'},
+                ],
+                submodels=[[_solid(-48, -64, 0, 48, 64, 192)], [_solid(-48, -64, 192, 48, 64, 240)]],
+            )
+            chk_clip = vprofile.profile(str(p_clip), map_json=str(mj))['_check']
+            self.assertEqual(chk_clip['pad_misses'], [])
+            self.assertEqual(len(chk_clip['push_warnings']), 1)
+            self.assertEqual(chk_clip['push_warnings'][0]['kind'], 'off_center')
+            self.assertIn('off-center', chk_clip['push_warnings'][0]['reasons'][0])
+
+            p_warn = _write_q2_bsp(
+                td, 'q2_shaft_warn.bsp',
+                _room_shell(0, 0, 0, 512, 384, 240) + [_solid(256, 0, 0, 512, 384, 128)],
+                [
+                    {'classname': 'worldspawn'},
+                    {'classname': 'info_player_deathmatch', 'origin': '96 192 24'},
+                    {'classname': 'info_player_deathmatch', 'origin': '384 192 152'},
+                    {'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '55'},
+                ],
+                submodels=[[_solid(160, 128, 0, 256, 256, 176)]],
+            )
+            chk_warn = vprofile.profile(str(p_warn), map_json=False)['_check']
+            self.assertEqual(len(chk_warn['push_warnings']), 1)
+            joined = ' '.join(chk_warn['push_warnings'][0]['reasons'])
+            self.assertIn('exit margin', joined)
+            self.assertIn('snags walk-offs', joined)
+
     def test_q2_high_placed_item_drops_to_floor(self):
         # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.
         brushes = _room_shell(0, 0, 0, 384, 256, 320) + [

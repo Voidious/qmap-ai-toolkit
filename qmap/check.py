@@ -6255,6 +6255,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     push_default_speed = float(gspec.push_default_speed) if gspec is not None else 1000.0
     push_max_vel = float(gspec.max_velocity) if gspec is not None else 2000.0
     push_gravity = float(sp_gravity) if mode == 'sp' else (float(gspec.gravity) if gspec is not None else DEFAULT_SP_GRAVITY)
+    push_unground_vz = 180.0
+    push_friction = float(gspec.friction) if gspec is not None else (6.0 if is_q2 else 4.0)
+    push_stopspeed = float(gspec.stop_speed) if gspec is not None else 100.0
+    push_warnings = []
 
     def _parse_trigger_push_vel(keys):
         try:
@@ -6481,6 +6485,70 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 for t_ in range(steps_ + 1)
             )
 
+        def _push_in_hazard(px_, py_, pz_):
+            ci_, cj_ = int((px_ - XMIN) // C), int((py_ - YMIN) // C)
+            if not (0 <= ci_ < NX and 0 <= cj_ < NY):
+                return False
+            feet_ = pz_ - hull_z
+            return _hazard_band(ci_, cj_, feet_, feet_ + 4.0)
+
+        def _push_ground_z(px_, py_, pz_, probe_dn):
+            if _push_hull_solid(px_, py_, pz_) or not _push_hull_solid(px_, py_, pz_ - probe_dn):
+                return None
+            ci_, cj_ = int((px_ - XMIN) // C), int((py_ - YMIN) // C)
+            if not (0 <= ci_ < NX and 0 <= cj_ < NY):
+                return None
+            feet_ = pz_ - hull_z
+            # Steep buttress stand-in tops (normal.z < 0.7) are not standable ground.
+            if any(abs(ff_ - feet_) <= 2.0 for ff_ in push_fakes_by_col.get((ci_, cj_), ())):
+                return None
+            a_z, b_z = pz_ - probe_dn, pz_
+            for _ in range(8):
+                m_z = 0.5 * (a_z + b_z)
+                if _push_hull_solid(px_, py_, m_z):
+                    a_z = m_z
+                else:
+                    b_z = m_z
+            return b_z
+
+        def _push_try_step_up(px_, py_, pz_, nx_, ny_, nz_):
+            """Try an engine STEPSIZE (18u) step-up from (px_, py_, pz_) to (nx_, ny_, nz_)
+            (matching PM_GroundMove when grounded and Q2 PM_StepSlideMove when airborne)."""
+            if _push_hull_solid(px_, py_, pz_ + 0.1):
+                return None
+            # Find highest clear Z within step_h above pz_
+            up_z = pz_
+            for d_ in range(1, int(step_h) + 1):
+                if _push_hull_solid(px_, py_, pz_ + d_):
+                    break
+                up_z = pz_ + d_
+            if up_z <= pz_ + 0.1:
+                return None
+            if _push_hull_solid(nx_, ny_, up_z) or not _push_horiz_clear(px_, py_, nx_, ny_, up_z):
+                return None
+            # Settle down onto the floor surface at (nx_, ny_) within step_h below up_z
+            lo_z = up_z - float(step_h)
+            if not _push_hull_solid(nx_, ny_, lo_z):
+                return None
+            # Bisect floor surface between lo_z (solid) and up_z (clear)
+            a_z, b_z = lo_z, up_z
+            for _ in range(10):
+                m_z = 0.5 * (a_z + b_z)
+                if _push_hull_solid(nx_, ny_, m_z):
+                    a_z = m_z
+                else:
+                    b_z = m_z
+            settle_z = b_z
+            if settle_z <= nz_ + 0.1:
+                return None
+            if _push_in_hazard(nx_, ny_, settle_z):
+                return None
+            ci_, cj_ = int((nx_ - XMIN) // C), int((ny_ - YMIN) // C)
+            feet_s = settle_z - hull_z
+            if any(abs(ff_ - feet_s) <= 2.0 for ff_ in push_fakes_by_col.get((ci_, cj_), ())):
+                return None
+            return settle_z
+
         for bx0, by0, bz0, bx1, by1, bz1, v0, explicit in trig_pushes:
             src = _push_src_nodes(bx0, by0, bz0, bx1, by1, bz1)
             if not src:
@@ -6543,64 +6611,240 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     cands.sort()
                     start_xy = (cands[0][1], cands[0][2])
             if start_xy is None:
+                # Trigger overhangs a ledge edge by too little for a player to stand on the lower floor
+                # that set f_start: search higher source floors for the nearest clear start (checking
+                # the trigger center and local offsets first so overhanging launches stay centered).
+                alt_cands = []
+                for sf_ in sorted({f_ for _, _, f_ in src if f_ > f_start}):
+                    tz_ = float(sf_) + hull_z + 0.5
+                    if not _push_hull_solid(cx, cy, tz_):
+                        g_pri = 0 if _push_ground_z(cx, cy, tz_, 2.0) is not None else 1
+                        if g_pri == 0:
+                            f_start, start_xy, z_start = sf_, (cx, cy), tz_
+                            break
+                        alt_cands.append((g_pri, 0.0, sf_, cx, cy))
+                    for ox_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                        for oy_ in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                            tx_, ty_ = cx + ox_, cy + oy_
+                            if (bx0 - hull_half <= tx_ <= bx1 + hull_half
+                                    and by0 - hull_half <= ty_ <= by1 + hull_half
+                                    and not _push_hull_solid(tx_, ty_, tz_)):
+                                g_pri = 0 if _push_ground_z(tx_, ty_, tz_, 2.0) is not None else 1
+                                alt_cands.append((g_pri, round(math.hypot(tx_ - cx, ty_ - cy), 3), sf_, tx_, ty_))
+                if start_xy is None:
+                    for si_, sj_, sf_ in src:
+                        if sf_ <= f_start:
+                            continue
+                        tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                        tz_ = float(sf_) + hull_z + 0.5
+                        if not _push_hull_solid(tx_, ty_, tz_):
+                            g_pri = 0 if _push_ground_z(tx_, ty_, tz_, 2.0) is not None else 1
+                            alt_cands.append((g_pri, round(math.hypot(tx_ - cx, ty_ - cy), 3), sf_, tx_, ty_))
+                    if alt_cands:
+                        _, _, f_start, tx_, ty_ = min(alt_cands)
+                        start_xy = (tx_, ty_)
+                        z_start = float(f_start) + hull_z + 0.5
+            if start_xy is None:
                 continue
 
-            px, py, pz = start_xy[0], start_xy[1], z_start
-            vx, vy, vz = v0
-            land = None
-            max_pz = pz
-            moved_xy = False
-            for _ in range(600):
-                pv = _in_trig_push(px, py, pz)
-                if pv is not None:
-                    vx, vy, vz = pv
-                vz -= push_gravity * 0.01
-                nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz + vz * 0.01
-                if abs(vx) > 1e-3 or abs(vy) > 1e-3:
-                    moved_xy = True
-                if _push_hull_solid(nx_, ny_, nz_):
-                    vert_hit = _push_hull_solid(px, py, nz_)
-                    if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
-                        land = _push_land_near(nx_, ny_, pz)
+            def _upstream_ledge_start(min_f=None):
+                """Grounded upstream source cell at floor >= min_f (each at its own z), or None."""
+                hspd0 = math.hypot(v0[0], v0[1])
+                if hspd0 <= 1e-3:
+                    return None
+                floor_lo = bz0 - 16.0 if min_f is None else max(bz0 - 16.0, min_f)
+                ux_, uy_ = v0[0] / hspd0, v0[1] / hspd0
+                up_cands = []
+                for si_, sj_, sf_ in src:
+                    if sf_ < floor_lo:
+                        continue
+                    tx_, ty_ = XMIN + si_ * C + C / 2.0, YMIN + sj_ * C + C / 2.0
+                    tz_ = float(sf_) + hull_z + 0.5
+                    along = (tx_ - cx) * ux_ + (ty_ - cy) * uy_
+                    if (along >= -1.0 or _push_hull_solid(tx_, ty_, tz_)
+                            or _push_ground_z(tx_, ty_, tz_, 2.0) is None
+                            or _in_trig_push(tx_, ty_, tz_) is None
+                            or not _push_horiz_clear(tx_, ty_, cx, cy, tz_)):
+                        continue
+                    lat = round(abs((ty_ - cy) * ux_ - (tx_ - cx) * uy_), 3)
+                    up_cands.append((lat, -along, tx_, ty_, tz_))
+                return min(up_cands)[2:] if up_cands else None
+
+            starts = [(start_xy[0], start_xy[1], z_start)]
+            if _push_ground_z(start_xy[0], start_xy[1], z_start, 2.0) is None:
+                up_s = _upstream_ledge_start()
+                if up_s is not None:
+                    starts = [up_s]
+            elif v0[2] <= push_unground_vz:
+                up_s = _upstream_ledge_start(min_f=float(f_start) + step_h + 1e-3)
+                if up_s is not None:
+                    # Pinned on a trench floor under a gap tunnel: also try the ledge above it.
+                    starts.append(up_s)
+            first_land_res = None
+            for start_idx, start_pos in enumerate(starts):
+                px, py, pz = start_pos
+                vx, vy, vz = v0
+                land = None
+                max_pz = pz
+                moved_xy = False
+                was_airborne = False
+                push_ground_probe = 0.25 if is_q2 else 1.0
+                for tick_ in range(600):
+                    pv = _in_trig_push(px, py, pz)
+                    if pv is not None:
+                        vx, vy, vz = pv
+                    if _push_in_hazard(px, py, pz):
                         break
-                    if vert_hit:
+                    # CDEFG-229: QW/Q2 PM_CatagorizePosition — grounded player stays grounded unless
+                    # velocity[2] > 180; mid-air entries apply vz normally.
+                    probe_dn = 0.75 if tick_ == 0 else push_ground_probe
+                    g_z = (
+                        _push_ground_z(px, py, pz, probe_dn)
+                        if (vz <= push_unground_vz and not (was_airborne and vz < -1.0))
+                        else None
+                    )
+                    if g_z is not None:
+                        pz = g_z
                         vz = 0.0
-                        if not _push_hull_solid(nx_, ny_, pz):
+                        spd = math.hypot(vx, vy)
+                        if pv is None:
+                            if spd < 1.0:
+                                land = _push_land_near(px, py, pz)
+                                break
+                            ctrl = push_stopspeed if spd < push_stopspeed else spd
+                            new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                            if new_spd < 1.0:
+                                land = _push_land_near(px, py, pz)
+                                break
+                            scale = new_spd / spd
+                            vx *= scale
+                            vy *= scale
+                        elif spd >= 1.0:
+                            ctrl = push_stopspeed if spd < push_stopspeed else spd
+                            new_spd = max(0.0, spd - ctrl * push_friction * 0.01)
+                            scale = new_spd / spd
+                            vx *= scale
+                            vy *= scale
+                        if abs(vx) > 1e-3 or abs(vy) > 1e-3:
+                            moved_xy = True
+                        else:
+                            if pv is None:
+                                land = _push_land_near(px, py, pz)
+                            break
+                        nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz
+                        if _push_hull_solid(nx_, ny_, nz_):
+                            step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
+                            if step_z is not None:
+                                px, py, pz = nx_, ny_, step_z
+                                if pz > max_pz:
+                                    max_pz = pz
+                                continue
+                            if pv is not None:
+                                if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                elif not _push_hull_solid(px, ny_, pz):
+                                    vx = 0.0
+                                    py = ny_
+                                elif not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                else:
+                                    break
+                            else:
+                                land = _push_land_near(px, py, pz)
+                                break
+                        else:
                             px, py = nx_, ny_
+                        if pz > max_pz:
+                            max_pz = pz
+                        continue
+
+                    was_airborne = True
+                    vz -= push_gravity * 0.01
+                    nx_, ny_, nz_ = px + vx * 0.01, py + vy * 0.01, pz + vz * 0.01
+                    if abs(vx) > 1e-3 or abs(vy) > 1e-3:
+                        moved_xy = True
+                    if _push_hull_solid(nx_, ny_, nz_):
+                        vert_hit = _push_hull_solid(px, py, nz_)
+                        # Q2-only 18u airborne step-up (PM_StepSlideMove in pmove.c; never in Q1/QW).
+                        if is_q2 and (abs(vx) > 1e-3 or abs(vy) > 1e-3) and (
+                                not vert_hit or _push_hull_solid(nx_, ny_, pz)):
+                            step_z = _push_try_step_up(px, py, pz, nx_, ny_, nz_)
+                            if step_z is not None:
+                                px, py, pz = nx_, ny_, step_z
+                                if pz > max_pz:
+                                    max_pz = pz
+                                if vz < 0.0 and _in_trig_push(px, py, pz) is None:
+                                    land = _push_land_near(px, py, pz)
+                                    break
+                                continue
+                        if vert_hit and vz < 0.0 and _in_trig_push(nx_, ny_, nz_) is None:
+                            if _push_in_hazard(px, py, pz) or _push_in_hazard(px, py, nz_):
+                                break
+                            land = _push_land_near(px, py, pz)
+                            break
+                        if vert_hit:
+                            vz = 0.0
+                            if not _push_hull_solid(nx_, ny_, pz):
+                                px, py = nx_, ny_
+                            elif pv is not None:
+                                if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                elif not _push_hull_solid(px, ny_, pz):
+                                    vx = 0.0
+                                    py = ny_
+                                elif not _push_hull_solid(nx_, py, pz):
+                                    vy = 0.0
+                                    px = nx_
+                                else:
+                                    vx = vy = 0.0
                         elif pv is not None:
-                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, pz):
+                            if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
                                 vy = 0.0
-                                px = nx_
-                            elif not _push_hull_solid(px, ny_, pz):
+                                px, pz = nx_, nz_
+                            elif not _push_hull_solid(px, ny_, nz_):
                                 vx = 0.0
-                                py = ny_
-                            elif not _push_hull_solid(nx_, py, pz):
+                                py, pz = ny_, nz_
+                            elif not _push_hull_solid(nx_, py, nz_):
                                 vy = 0.0
-                                px = nx_
+                                px, pz = nx_, nz_
                             else:
                                 vx = vy = 0.0
-                    elif pv is not None:
-                        if abs(vx) >= abs(vy) and not _push_hull_solid(nx_, py, nz_):
-                            vy = 0.0
-                            px, pz = nx_, nz_
-                        elif not _push_hull_solid(px, ny_, nz_):
-                            vx = 0.0
-                            py, pz = ny_, nz_
-                        elif not _push_hull_solid(nx_, py, nz_):
-                            vy = 0.0
-                            px, pz = nx_, nz_
+                                pz = nz_
                         else:
+                            # Advance flush to the vertical wall before dropping down its face so
+                            # narrow hazard pools at the wall foot aren't bypassed by a coarse tick.
+                            lo_t, hi_t = 0.0, 1.0
+                            for _ in range(6):
+                                mt = 0.5 * (lo_t + hi_t)
+                                if _push_hull_solid(px + (nx_ - px) * mt, py + (ny_ - py) * mt, pz):
+                                    hi_t = mt
+                                else:
+                                    lo_t = mt
+                            wx_, wy_ = px + (nx_ - px) * lo_t, py + (ny_ - py) * lo_t
                             vx = vy = 0.0
-                            pz = nz_
-                    else:
-                        vx = vy = 0.0
-                        pz = nz_
+                            if not _push_hull_solid(wx_, wy_, nz_):
+                                px, py, pz = wx_, wy_, nz_
+                            else:
+                                px, py = wx_, wy_
+                        if pz > max_pz:
+                            max_pz = pz
+                        continue
+                    px, py, pz = nx_, ny_, nz_
                     if pz > max_pz:
                         max_pz = pz
-                    continue
-                px, py, pz = nx_, ny_, nz_
-                if pz > max_pz:
-                    max_pz = pz
+                if land is not None and land not in src_set:
+                    if (start_idx == 0 and len(starts) > 1
+                            and f_start < bz0 - 16.0 and land[2] <= f_start + step_h):
+                        first_land_res = (land, max_pz, moved_xy)
+                        continue
+                    if first_land_res is not None and land[2] <= f_start + step_h:
+                        land, max_pz, moved_xy = first_land_res
+                    break
+                if first_land_res is not None:
+                    land, max_pz, moved_xy = first_land_res
 
             if land is not None and land not in src_set:
                 for s in src:
@@ -6692,6 +6936,75 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     for s in src:
                         if s != rep:
                             _add_push_edge(s, rep)
+
+        # CDEFG-252: flag straight-up push_volumes within < 32u horizontally of an elevated drop-off
+        # ledge (z_ledge in (z0 + 48, z1]) where trigger_push_touch zeros horizontal velocity and
+        # snags walk-offs / mid-height drops. Angled pushes/redirects carry horizontal velocity and
+        # are skipped; a flush top deck (z_ledge == z1) directly topped by an angled redirect brush
+        # is also exempt while mid-height drop-offs (z_ledge < z1) still warn.
+        for bx0, by0, bz0, bx1, by1, bz1, v0, _explicit in trig_pushes:
+            if math.hypot(v0[0], v0[1]) > 1e-3 or v0[2] <= 0.0 or bz1 <= bz0 + 48.0:
+                continue
+            si0 = max(0, int(math.floor((bx0 - 32.0 - XMIN) / C)))
+            si1 = min(NX, int(math.ceil((bx1 + 32.0 - XMIN) / C)))
+            sj0 = max(0, int(math.floor((by0 - 32.0 - YMIN) / C)))
+            sj1 = min(NY, int(math.ceil((by1 + 32.0 - YMIN) / C)))
+            snag_zs = {}
+            for ci_ in range(si0, si1):
+                cx0_ = XMIN + ci_ * C
+                cx1_ = cx0_ + C
+                dx_e = max(0.0, bx0 - cx1_, cx0_ - bx1)
+                if dx_e >= 32.0 - 1e-6:
+                    continue
+                lx_ = cx0_ + C / 2.0
+                for cj_ in range(sj0, sj1):
+                    cy0_ = YMIN + cj_ * C
+                    cy1_ = cy0_ + C
+                    dy_e = max(0.0, by0 - cy1_, cy0_ - by1)
+                    dist_e = math.hypot(dx_e, dy_e)
+                    if dist_e >= 32.0 - 1e-6:
+                        continue
+                    ly_ = cy0_ + C / 2.0
+                    for lf_ in push_nodes_by_col.get((ci_, cj_), ()):
+                        if not (bz0 + 48.0 < lf_ <= bz1 + 1e-6):
+                            continue
+                        tx_ = (max(bx0 + hull_half, min(bx1 - hull_half, lx_))
+                               if (bx1 - bx0 >= 2.0 * hull_half) else (bx0 + bx1) / 2.0)
+                        ty_ = (max(by0 + hull_half, min(by1 - hull_half, ly_))
+                               if (by1 - by0 >= 2.0 * hull_half) else (by0 + by1) / 2.0)
+                        if abs(lf_ - bz1) <= 1e-6 and any(
+                            math.hypot(rv0_[0], rv0_[1]) > 1e-3
+                            and rz0_ <= bz1 + 16.0 and rz1_ > bz1 + 1e-3
+                            and rx0_ < tx_ + hull_half and rx1_ > tx_ - hull_half
+                            and ry0_ < ty_ + hull_half and ry1_ > ty_ - hull_half
+                            for rx0_, ry0_, rz0_, rx1_, ry1_, rz1_, rv0_, _ in trig_pushes
+                        ):
+                            continue
+                        ti_ = int((tx_ - XMIN) // C)
+                        tj_ = int((ty_ - YMIN) // C)
+                        if not (0 <= ti_ < NX and 0 <= tj_ < NY):
+                            continue
+                        # Verify shaft interior actually drops below z_ledge (true drop-off) and
+                        # no solid wall/railing separates the elevated ledge from the shaft.
+                        if not any(lo_ < lf_ - 1.0 and hi_ >= lf_ + head_h - 1e-4 for lo_, hi_ in PLAYER_AIR[ti_][tj_]):
+                            continue
+                        pz_l = float(lf_) + hull_z + 0.5
+                        if not _push_horiz_clear(lx_, ly_, tx_, ty_, pz_l):
+                            continue
+                        prev_d = snag_zs.get(lf_)
+                        if prev_d is None or dist_e < prev_d:
+                            snag_zs[lf_] = dist_e
+            if snag_zs:
+                zs_sorted = sorted(snag_zs)
+                min_d = min(snag_zs.values())
+                zs_str = ', '.join(f'{z_:g}' for z_ in zs_sorted)
+                push_warnings.append(
+                    f'straight-up push_volume ({bx0:g}, {by0:g})..({bx1:g}, {by1:g}) z={bz0:g}..{bz1:g} '
+                    f'is {min_d:g}u (< 32u) from elevated drop-off ledge(s) at z={zs_str} '
+                    f'(trigger_push_touch zeros horizontal velocity and snags walk-offs; '
+                    f'lower z1 below the ledge, set back >= 32u, top flush z1 with a redirect, '
+                    f'or use an angled jumppad())'
+                )
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
@@ -14148,6 +14461,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for msg in stair_warns:
             out('  - ' + msg)
 
+    if push_warnings:
+        out(f'PUSH VOLUME WARNINGS ({len(push_warnings)}):')
+        for msg in push_warnings:
+            out('  - ' + msg)
+
     rotunda_warns = list(d.get('rotunda_warnings') or [])
     if rotunda_warns:
         out(f'ROTUNDA WARNINGS ({len(rotunda_warns)}):')
@@ -14196,6 +14514,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
         stair_warnings=stair_warns,
+        push_warnings=push_warnings,
         rotunda_warnings=rotunda_warns,
         blockout_warnings=blockout_warns,
         env=dict(
