@@ -3173,27 +3173,37 @@ def trigger_counter(x, y, z, targetname, target=None, count=2, no_message=False,
 
 
 decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px[, freestanding]): non-solid panels
+DECAL_META = {}    # decals index -> optional dict(seamless=True)
 
 
-def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True, freestanding=False):
+def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True, freestanding=False, seamless=False):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
     r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
     brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
     width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
     the other team's banner). check.py verifies continuous solid wall backing behind one broad
-    face unless freestanding=True (for intentional mid-air hanging banners)."""
+    face unless freestanding=True (for intentional mid-air hanging banners). Set seamless=True
+    for repeating wall panels so texcheck.py skips panel-tile-fraction on this decal."""
     if not isinstance(freestanding, bool):
         raise ValueError(f'freestanding must be bool, got {freestanding!r}')
+    if not isinstance(seamless, bool):
+        raise ValueError(f'seamless must be bool, got {seamless!r}')
+    idx = len(decals)
     entry = (*r[:2], z0, *r[2:], z1, tex, tex_px, True) if freestanding else (*r[:2], z0, *r[2:], z1, tex, tex_px)
     decals.append(entry)
+    if seamless:
+        DECAL_META[idx] = {'seamless': True}
     if symmetric(sym):
         rr = rot(r)
+        sidx = len(decals)
         copy_entry = (
             (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px, True)
             if freestanding
             else (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px)
         )
         decals.append(copy_entry)
+        if seamless:
+            DECAL_META[sidx] = {'seamless': True}
 
 
 pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)

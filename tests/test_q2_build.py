@@ -263,7 +263,7 @@ class TestBuildShPlumbing(unittest.TestCase):
         env = os.environ.copy()
         for k in (
             'GAME', 'MODE', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP',
-            'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK',
+            'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK', 'TEXCHECK_FLAGS',
             'PAK', 'TEXSET', 'SKY',
         ):
             env.pop(k, None)
@@ -1367,6 +1367,141 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res_allow.returncode, 0, msg=f'stdout={res_allow.stdout!r}\nstderr={res_allow.stderr!r}')
             self.assertIn('dropped visible face(s)', res_allow.stderr)
+
+    def test_texcheck_flags_passthrough_q1_and_q2_without_glob_expansion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            map_dir = root / 'template' / 'q2smoke' / 'maps'
+            # Create decoy files matching wildcard globs to prove shell pathname expansion cannot occur
+            (map_dir / 'foo_bronze_bar.txt').write_text('decoy', encoding='utf-8')
+            (map_dir / 'fl_decoy.txt').write_text('decoy', encoding='utf-8')
+
+            # 1. Q2 branch forwards unquoted and quoted wildcard globs literally
+            res_q2 = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'PAK': '0',
+                    'TEXCHECK': '1',
+                    'TEXCHECK_FLAGS': "--seamless-texture *bronze* --panel-texture 'fl_*' --wall-dark-threshold 6 --strict",
+                },
+            )
+            self.assertEqual(res_q2.returncode, 0, msg=f'stdout={res_q2.stdout!r}\nstderr={res_q2.stderr!r}')
+            tc_q2 = [c for c in self._read_calls(log_file) if c[:2] == ['qmap', 'texcheck.py']]
+            self.assertEqual(len(tc_q2), 1, tc_q2)
+            self.assertEqual(
+                tc_q2[0],
+                [
+                    'qmap', 'texcheck.py', 'smoke.map', '--bsp', 'smoke.bsp',
+                    '--path', '..', '--report', 'smoke.texcheck.json',
+                    '--seamless-texture', '*bronze*', '--panel-texture', 'fl_*',
+                    '--wall-dark-threshold', '6', '--strict',
+                ],
+            )
+
+            # 2. Q1 branch forwards wildcard globs literally as well
+            log_file.unlink()
+            res_q1 = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q1',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'TEXCHECK': '1',
+                    'TEXCHECK_FLAGS': '--seamless-texture *bronze* --ignore wall-u-phase --strict',
+                },
+            )
+            self.assertEqual(res_q1.returncode, 0, msg=f'stdout={res_q1.stdout!r}\nstderr={res_q1.stderr!r}')
+            tc_q1 = [c for c in self._read_calls(log_file) if c[:2] == ['qmap', 'texcheck.py']]
+            self.assertEqual(len(tc_q1), 1, tc_q1)
+            self.assertEqual(
+                tc_q1[0],
+                [
+                    'qmap', 'texcheck.py', 'smoke.map', '--bsp', 'smoke.bsp',
+                    '--report', 'smoke.texcheck.json',
+                    '--seamless-texture', '*bronze*', '--ignore', 'wall-u-phase', '--strict',
+                ],
+            )
+
+            # 3. Whitespace-only TEXCHECK_FLAGS appends no empty arguments
+            log_file.unlink()
+            res_ws = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q1',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'TEXCHECK': '1',
+                    'TEXCHECK_FLAGS': '   ',
+                },
+            )
+            self.assertEqual(res_ws.returncode, 0, msg=f'stdout={res_ws.stdout!r}\nstderr={res_ws.stderr!r}')
+            tc_ws = [c for c in self._read_calls(log_file) if c[:2] == ['qmap', 'texcheck.py']]
+            self.assertEqual(
+                tc_ws[0],
+                ['qmap', 'texcheck.py', 'smoke.map', '--bsp', 'smoke.bsp', '--report', 'smoke.texcheck.json'],
+            )
+
+            # 4. Malformed quoting in TEXCHECK_FLAGS fails clearly
+            res_bad = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q1',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'TEXCHECK': '1',
+                    'TEXCHECK_FLAGS': "--seamless-texture '*unclosed",
+                },
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn('Invalid TEXCHECK_FLAGS', res_bad.stderr)
+
+            # 5. Setting TEXCHECK_FLAGS without TEXCHECK=1 prints a note and skips texcheck.py (Q1 & Q2)
+            for game_mode, extra_env, flags_val in (
+                ('q1', {'ERICW': tools_q1.as_posix()}, '--strict'),
+                ('q2', {'ERICW_Q2': tools_q2.as_posix(), 'PAK': '0', 'TEXCHECK': '0'}, '--seamless-texture *bronze*'),
+            ):
+                log_file.unlink()
+                res_ign = self._run_build(
+                    root,
+                    ['template/q2smoke/maps/smoke.map'],
+                    {
+                        'GAME': game_mode,
+                        'QMAP_CORE': qmap_dir.as_posix(),
+                        'VPROFILE': '0',
+                        'TEXCHECK_FLAGS': flags_val,
+                        **extra_env,
+                    },
+                )
+                self.assertEqual(res_ign.returncode, 0, msg=f'{game_mode}: stdout={res_ign.stdout!r}\nstderr={res_ign.stderr!r}')
+                self.assertEqual([c for c in self._read_calls(log_file) if c[:2] == ['qmap', 'texcheck.py']], [])
+                self.assertIn(f"note: ignoring TEXCHECK_FLAGS='{flags_val}'", res_ign.stderr)
+
+            # 6. Whitespace-only TEXCHECK_FLAGS without TEXCHECK=1 stays silent
+            log_file.unlink()
+            res_ws_ign = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q1',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                    'TEXCHECK_FLAGS': '   ',
+                },
+            )
+            self.assertEqual(res_ws_ign.returncode, 0, msg=f'stdout={res_ws_ign.stdout!r}\nstderr={res_ws_ign.stderr!r}')
+            self.assertNotIn('ignoring TEXCHECK_FLAGS', res_ws_ign.stderr)
 
 
 def _make_q2_bsp_with_clip_and_solid(path, *, magic=b'IBSP'):

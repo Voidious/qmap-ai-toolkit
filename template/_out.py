@@ -2950,6 +2950,9 @@ def dump_data(path=None):
                'stair_warnings': stair_warnings(),
                'rotunda_warnings': rotunda_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+    dmeta = {str(k): v for k, v in (DECAL_META.items() if 'DECAL_META' in globals() else ())}
+    if dmeta:
+        payload['decal_meta'] = dmeta
     lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
     if lmeta:
         payload['liquid_meta'] = lmeta
