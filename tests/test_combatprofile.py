@@ -836,6 +836,77 @@ class TestCombatProfile(unittest.TestCase):
         self.assertTrue(payload['settings']['instagib'])
         self.assertEqual(payload['instagib']['cross_arena_count'], ig_open['cross_arena_count'])
 
+    def test_diff_ref_auto_uses_single_consistent_pool(self):
+        # Simulate crossing the --ref auto cutoff between builds (q2dm1 -> q2duel8 from q2_refs.json):
+        # q2dm1 has 0 warnings against q2dm, but exceeds q2duel bands/hotspots.
+        # Grading both builds against the newer build's pool (q2duel) keeps warning counts comparable.
+        q2_doc = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8'))
+        by_map = {m['map']: m for m in q2_doc['maps']}
+        m_dm1 = by_map['q2dm1']
+        m_duel8 = by_map['q2duel8']
+
+        def _fake_profile(entry, pool):
+            metrics = entry['combat']['metrics']
+            hs = entry['combat']['hotspots']
+            kbs = [dict(
+                center=[0, 0, 0], area_k=hs['kb_area_k'],
+                max_overlooked_by_area_k=hs['kb_overlooked_k'],
+                max_overlooked_by=0.2, mean_disengage_s=0.5, max_disengage_s=1.0,
+                dominant_overlooker=None,
+            )] if hs['kb_area_k'] > 0 else []
+            pcs = [dict(
+                center=[0, 0, 0], area_k=10.0,
+                max_overlooks_area_k=hs['pc_overlooks_k'],
+                max_overlooks=hs['pc_overlooks_share'],
+                mean_overlooked_by=0.0,
+            )] if hs['pc_overlooks_k'] > 0 else []
+            verdicts, warnings = cp._grade_against_ref(metrics, kbs, pcs, pool)
+            return dict(
+                map=entry['map'], game='q2', ref=pool, ref_auto=True, ref_calibrated=True,
+                floor_area_k=entry['verticality']['floor_area_k'],
+                spawns=entry['verticality']['spawns'],
+                metrics=metrics, verdicts=verdicts, warnings=warnings,
+                killboxes=kbs, perches=pcs,
+            )
+
+        b1_dm = _fake_profile(m_dm1, 'q2dm')
+        b2_duel = _fake_profile(m_duel8, 'q2duel')
+        self.assertEqual(len(b1_dm['warnings']), 0)
+        self.assertEqual(len(b2_duel['warnings']), 0)
+
+        diff = cp.compare_profiles(b1_dm, b2_duel, ref='auto')
+        self.assertEqual(diff['ref'], 'q2duel')
+        self.assertGreater(diff['before_warnings'], 0)
+        self.assertEqual(diff['after_warnings'], 0)
+        self.assertTrue(all('vs q2duel ref' in w['message'] or w['metric'] in ('killbox', 'oppressive-perch')
+                            for w in diff['before']['warnings']))
+
+        # CLI --diff --ref auto must pass the newer build's resolved ref when profiling the older build
+        from unittest import mock
+        b1 = self.dir / 'diff_auto_b1.bsp'
+        b2 = self.dir / 'diff_auto_b2.bsp'
+        _write_synthetic_arena_bsp(b1, with_balcony=True, cover_box=None)
+        _write_synthetic_arena_bsp(b2, with_balcony=True, cover_box=(240.0, 0.0, 0.0, 272.0, 384.0, 320.0))
+
+        seen_refs = []
+        orig_profile = cp.combat_profile
+
+        def _spy_profile(path, **kwargs):
+            seen_refs.append((pathlib.Path(path).name, kwargs.get('ref')))
+            res = orig_profile(path, **kwargs)
+            if pathlib.Path(path).name == 'diff_auto_b2.bsp' and kwargs.get('ref') == 'auto':
+                res = orig_profile(path, **{**kwargs, 'ref': 'large'})
+            return res
+
+        out_json = self.dir / 'diff_auto.json'
+        buf = io.StringIO()
+        with mock.patch.object(cp, 'combat_profile', side_effect=_spy_profile), redirect_stdout(buf):
+            rc = cp.main(['--diff', str(b1), str(b2), '--ref', 'auto', '--json', str(out_json)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen_refs, [('diff_auto_b2.bsp', 'auto'), ('diff_auto_b1.bsp', 'large')])
+        payload = json.loads(out_json.read_text(encoding='utf-8'))
+        self.assertEqual(payload['ref'], 'large')
+
 
 if __name__ == '__main__':
     unittest.main()

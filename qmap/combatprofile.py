@@ -1121,6 +1121,57 @@ def classify_metric(value, spec):
     return 'ok'
 
 
+def _grade_against_ref(metrics, killboxes, perches, resolved_ref):
+    """Grade summary metrics and top hotspots against a resolved reference pool."""
+    ref_table, _ = get_reference_table(resolved_ref)
+    verdicts = {
+        k: classify_metric(metrics[k], spec)
+        for k, spec in ref_table.items()
+        if k in metrics
+    }
+    warnings = []
+    for k, v in verdicts.items():
+        if v in ('HIGH', 'EXTREME'):
+            lo, hi, ext, _way, desc = ref_table[k]
+            warnings.append(dict(
+                severity=v.lower(),
+                metric=k,
+                value=metrics[k],
+                healthy_band=[lo, hi],
+                extreme_bound=ext,
+                message=f"{k}={metrics[k]} ({v} vs {resolved_ref} ref {lo}..{hi}): {desc}",
+            ))
+    hs_ceil = HOTSPOT_CEILINGS[resolved_ref]
+    if killboxes:
+        kb = killboxes[0]
+        if (verdicts.get('killbox_share') in ('HIGH', 'EXTREME')
+                or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
+                or kb['area_k'] > hs_ceil['kb_area_k']):
+            warnings.append(dict(
+                severity='high',
+                metric='killbox',
+                value=kb['max_overlooked_by_area_k'],
+                message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
+                         f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
+                         f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
+                         + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
+            ))
+    if perches:
+        pc = perches[0]
+        if (verdicts.get('perch_share') in ('HIGH', 'EXTREME')
+                or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
+                or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
+            warnings.append(dict(
+                severity='high',
+                metric='oppressive-perch',
+                value=pc['max_overlooks_area_k'],
+                message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
+                         f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
+                         f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
+            ))
+    return verdicts, warnings
+
+
 def _parse_origin_vec(ent):
     raw = ent.get('origin')
     if not raw:
@@ -1616,51 +1667,7 @@ def combat_profile(path, name=None, *,
     if eff_shelter_max_sl > 0.0:
         metrics['rail_sightline_share'] = round(float((max_sl_3d >= eff_shelter_max_sl).mean()), 3)
 
-    verdicts = {
-        k: classify_metric(metrics[k], spec)
-        for k, spec in ref_table.items()
-        if k in metrics
-    }
-    warnings = []
-    for k, v in verdicts.items():
-        if v in ('HIGH', 'EXTREME'):
-            lo, hi, ext, _way, desc = ref_table[k]
-            warnings.append(dict(
-                severity=v.lower(),
-                metric=k,
-                value=metrics[k],
-                healthy_band=[lo, hi],
-                extreme_bound=ext,
-                message=f"{k}={metrics[k]} ({v} vs {resolved_ref} ref {lo}..{hi}): {desc}",
-            ))
-    hs_ceil = HOTSPOT_CEILINGS[resolved_ref]
-    if killboxes:
-        kb = killboxes[0]
-        if (verdicts.get('killbox_share') in ('HIGH', 'EXTREME')
-                or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
-                or kb['area_k'] > hs_ceil['kb_area_k']):
-            warnings.append(dict(
-                severity='high',
-                metric='killbox',
-                value=kb['max_overlooked_by_area_k'],
-                message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
-                         f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
-                         f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
-                         + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
-            ))
-    if perches:
-        pc = perches[0]
-        if (verdicts.get('perch_share') in ('HIGH', 'EXTREME')
-                or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
-                or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
-            warnings.append(dict(
-                severity='high',
-                metric='oppressive-perch',
-                value=pc['max_overlooks_area_k'],
-                message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
-                         f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
-                         f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
-            ))
+    verdicts, warnings = _grade_against_ref(metrics, killboxes, perches, resolved_ref)
 
     elapsed = time.perf_counter() - t0
     instagib_report = (
@@ -1798,6 +1805,19 @@ def compare_profiles(before, after, ref=None):
                 trend = 'tighter' if safer else 'looser'
         deltas[k] = dict(before=v1, after=v2, delta=diff, pct=pct, trend=trend)
 
+    if before.get('ref') == ref_name and 'verdicts' in before and 'warnings' in before:
+        b_verdicts, b_warnings = before['verdicts'], before['warnings']
+    else:
+        b_verdicts, b_warnings = _grade_against_ref(
+            m1, before.get('killboxes', ()), before.get('perches', ()), ref_name
+        )
+    if after.get('ref') == ref_name and 'verdicts' in after and 'warnings' in after:
+        a_verdicts, a_warnings = after['verdicts'], after['warnings']
+    else:
+        a_verdicts, a_warnings = _grade_against_ref(
+            m2, after.get('killboxes', ()), after.get('perches', ()), ref_name
+        )
+
     return dict(
         game=g_after,
         ref_calibrated=ref_calibrated,
@@ -1805,16 +1825,16 @@ def compare_profiles(before, after, ref=None):
         after_map=after['map'],
         ref=ref_name,
         deltas=deltas,
-        before_warnings=len(before['warnings']),
-        after_warnings=len(after['warnings']),
+        before_warnings=len(b_warnings),
+        after_warnings=len(a_warnings),
         before_killboxes=len(before['killboxes']),
         after_killboxes=len(after['killboxes']),
         before_perches=len(before['perches']),
         after_perches=len(after['perches']),
         before=dict(map=before['map'], game=g_before, floor_area_k=before['floor_area_k'],
-                    metrics=m1, verdicts=before['verdicts'], warnings=before['warnings']),
+                    metrics=m1, verdicts=b_verdicts, warnings=b_warnings),
         after=dict(map=after['map'], game=g_after, floor_area_k=after['floor_area_k'],
-                   metrics=m2, verdicts=after['verdicts'], warnings=after['warnings']),
+                   metrics=m2, verdicts=a_verdicts, warnings=a_warnings),
     )
 
 
@@ -2354,9 +2374,10 @@ def main(argv=None):
                 p1, p2 = args.maps[0], args.diff[0]
             else:
                 ap.error('--diff requires exactly two BSP paths (e.g. --diff b1.bsp b2.bsp or b1.bsp --diff b2.bsp)')
-            b1 = combat_profile(p1, **common)
+            # Grade both builds against one pool: with --ref auto, use the newer build's pool for both
             b2 = combat_profile(p2, **common)
-            diff = compare_profiles(b1, b2, ref=args.ref)
+            b1 = combat_profile(p1, **{**common, 'ref': b2['ref']})
+            diff = compare_profiles(b1, b2, ref=b2['ref'])
             if args.png_out or args.png_dir:
                 out_png = args.png_out or os.path.join(args.png_dir, f"{b1['map']}_vs_{b2['map']}.diff.png")
                 os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
