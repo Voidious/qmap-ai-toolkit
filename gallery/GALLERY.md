@@ -120,10 +120,10 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 |---|---:|---|---:|---:|---:|---:|---:|---|---|
 | **ctf2m1** (McKinley Station) | 3009 (5219) | 5.76 / 0.34 / 0.34 | 208 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
 | **ctf1** (McKinley Base) | 2628 (5417) | 5.91 / 0.32 / 0.31 | 329 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
-| **ctf5** (Da Ancient War Grounds) | 2440 (4566) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 11.6s (1.64×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
+| **ctf5** (Da Ancient War Grounds) | 2439 (4566) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 11.7s (1.63×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
 | **ctf2m3** (Spill the Blood) | 2056 (4548) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
 | **ctf8** (Strongbox) | 1825 (3426) | 3.00 / 0.54 / 0.15 | 120 | 4264u (13.3s) | 1 (2 spatial) | 11.0s (1.21×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1565 (2483) | 6.03 / 0.42 / 0.35 | 346 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf3** (DySpHoRiA) | 1586 (2499) | 6.03 / 0.42 / 0.35 | 313 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
 | **ctf4** (Forgotten Mines) | 2505 (4884) | 5.75 / 0.37 / 0.13 | 226 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
 | **ctf6** (Vertigo) | 2699 (6026) | 8.46 / 0.27 / 0.30 | 225 | 7121 / 4982u | 1 | 18.5 / 12.7s (1.21×) | 1 | Yes / Yes | `1.43×` one-way asymmetry (`3.17×` winding maze around close `1572u` flags) |
 | **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
@@ -135,7 +135,7 @@ linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), whi
 walk, `1.0 / 1.14 / 1.43×` hook). That is a strong reference point, not the only valid CTF shape —
 contested central arenas with baffled flank bypasses and mid cross-links, two-route vertical splits,
 and horseshoe layouts like `ctf2m3` all play well. Full-scale playable classics (`ctf1`, `ctf5`,
-`ctf2m1`) cluster at **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~11.6–16.7 s
+`ctf2m1`) cluster at **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~11.7–16.7 s
 `ctfprofile.py` hook model time** (`1.1–1.6×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch
 model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 189–329`), while
 horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well at `eff_levels`
