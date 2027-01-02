@@ -2947,7 +2947,7 @@ class TestVprofilePassageWidth(unittest.TestCase):
         q2_doc = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8'))
         q2_by_map = {m['map']: m['verticality'] for m in q2_doc['maps']}
 
-        self.assertEqual(vprofile.AUTO_REF_Q2DM_TRAVEL, 1500)
+        self.assertEqual(vprofile.AUTO_REF_Q2DM_TRAVEL, 1400)
         self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, None), 'duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, None), 'q2duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, 'auto'), 'q2duel')
@@ -2956,15 +2956,40 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 1800}, 'q2duel'), 'q2duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 800}, 'q2dm'), 'q2dm')
 
+        # CDEFG-258: Q2 --ref auto routes multi-player TDM/RA2/DM layouts (e.g. q2rdm2, q2_pendulum)
+        # to q2dm via travel + area + spawn capacity while keeping all 9 q2duel maps on q2duel.
+        self.assertEqual(
+            vprofile.resolve_ref({'game': 'q2', 'travel_median': 1108, 'floor_area_k': 2024, 'spawns': 11}, 'auto'),
+            'q2dm',
+        )
+        self.assertEqual(
+            vprofile.resolve_ref({'game': 'q2', 'travel_median': 1314, 'floor_area_k': 2501, 'spawns': 13}, 'auto'),
+            'q2dm',
+        )
+        self.assertEqual(
+            vprofile.resolve_ref({'game': 'q2', 'travel_median': 1200, 'floor_area_k': 2100, 'spawns': 9}, 'auto'),
+            'q2dm',
+        )
+        self.assertEqual(
+            vprofile.resolve_ref({'game': 'q2', 'travel_median': 1395, 'floor_area_k': 1855, 'spawns': 9}, 'auto'),
+            'q2duel',
+        )
+        self.assertEqual(
+            vprofile.resolve_ref({'game': 'q2', 'travel_median': 1301, 'floor_area_k': 2664, 'spawns': 6}, 'auto'),
+            'q2duel',
+        )
+
         # All 12 Q2 reference maps grade clean under ref='auto' (no false LOW/HIGH flags on
         # larger duel maps like q2duel4/q2duel6/q2duel8), with every q2duel map routing to q2duel
-        # and q2dm1 routing to q2dm.
+        # and q2dm1/q2rdm2 routing to q2dm.
         for entry in q2_doc['maps']:
             name = entry['map']
             row = entry['verticality']
             resolved = vprofile.resolve_ref(row, 'auto')
             if entry['pool'] == 'q2duel':
                 self.assertEqual(resolved, 'q2duel', f'{name} should auto-select q2duel')
+            if name in ('q2dm1', 'q2rdm2'):
+                self.assertEqual(resolved, 'q2dm', f'{name} should auto-select q2dm')
             buf_auto = io.StringIO()
             with contextlib.redirect_stdout(buf_auto):
                 vprofile.targets(row, ref='auto')
@@ -3022,6 +3047,82 @@ class TestVprofilePassageWidth(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
+
+    def test_travel_estimator_spatial_stability_and_rj_paired_consistency(self):
+        # CDEFG-240: removing a handful of edge cells or reindexing the node list must not
+        # reshuffle sources or cause a large jump in travel_median / travel_p90, and paired
+        # RJ travel must stay consistent and report travel_pairs_unlocked_share.
+        nx, ny = 50, 20  # 1,000 floor cells (> source_cap=120 to exercise spatial bucketing)
+        nodes = [(i, j, 0.0) for i in range(nx) for j in range(ny)]
+        idx_of = {(i, j): k for k, (i, j, _) in enumerate(nodes)}
+        adj = {k: [] for k in range(len(nodes))}
+        d8 = (
+            (1, 0, 16.0), (-1, 0, 16.0), (0, 1, 16.0), (0, -1, 16.0),
+            (1, 1, 16.0 * (2.0 ** 0.5)), (1, -1, 16.0 * (2.0 ** 0.5)),
+            (-1, 1, 16.0 * (2.0 ** 0.5)), (-1, -1, 16.0 * (2.0 ** 0.5)),
+        )
+        for i in range(nx):
+            for j in range(ny):
+                u = idx_of[(i, j)]
+                for di, dj, c in d8:
+                    v = idx_of.get((i + di, j + dj))
+                    if v is not None:
+                        adj[u].append((v, c, 'walk'))
+
+        all_ids = list(range(len(nodes)))
+        base = vprofile.estimate_travel_stats(adj, nodes, 0.0, 0.0, 16.0, all_ids, source_cap=120)
+        exact = vprofile.estimate_travel_stats(adj, nodes, 0.0, 0.0, 16.0, all_ids, source_cap=len(nodes))
+        self.assertTrue(base['has_pairs'])
+        self.assertLessEqual(abs(base['travel_median'] - exact['travel_median']), 16.0)
+        self.assertLessEqual(abs(base['travel_p90'] - exact['travel_p90']), 24.0)
+
+        # Removing 6 edge cells at i=0 must barely move travel_median / travel_p90
+        dropped = {idx_of[(0, j)] for j in range(6)}
+        kept_ids = [u for u in all_ids if u not in dropped]
+        adj_pert = {
+            u: [(v, c, k) for v, c, k in es if v not in dropped]
+            for u, es in adj.items() if u not in dropped
+        }
+        pert = vprofile.estimate_travel_stats(
+            adj_pert, nodes, 0.0, 0.0, 16.0, kept_ids, source_cap=120, n_nodes=len(nodes),
+        )
+        self.assertLessEqual(abs(pert['travel_median'] - base['travel_median']), 12.0)
+        self.assertLessEqual(abs(pert['travel_p90'] - base['travel_p90']), 16.0)
+
+        # Reversing node order (index permutation) must yield identical travel metrics
+        perm = list(reversed(range(len(nodes))))
+        inv_perm = {old: new for new, old in enumerate(perm)}
+        nodes_perm = [nodes[old] for old in perm]
+        adj_perm = {
+            inv_perm[u]: [(inv_perm[v], c, k) for v, c, k in es]
+            for u, es in adj.items()
+        }
+        reindexed = vprofile.estimate_travel_stats(
+            adj_perm, nodes_perm, 0.0, 0.0, 16.0, list(range(len(nodes_perm))), source_cap=120,
+        )
+        self.assertAlmostEqual(reindexed['travel_median'], base['travel_median'], places=4)
+        self.assertAlmostEqual(reindexed['travel_p90'], base['travel_p90'], places=4)
+
+        # Paired RJ shortcut + unlocked one-way direction: RJ shortens paired median and
+        # reports unlocked share cleanly in (0, 1).
+        adj_oneway = {u: list(es) for u, es in adj.items()}
+        # Block walk from east half (i>=25) back to west half (i<25), keep west->east
+        for j in range(ny):
+            u_east = idx_of[(25, j)]
+            adj_oneway[u_east] = [(v, c, k) for v, c, k in adj_oneway[u_east] if nodes[v][0] >= 25]
+        adj_rj = {u: list(es) for u, es in adj_oneway.items()}
+        # Add RJ return bridge and shortcut across the room
+        for j in range(ny):
+            adj_rj[idx_of[(25, j)]].append((idx_of[(24, j)], 32.0, 'rj'))
+        adj_rj[idx_of[(5, 10)]].append((idx_of[(45, 10)], 64.0, 'rj'))
+        adj_rj[idx_of[(45, 10)]].append((idx_of[(5, 10)], 64.0, 'rj'))
+        rj_res = vprofile.estimate_travel_stats(
+            adj_oneway, nodes, 0.0, 0.0, 16.0, all_ids, adj_rj=adj_rj, source_cap=120,
+        )
+        self.assertLess(rj_res['rj_travel_median'], rj_res['travel_median'])
+        self.assertGreater(rj_res['travel_pairs_unlocked'], 0)
+        self.assertGreater(rj_res['travel_pairs_unlocked_share'], 0.20)
+        self.assertLess(rj_res['travel_pairs_unlocked_share'], 0.30)
 
     def test_reference_tables_match_profile_jsons_min_max(self):
         import contextlib

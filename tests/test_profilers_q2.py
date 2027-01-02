@@ -359,8 +359,8 @@ class TestCombatProfileQ2(unittest.TestCase):
         qw_m = combatprofile.combat_model(games.QW)
         q2_m = combatprofile.combat_model(games.Q2)
         self.assertTrue(qw_m['calibrated'])
-        self.assertFalse(q2_m['calibrated'])
-        self.assertEqual(q2_m['slow_zone_disengage_s'], 1.5)
+        self.assertTrue(q2_m['calibrated'])
+        self.assertIsNone(q2_m['slow_zone_disengage_s'])
         self.assertEqual(qw_m['walk_speed'], games.QW.max_speed)
         self.assertEqual(qw_m['overlook_range'], 1200.0)
         self.assertEqual(qw_m['shelter_max_sightline'], 0.0)
@@ -429,15 +429,31 @@ class TestCombatProfileQ2(unittest.TestCase):
             txt = buf.getvalue()
             self.assertTrue(txt.startswith('game: q2\n'), txt[:120])
             self.assertIn('rail 100 dmg hitscan', txt)
-            self.assertIn('uncalibrated defaults:', txt)
-            self.assertIn('not calibrated yet', txt)
+            self.assertIn('ref: nine Q2 duel reference maps', txt)
+            self.assertIn('calibrated defaults:', txt)
+            self.assertNotIn('not calibrated yet', txt)
             payload = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(payload['game'], 'q2')
-            self.assertFalse(payload['ref_calibrated'])
-            self.assertEqual(payload['verdicts'], {})
+            self.assertEqual(payload['ref'], 'q2duel')
+            self.assertTrue(payload['ref_calibrated'])
+            self.assertIn('sightline_3d_p90', payload['verdicts'])
+            self.assertIn('rail_sightline_share', payload['verdicts'])
             self.assertGreater(payload['metrics']['overlooked_share'], 0.0)
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.read_bytes().startswith(b'\x89PNG'))
+
+            # Explicit --ref q2dm & --ref auto on Q2
+            q2dm_buf = io.StringIO()
+            with redirect_stdout(q2dm_buf):
+                rc = combatprofile.main([str(b1), '--ref', 'q2dm'])
+            self.assertEqual(rc, 0)
+            self.assertIn('ref: three Q2 DM/TDM reference maps', q2dm_buf.getvalue())
+
+            q2auto_buf = io.StringIO()
+            with redirect_stdout(q2auto_buf):
+                rc = combatprofile.main([str(b1), '--ref', 'auto'])
+            self.assertEqual(rc, 0)
+            self.assertIn('auto-selected --ref q2duel', q2auto_buf.getvalue())
 
             # CLI overrides for --exposure-cut-ratio and --shelter-max-sightline
             override_json = Path(td) / 'combat_q2_override.json'
@@ -450,13 +466,15 @@ class TestCombatProfileQ2(unittest.TestCase):
             self.assertEqual(rc, 0)
             otxt = obuf.getvalue()
             self.assertIn('custom settings:', otxt)
-            self.assertNotIn('uncalibrated defaults:', otxt)
+            self.assertNotIn('calibrated defaults:', otxt)
             self.assertIn('(no sightline cap)', otxt)
             self.assertNotIn('sl < 0u', otxt)
             opayload = json.loads(override_json.read_text(encoding='utf-8'))
+            self.assertTrue(opayload['ref_calibrated'])
             self.assertAlmostEqual(opayload['settings']['exposure_cut_ratio'], 0.45)
             self.assertAlmostEqual(opayload['settings']['shelter_max_sightline'], 0.0)
             self.assertNotIn('rail_sightline_share', opayload['metrics'])
+            self.assertNotIn('rail_sightline_share', opayload['verdicts'])
 
             # --diff between open Q2 build and func_wall-baffled Q2 build
             diff_json = Path(td) / 'combat_diff.json'
@@ -470,11 +488,14 @@ class TestCombatProfileQ2(unittest.TestCase):
             self.assertEqual(rc, 0)
             dtxt = dbuf.getvalue()
             self.assertTrue(dtxt.startswith('game: q2\n'), dtxt[:120])
-            self.assertIn('combat diff: q2_open -> q2_baffled', dtxt)
+            self.assertIn('combat diff: q2_open -> q2_baffled (ref: nine Q2 duel reference maps):', dtxt)
             diff_payload = json.loads(diff_json.read_text(encoding='utf-8'))
             self.assertEqual(diff_payload['game'], 'q2')
-            # func_wall baffle must cut exposure_p90 on the Q2 BSP38
+            self.assertEqual(diff_payload['ref'], 'q2duel')
+            self.assertTrue(diff_payload['ref_calibrated'])
+            # func_wall baffle must cut exposure_p90 on the Q2 BSP38 and grade as improved
             self.assertLess(diff_payload['deltas']['exposure_p90']['delta'], 0.0)
+            self.assertEqual(diff_payload['deltas']['exposure_p90']['trend'], 'improved')
             if HAS_MATPLOTLIB:
                 self.assertTrue(diff_png.read_bytes().startswith(b'\x89PNG'))
 

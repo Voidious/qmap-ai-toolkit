@@ -118,6 +118,61 @@ class TestCombatReferenceDataset(unittest.TestCase):
                 f'all hotspot ceiling {hkey}',
             )
 
+    @unittest.skipUnless(HAS_NUMBA, 'numba required to import combatprofile reference tables')
+    def test_q2_reference_tables_match_q2_refs_json_min_max(self):
+        p = REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json'
+        doc = json.loads(p.read_text(encoding='utf-8'))
+        rows = doc['maps']
+        for pool, table in (('q2duel', cp.REFERENCE_Q2DUEL), ('q2dm', cp.REFERENCE_Q2DM)):
+            pool_rows = [r for r in rows if r['pool'] == pool]
+            self.assertTrue(pool_rows, f'missing {pool} rows in q2_refs.json')
+            for metric, spec in table.items():
+                lo, hi = spec[0], spec[1]
+                vals = [r['combat']['metrics'][metric] for r in pool_rows]
+                self.assertEqual(lo, min(vals), f'{pool} {metric} healthy_lo mismatch vs q2_refs.json')
+                self.assertEqual(hi, max(vals), f'{pool} {metric} healthy_hi mismatch vs q2_refs.json')
+            ceil = cp.HOTSPOT_CEILINGS[pool]
+            for hkey, cval in ceil.items():
+                hvals = [r['combat']['hotspots'][hkey] for r in pool_rows]
+                self.assertEqual(cval, max(hvals), f'{pool} hotspot ceiling {hkey} mismatch vs q2_refs.json')
+            for row in pool_rows:
+                for metric, spec in table.items():
+                    self.assertEqual(
+                        cp.classify_metric(row['combat']['metrics'][metric], spec),
+                        'ok',
+                        f"{row['map']} failed {pool} ref on {metric}={row['combat']['metrics'][metric]} vs {spec[:2]}",
+                    )
+                for hkey, cval in ceil.items():
+                    self.assertLessEqual(
+                        row['combat']['hotspots'][hkey],
+                        cval,
+                        f"{row['map']} exceeded {pool} hotspot ceiling on {hkey}",
+                    )
+
+        for metric, spec in cp.REFERENCE_Q2ALL.items():
+            d_spec = cp.REFERENCE_Q2DUEL[metric]
+            m_spec = cp.REFERENCE_Q2DM[metric]
+            self.assertEqual(spec[0], min(d_spec[0], m_spec[0]), f'q2all {metric} lo')
+            self.assertEqual(spec[1], max(d_spec[1], m_spec[1]), f'q2all {metric} hi')
+
+        for hkey, cval in cp.HOTSPOT_CEILINGS['q2all'].items():
+            self.assertEqual(
+                cval,
+                max(cp.HOTSPOT_CEILINGS['q2duel'][hkey], cp.HOTSPOT_CEILINGS['q2dm'][hkey]),
+                f'q2all hotspot ceiling {hkey}',
+            )
+
+        # resolve_ref defaults and auto selection across QW and Q2
+        self.assertEqual(cp.resolve_ref({'game': 'qw', 'floor_area_k': 1400}, None), 'duel')
+        self.assertEqual(cp.resolve_ref({'game': 'qw', 'floor_area_k': 1400}, 'auto'), 'duel')
+        self.assertEqual(cp.resolve_ref({'game': 'qw', 'floor_area_k': 2200}, 'auto'), 'large')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 1300, 'spawns': 7}, None), 'q2duel')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 1855, 'spawns': 9}, 'auto'), 'q2duel')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 2664, 'spawns': 6}, 'auto'), 'q2duel')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 2024, 'spawns': 11}, 'auto'), 'q2dm')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 2501, 'spawns': 13}, 'auto'), 'q2dm')
+        self.assertEqual(cp.resolve_ref({'game': 'q2', 'floor_area_k': 3571, 'spawns': 11}, 'auto'), 'q2dm')
+
 
 def _write_synthetic_arena_bsp(path, *, with_balcony=True, cover_box=None, cover_as_func_wall=False,
                                balcony_spawn=True, teleporter=None, push_pad=None):

@@ -32,8 +32,8 @@
   "key_items": 8,
   "skill_floor_share": 0.01,
   "unreached_share": 0.0,
-  "travel_median": 927,
-  "travel_p90": 1869
+  "travel_median": 938,
+  "travel_p90": 1888
  },
  {
   "map": "bravado",
@@ -68,8 +68,8 @@
   "key_items": 7,
   "skill_floor_share": 0.049,
   "unreached_share": 0.0,
-  "travel_median": 979,
-  "travel_p90": 1477
+  "travel_median": 954,
+  "travel_p90": 1525
  },
  {
   "map": "spinev2",
@@ -104,8 +104,8 @@
   "key_items": 8,
   "skill_floor_share": 0.045,
   "unreached_share": 0.0,
-  "travel_median": 1038,
-  "travel_p90": 1996
+  "travel_median": 985,
+  "travel_p90": 1912
  },
  {
   "map": "ultrav",
@@ -140,8 +140,8 @@
   "key_items": 8,
   "skill_floor_share": 0.013,
   "unreached_share": 0.007,
-  "travel_median": 1344,
-  "travel_p90": 3190
+  "travel_median": 1356,
+  "travel_p90": 3256
  },
  {
   "map": "schloss",
@@ -176,8 +176,8 @@
   "key_items": 10,
   "skill_floor_share": 0.048,
   "unreached_share": 0.009,
-  "travel_median": 1615,
-  "travel_p90": 2973
+  "travel_median": 1690,
+  "travel_p90": 3053
  },
  {
   "map": "cmt4",
@@ -212,8 +212,8 @@
   "key_items": 10,
   "skill_floor_share": 0.115,
   "unreached_share": 0.017,
-  "travel_median": 1777,
-  "travel_p90": 2792
+  "travel_median": 1740,
+  "travel_p90": 2866
  },
  {
   "map": "dm3",
@@ -248,8 +248,8 @@
   "key_items": 11,
   "skill_floor_share": 0.006,
   "unreached_share": 0.0,
-  "travel_median": 2206,
-  "travel_p90": 4511
+  "travel_median": 2306,
+  "travel_p90": 4600
  },
  {
   "map": "e2m2tdm",
@@ -284,8 +284,8 @@
   "key_items": 10,
   "skill_floor_share": 0.182,
   "unreached_share": 0.018,
-  "travel_median": 2063,
-  "travel_p90": 3458
+  "travel_median": 1983,
+  "travel_p90": 3277
  },
  {
   "map": "cmt3",
@@ -320,8 +320,8 @@
   "key_items": 9,
   "skill_floor_share": 0.061,
   "unreached_share": 0.018,
-  "travel_median": 2193,
-  "travel_p90": 3956
+  "travel_median": 2242,
+  "travel_p90": 3802
  },
  {
   "map": "e1m2",
@@ -356,7 +356,7 @@
   "key_items": 5,
   "skill_floor_share": 0.089,
   "unreached_share": 0.009,
-  "travel_median": 2204,
-  "travel_p90": 3625
+  "travel_median": 2048,
+  "travel_p90": 3440
  }
 ]
