@@ -9336,6 +9336,32 @@ class TestVprofileSteepSlopes(unittest.TestCase):
             self.assertIn('snags walk-offs', joined)
             self.assertIn('lacking a top redirect', joined)
 
+            # 3. Clean tall (64x64x208 with ample exit margin) and wide flat (128x128x16) standalone
+            # angles=-1 shafts without exit-margin or ledge-snag hazards must not warn on size alone.
+            p_tall_ok = pathlib.Path(td) / 'shaft_tall_ok.bsp'
+            _write_boxes_room_bsp(
+                p_tall_ok,
+                bounds=(0, 0, 0, 512, 384, 512),
+                solid_boxes=[(320, 0, 0, 512, 384, 224)],
+                spawns=[(96, 192, 24), (416, 192, 248)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '70'}],
+                submodel_boxes=[(192, 160, 0, 256, 224, 208)],
+            )
+            chk_tall_ok = vprofile.profile(str(p_tall_ok), map_json=False)['_check']
+            self.assertEqual(chk_tall_ok['push_warnings'], [])
+
+            p_flat_ok = pathlib.Path(td) / 'pad_wide_flat_ok.bsp'
+            _write_boxes_room_bsp(
+                p_flat_ok,
+                bounds=(0, 0, 0, 512, 384, 512),
+                solid_boxes=[(320, 0, 0, 512, 384, 128)],
+                spawns=[(96, 192, 24), (416, 192, 152)],
+                extra_ents=[{'classname': 'trigger_push', 'model': '*1', 'angles': '-90 0 0', 'speed': '60'}],
+                submodel_boxes=[(160, 128, 0, 288, 256, 16)],
+            )
+            chk_flat_ok = vprofile.profile(str(p_flat_ok), map_json=False)['_check']
+            self.assertEqual(chk_flat_ok['push_warnings'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileVerticalOpenings(unittest.TestCase):

@@ -8997,7 +8997,7 @@ def _check_push_shaft_warnings(pad_specs):
                 f'top z1={bz1:g} overlaps bordering ledge(s) at z={zs_s} (< 32u away; '
                 f'trigger_push zeros horizontal velocity and snags walk-offs)'
             )
-        if (bh >= 128.0 and max(bw, bd) >= 96.0) or max(bw, bd) >= 128.0 or bh >= 192.0:
+        if reasons and ((bh >= 128.0 and max(bw, bd) >= 96.0) or max(bw, bd) >= 128.0 or bh >= 192.0):
             reasons.append(
                 f'wide/tall standalone angles=-1 shaft ({bw:g}x{bd:g}x{bh:g}u) lacking a top redirect '
                 f'(add an upper redirect brush or use a setback angled jumppad)'
