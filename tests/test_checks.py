@@ -2956,8 +2956,9 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 1800}, 'q2duel'), 'q2duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 800}, 'q2dm'), 'q2dm')
 
-        # CDEFG-258: Q2 --ref auto routes multi-player TDM/RA2/DM layouts (e.g. q2rdm2, q2_pendulum)
-        # to q2dm via travel + area + spawn capacity while keeping all 9 q2duel maps on q2duel.
+        # CDEFG-258: Q2 --ref auto routes multi-player TDM/RA2/DM layouts (e.g. q2rdm2, q2_pendulum,
+        # and compact-travel TDM/RA2 maps like q2_spindle_b2/q2_trestle_b3/q2_stepwell_b4) to q2dm
+        # via area + spawn capacity while keeping all 9 q2duel maps on q2duel.
         self.assertEqual(
             vprofile.resolve_ref({'game': 'q2', 'travel_median': 1108, 'floor_area_k': 2024, 'spawns': 11}, 'auto'),
             'q2dm',
@@ -2970,6 +2971,11 @@ class TestVprofilePassageWidth(unittest.TestCase):
             vprofile.resolve_ref({'game': 'q2', 'travel_median': 1200, 'floor_area_k': 2100, 'spawns': 9}, 'auto'),
             'q2dm',
         )
+        for tm, area_k in ((838, 2597), (994, 2481), (1084, 2578)):
+            self.assertEqual(
+                vprofile.resolve_ref({'game': 'q2', 'travel_median': tm, 'floor_area_k': area_k, 'spawns': 13}, 'auto'),
+                'q2dm',
+            )
         self.assertEqual(
             vprofile.resolve_ref({'game': 'q2', 'travel_median': 1395, 'floor_area_k': 1855, 'spawns': 9}, 'auto'),
             'q2duel',

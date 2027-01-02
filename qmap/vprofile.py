@@ -11,8 +11,8 @@ from its collision geometry alone, so any map can be measured the same way - our
 default, uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics;
 --ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
 is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160, and on Q2 picks q2dm
-when travel_median > 1400 or on multi-player Q2 layouts (travel_median >= 1100 with floor_area_k >= 1700k
-and spawns >= 10, or floor_area_k >= 2000k and spawns >= 9), else q2duel), plus advisory shape metrics
+when travel_median > 1400 or on multi-player Q2 layouts (floor_area_k >= 1700k with spawns >= 10, or
+floor_area_k >= 2000k with spawns >= 9), else q2duel), plus advisory shape metrics
 (footprint_fill and headroom_p25/p50/p90/ratio, shown as info next to pool ranges, never as pass/fail checks);
 --check reports cut-off spawns (scoped per arena on multi-arena OpenRA2 maps), MP spawns overlapping brush movers (lowered func_plat pits/shafts, closed/swept doors, trains, gates, buttons, and Q2 dmspot pads) or active trigger_hurt submodels, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
@@ -15009,7 +15009,6 @@ Q2_SIZE_BANDS = [   # (travel median up to, label)
 VALID_REFS = ('duel', 'large', 'q2duel', 'q2dm', 'auto')
 AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]    # QW: travel_median > 1160 -> 'large', <= 1160 -> 'duel'
 AUTO_REF_Q2DM_TRAVEL = 1400                 # Q2 travel-only fallback: travel_median > 1400 -> 'q2dm'
-AUTO_REF_Q2DM_MIN_TRAVEL = 1100             # Q2 multi-player travel floor (covers q2rdm2 & OpenTDM/RA2)
 AUTO_REF_Q2DM_AREA_K = 1700                 # Q2 multi-player floor area floor (matches q2modes TDM 1700k..3600k)
 AUTO_REF_Q2DM_LARGE_AREA_K = 2000           # Q2 8-DM-spawn multi-player area floor
 AUTO_REF_Q2DM_SPAWNS = 10                   # >= 10 total spawns (9+ DM + 1 start, above duel's 5-8 DM range)
@@ -15095,8 +15094,8 @@ def resolve_ref(res, ref=None):
     """Resolve reference pool ('duel', 'large', 'q2duel', 'q2dm', or 'auto') for a profile result dict.
     When ref is None, defaults to 'q2duel' for Q2 results and 'duel' for QW. With ref='auto', selects
     'large'/'duel' on QW at 1160u, and on Q2 selects 'q2dm' when travel_median > 1400u or on
-    multi-player layouts (travel_median >= 1100u with floor_area_k >= 1700k and spawns >= 10, or
-    floor_area_k >= 2000k and spawns >= 9), else 'q2duel'."""
+    multi-player layouts (floor_area_k >= 1700k with spawns >= 10, or floor_area_k >= 2000k with
+    spawns >= 9) at any travel_median, since compact TDM/RA2 maps run 840-1100u; else 'q2duel'."""
     is_q2 = (res.get('game') == 'q2')
     if ref is None:
         return 'q2duel' if is_q2 else 'duel'
@@ -15107,8 +15106,7 @@ def resolve_ref(res, ref=None):
                 return 'q2dm'
             area_k = res.get('floor_area_k')
             spawns = res.get('spawns')
-            if (tm is not None and tm >= AUTO_REF_Q2DM_MIN_TRAVEL
-                    and area_k is not None and spawns is not None):
+            if area_k is not None and spawns is not None:
                 if area_k >= AUTO_REF_Q2DM_AREA_K and spawns >= AUTO_REF_Q2DM_SPAWNS:
                     return 'q2dm'
                 if area_k >= AUTO_REF_Q2DM_LARGE_AREA_K and spawns >= 9:

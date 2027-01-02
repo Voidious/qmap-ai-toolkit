@@ -702,9 +702,9 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 **Targets & reference variance.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"`
 (`VPROFILE=0` skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` (QW: `duel` at
 `travel_median <= 1160`, else `large`; Q2: `q2dm` when `travel_median > 1400` or on multi-player
-layouts with `travel_median >= 1100` + `floor_area_k >= 1700k` & `spawns >= 10` [or `>= 2000k` &
-`spawns >= 9`], else `q2duel` from `gallery/profiles/q2_refs.json`). Pin via `REF` in `_core.py` or
-`VPROFILE_REF=...` when a compact CTF/CA or medium Q2 TDM map wants another pool.
+layouts with `floor_area_k >= 1700k` & `spawns >= 10` [or `>= 2000k` & `spawns >= 9`], else `q2duel`
+from `gallery/profiles/q2_refs.json`). Pin via `REF` in `_core.py` or `VPROFILE_REF=...` when a compact
+CTF/CA or medium Q2 TDM map wants another pool.
 
 Each `--targets` row is a **small-sample min–max** (5 QW duel, 10 QW large, 9 Q2 duel, 3 Q2 DM),
 plus the **advisory** `footprint_fill` / `headroom_*` lines (`info` only, never pass/fail). Treat
