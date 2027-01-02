@@ -1089,6 +1089,30 @@ class TestDeclaredAuditAndPlaneGapNoise(unittest.TestCase):
         self.assertTrue('(-60.0,' in undec_line or '(132.0,' in undec_line, msg=undec_line)
         self.assertNotIn('(4.0, 4.0, 4.0)', undec_line)
 
+    def test_declared_partial_box_coverage_within_single_roi_xy_and_z(self):
+        # Single 64x64x64 brush (512 voxels at step=8, 1 ROI): verify partial coverage in XY,
+        # Z, both XY+Z, and disjoint Z within the same ROI.
+        big_cube = self.base + entity_block(
+            'worldspawn',
+            brush_block(box_faces(0, 0, 0, 64, 64, 64, 'wall1')),
+        )
+        cases = (
+            ('partial_xy', [0, 0, 0, 32, 32, 64], 128, 384),
+            ('partial_z', [0, 0, 0, 64, 64, 32], 256, 256),
+            ('partial_xy_and_z', [0, 0, 16, 32, 48, 48], 96, 416),
+            ('disjoint_z', [0, 0, 64, 64, 64, 128], 0, 512),
+        )
+        for label, box, exp_decl, exp_undec in cases:
+            with self.subTest(case=label):
+                rc, out, err = self._run_declared_cli(self.base, big_cube, {'part': box})
+                self.assertEqual(rc, 1, msg=f'{label}: stdout={out}\nstderr={err}')
+                self.assertIn(
+                    f'COLLISION DIFFERS: 512 voxels (+512/-0, step=8, 1 ROI(s), {exp_undec} undeclared)',
+                    out,
+                )
+                self.assertIn(f'declared [part]: +{exp_decl}/-0 voxels ({exp_decl} total)', out)
+                self.assertIn(f'UNDECLARED: {exp_undec} voxels (+{exp_undec}/-0)', out)
+
     def test_declared_overlapping_boxes_and_class_scoped_declarations(self):
         old_map = self.base
         new_solid = self.base + entity_block(
