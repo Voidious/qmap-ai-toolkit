@@ -10,9 +10,10 @@ from its collision geometry alone, so any map can be measured the same way - our
 --targets prints each measure against the reference range of classic QW or Q2 maps (--ref duel, the QW CLI
 default, uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics;
 --ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
-is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160 or q2duel/q2dm on Q2
-at travel_median <= 1500), plus advisory shape metrics (footprint_fill and headroom_p25/p50/p90/ratio,
-shown as info next to pool ranges, never as pass/fail checks);
+is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160, and on Q2 picks q2dm
+when travel_median > 1400 or on multi-player Q2 layouts (floor_area_k >= 1700k with spawns >= 10, or
+floor_area_k >= 2000k with spawns >= 9), else q2duel), plus advisory shape metrics
+(footprint_fill and headroom_p25/p50/p90/ratio, shown as info next to pool ranges, never as pass/fail checks);
 --check reports cut-off spawns (scoped per arena on multi-arena OpenRA2 maps), MP spawns overlapping brush movers (lowered func_plat pits/shafts, closed/swept doors, trains, gates, buttons, and Q2 dmspot pads) or active trigger_hurt submodels, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
@@ -59,7 +60,7 @@ import sys
 from collections import defaultdict, deque
 
 import numpy as np
-from numba import njit
+from numba import njit, prange
 
 import bsp as bspfile
 import games
@@ -6752,6 +6753,357 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         swim_edges=swim_edges,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
+
+
+DEFAULT_TRAVEL_SOURCE_CAP = 500
+_TRAVEL_GRID_CANDIDATES = (
+    32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 512, 640, 768, 1024,
+)
+_TRAVEL_Z_BUCKET = 64.0
+_TRAVEL_EXACT_PAIR_LIMIT = 500_000
+_TRAVEL_HIST_SCALE = 2.0        # 0.5-unit bin width for large-map streaming quantiles
+_TRAVEL_SOURCE_CHUNK = 64
+
+
+@njit(cache=True)
+def _dijkstra_csr_single(indptr, indices, weights, src, n_nodes):
+    """Single-source Dijkstra over a CSR adjacency graph (Numba binary heap)."""
+    dist = np.full(n_nodes, np.inf, np.float64)
+    dist[src] = 0.0
+    cap = 64
+    h_d = np.empty(cap, np.float64)
+    h_u = np.empty(cap, np.int64)
+    h_d[0] = 0.0
+    h_u[0] = src
+    hsize = 1
+    while hsize > 0:
+        d = h_d[0]
+        u = h_u[0]
+        hsize -= 1
+        if hsize > 0:
+            ld = h_d[hsize]
+            lu = h_u[hsize]
+            pos = 0
+            while True:
+                left = 2 * pos + 1
+                right = left + 1
+                sm = pos
+                if left < hsize and h_d[left] < ld:
+                    sm = left
+                if right < hsize and h_d[right] < (h_d[sm] if sm != pos else ld):
+                    sm = right
+                if sm == pos:
+                    break
+                h_d[pos] = h_d[sm]
+                h_u[pos] = h_u[sm]
+                pos = sm
+            h_d[pos] = ld
+            h_u[pos] = lu
+        if d > dist[u] + 1e-9:
+            continue
+        start = indptr[u]
+        end = indptr[u + 1]
+        for e in range(start, end):
+            v = indices[e]
+            nd = d + weights[e]
+            if nd < dist[v]:
+                dist[v] = nd
+                if hsize >= cap:
+                    nc = cap * 2
+                    nd_a = np.empty(nc, np.float64)
+                    nu_a = np.empty(nc, np.int64)
+                    nd_a[:cap] = h_d
+                    nu_a[:cap] = h_u
+                    h_d = nd_a
+                    h_u = nu_a
+                    cap = nc
+                pos = hsize
+                hsize += 1
+                while pos > 0:
+                    par = (pos - 1) // 2
+                    if nd < h_d[par]:
+                        h_d[pos] = h_d[par]
+                        h_u[pos] = h_u[par]
+                        pos = par
+                    else:
+                        break
+                h_d[pos] = nd
+                h_u[pos] = v
+    return dist
+
+
+# NOTE: parallel=True initializes Numba's thread pool (matching combatprofile.py / q2modes.py).
+# On Linux, multiprocessing callers that invoke vprofile.profile() in the parent should use
+# 'spawn' (like tests/run_parallel.py) rather than 'fork()' afterwards.
+@njit(parallel=True, cache=True)
+def _dijkstra_csr_batch(indptr, indices, weights, sources, targets, n_nodes):
+    """Run Dijkstra from each source in parallel and collect distances to all targets."""
+    n_src = len(sources)
+    n_tgt = len(targets)
+    out = np.full((n_src, n_tgt), np.inf, np.float32)
+    for si in prange(n_src):
+        src = sources[si]
+        dist = _dijkstra_csr_single(indptr, indices, weights, src, n_nodes)
+        for ti in range(n_tgt):
+            tgt = targets[ti]
+            if tgt != src:
+                out[si, ti] = np.float32(dist[tgt])
+    return out
+
+
+def _adj_to_csr(adj, n_nodes):
+    """Pack an adjacency dict u -> [(v, cost, kind), ...] into CSR NumPy arrays."""
+    indptr = np.zeros(n_nodes + 1, np.int64)
+    dst_list = []
+    w_list = []
+    for u in range(n_nodes):
+        edges = adj.get(u)
+        if edges:
+            for v, cost, _ in edges:
+                dst_list.append(int(v))
+                w_list.append(float(cost))
+        indptr[u + 1] = len(dst_list)
+    indices = np.array(dst_list, np.int64) if dst_list else np.empty(0, np.int64)
+    weights = np.array(w_list, np.float64) if w_list else np.empty(0, np.float64)
+    return indptr, indices, weights
+
+
+def _select_travel_sources(nodes, x0, y0, cell, node_ids, source_cap=DEFAULT_TRAVEL_SOURCE_CAP):
+    """Deterministically select area-weighted 3D spatially-bucketed travel sources.
+
+    Returns `(src_ids, src_weights, target_ids, grid_size)`. When `len(target_ids) <= source_cap`,
+    every target node is its own unit-weight source (exact all-pairs). Otherwise, cells are
+    grouped into `(x, y, z)` grid buckets independent of array ordering, and each bucket's
+    centroid-nearest node represents that bucket with weight equal to its cell count.
+    """
+    ids = np.array(sorted({int(u) for u in node_ids}), dtype=np.int64)
+    m = len(ids)
+    if m == 0:
+        return np.empty(0, np.int64), np.empty(0, np.float64), ids, int(cell)
+    if m <= source_cap:
+        return ids.copy(), np.ones(m, np.float64), ids, int(cell)
+
+    half = 0.5 * float(cell)
+    pts = np.empty((m, 3), np.float64)
+    for k in range(m):
+        gi, gj, f = nodes[int(ids[k])]
+        pts[k, 0] = float(x0) + gi * float(cell) + half
+        pts[k, 1] = float(y0) + gj * float(cell) + half
+        pts[k, 2] = float(f)
+
+    bz = np.floor(pts[:, 2] / _TRAVEL_Z_BUCKET).astype(np.int64)
+    grid = _TRAVEL_GRID_CANDIDATES[0]
+    buckets = None
+    cand = _TRAVEL_GRID_CANDIDATES[0]
+    idx_cand = 0
+    while True:
+        bx = np.floor(pts[:, 0] / float(cand)).astype(np.int64)
+        by = np.floor(pts[:, 1] / float(cand)).astype(np.int64)
+        b = defaultdict(list)
+        for k in range(m):
+            b[(int(bx[k]), int(by[k]), int(bz[k]))].append(k)
+        grid = cand
+        buckets = b
+        if len(b) <= source_cap:
+            break
+        idx_cand += 1
+        if idx_cand < len(_TRAVEL_GRID_CANDIDATES):
+            cand = _TRAVEL_GRID_CANDIDATES[idx_cand]
+        else:
+            cand *= 2
+
+    keys = sorted(buckets.keys())
+    n_src = len(keys)
+    src_ids = np.empty(n_src, np.int64)
+    src_weights = np.empty(n_src, np.float64)
+    for ki, key in enumerate(keys):
+        members = buckets[key]
+        sub = pts[members]
+        mean = sub.mean(axis=0)
+        d2 = np.sum((sub - mean) ** 2, axis=1)
+        best_local = min(
+            range(len(members)),
+            key=lambda j: (float(d2[j]), float(sub[j, 0]), float(sub[j, 1]), float(sub[j, 2])),
+        )
+        chosen = members[best_local]
+        src_ids[ki] = ids[chosen]
+        src_weights[ki] = float(len(members))
+    return src_ids, src_weights, ids, int(grid)
+
+
+def _weighted_quantiles_exact(vals_list, wts_list, qs=(0.5, 0.9)):
+    """Compute exact weighted quantiles from lists of finite value/weight chunks."""
+    if not vals_list:
+        return None
+    v_all = np.concatenate(vals_list)
+    w_all = np.concatenate(wts_list)
+    if len(v_all) == 0:
+        return None
+    order = np.argsort(v_all, kind='quicksort')
+    v_s = v_all[order]
+    cw = np.cumsum(w_all[order])
+    tot = float(cw[-1])
+    if tot <= 0.0:
+        return None
+    out = []
+    for q in qs:
+        target = q * tot
+        idx = int(np.searchsorted(cw, target, side='left'))
+        if idx >= len(v_s):
+            idx = len(v_s) - 1
+        out.append(float(v_s[idx]))
+    return out
+
+
+def _hist_add_chunk(hist, values, weight, scale=_TRAVEL_HIST_SCALE):
+    """Accumulate finite values (each with scalar weight) into a dynamically grown histogram."""
+    if len(values) == 0:
+        return hist
+    bins = np.maximum(0, np.rint(values * scale).astype(np.int64))
+    max_b = int(bins.max())
+    if max_b >= len(hist):
+        new_len = max(max_b + 1, max(1024, len(hist) * 2))
+        grown = np.zeros(new_len, np.float64)
+        grown[:len(hist)] = hist
+        hist = grown
+    np.add.at(hist, bins, float(weight))
+    return hist
+
+
+def _weighted_quantiles_from_hist(hist, scale=_TRAVEL_HIST_SCALE, qs=(0.5, 0.9)):
+    """Extract quantiles from a weighted histogram with bin centers at `b / scale`."""
+    if len(hist) == 0:
+        return None
+    cw = np.cumsum(hist)
+    tot = float(cw[-1])
+    if tot <= 0.0:
+        return None
+    out = []
+    for q in qs:
+        idx = int(np.searchsorted(cw, q * tot, side='left'))
+        if idx >= len(hist):
+            idx = len(hist) - 1
+        out.append(float(idx) / scale)
+    return out
+
+
+def estimate_travel_stats(adj, nodes, x0, y0, cell, node_ids, *,
+                          adj_rj=None, source_cap=DEFAULT_TRAVEL_SOURCE_CAP, n_nodes=None):
+    """Shared spatially-bucketed, area-weighted multi-source x all-targets travel estimator.
+
+    Used by both `vprofile.py` (including paired `--rj` walk vs. RJ travel) and `q2modes.py`
+    (full-map and per-arena RA2 travel) so travel distances stay consistent and stable across
+    minor floor-cell changes.
+
+    Returns a dict with:
+      `travel_median`, `travel_p90` (float or None if no reachable ordered pairs),
+      `sources`, `targets`, `sample_grid`, `has_pairs`,
+      and when `adj_rj is not None`:
+      `rj_travel_median`, `rj_travel_p90`, `travel_pairs_unlocked`,
+      `travel_pairs_unlocked_share`.
+    """
+    n_tot = int(n_nodes) if n_nodes is not None else len(nodes)
+    src_ids, src_w, target_ids, grid_size = _select_travel_sources(
+        nodes, x0, y0, cell, node_ids, source_cap=source_cap,
+    )
+    n_src = len(src_ids)
+    n_tgt = len(target_ids)
+    if n_src == 0 or n_tgt < 2 or n_tot == 0:
+        res = dict(
+            travel_median=None, travel_p90=None, has_pairs=False,
+            sources=n_src, targets=n_tgt, sample_grid=grid_size,
+        )
+        if adj_rj is not None:
+            res.update(
+                rj_travel_median=None, rj_travel_p90=None,
+                travel_pairs_unlocked=0, travel_pairs_unlocked_share=0.0,
+            )
+        return res
+
+    indptr_w, indices_w, weights_w = _adj_to_csr(adj, n_tot)
+    if adj_rj is not None:
+        indptr_r, indices_r, weights_r = _adj_to_csr(adj_rj, n_tot)
+    else:
+        indptr_r = indices_r = weights_r = None
+
+    use_exact = (n_src * n_tgt) <= _TRAVEL_EXACT_PAIR_LIMIT
+    walk_vals = [] if use_exact else None
+    walk_wts = [] if use_exact else None
+    walk_hist = np.zeros(8192, np.float64) if not use_exact else None
+
+    rj_vals = [] if (adj_rj is not None and use_exact) else None
+    rj_wts = [] if (adj_rj is not None and use_exact) else None
+    rj_hist = np.zeros(8192, np.float64) if (adj_rj is not None and not use_exact) else None
+    unlocked_pairs = 0
+    unlocked_weight = 0.0
+    total_ordered_weight = 0.0
+    target_set = set(target_ids.tolist())
+
+    for c0 in range(0, n_src, _TRAVEL_SOURCE_CHUNK):
+        c1 = min(n_src, c0 + _TRAVEL_SOURCE_CHUNK)
+        s_chunk = src_ids[c0:c1]
+        w_chunk = src_w[c0:c1]
+        mat_w = _dijkstra_csr_batch(indptr_w, indices_w, weights_w, s_chunk, target_ids, n_tot)
+        mat_r = (
+            _dijkstra_csr_batch(indptr_r, indices_r, weights_r, s_chunk, target_ids, n_tot)
+            if adj_rj is not None else None
+        )
+        for li in range(c1 - c0):
+            wi = float(w_chunk[li])
+            row_w = mat_w[li]
+            fin_w = np.isfinite(row_w)
+            if np.any(fin_w):
+                vw = row_w[fin_w].astype(np.float64, copy=False)
+                if use_exact:
+                    walk_vals.append(vw)
+                    walk_wts.append(np.full(len(vw), wi, np.float64))
+                else:
+                    walk_hist = _hist_add_chunk(walk_hist, vw, wi)
+            if mat_r is not None:
+                src_u = int(s_chunk[li])
+                n_other = n_tgt - (1 if src_u in target_set else 0)
+                total_ordered_weight += wi * float(n_other)
+                row_r = mat_r[li]
+                fin_r = np.isfinite(row_r)
+                paired = fin_w & fin_r
+                if np.any(paired):
+                    vr = row_r[paired].astype(np.float64, copy=False)
+                    if use_exact:
+                        rj_vals.append(vr)
+                        rj_wts.append(np.full(len(vr), wi, np.float64))
+                    else:
+                        rj_hist = _hist_add_chunk(rj_hist, vr, wi)
+                unlk_cnt = int(np.count_nonzero((~fin_w) & fin_r))
+                if unlk_cnt:
+                    unlocked_pairs += unlk_cnt
+                    unlocked_weight += wi * float(unlk_cnt)
+
+    wq = (
+        _weighted_quantiles_exact(walk_vals, walk_wts)
+        if use_exact else _weighted_quantiles_from_hist(walk_hist)
+    )
+    res = dict(
+        travel_median=(wq[0] if wq is not None else None),
+        travel_p90=(wq[1] if wq is not None else None),
+        has_pairs=(wq is not None),
+        sources=n_src,
+        targets=n_tgt,
+        sample_grid=grid_size,
+    )
+    if adj_rj is not None:
+        rq = (
+            _weighted_quantiles_exact(rj_vals, rj_wts)
+            if use_exact else _weighted_quantiles_from_hist(rj_hist)
+        )
+        res.update(
+            rj_travel_median=(rq[0] if rq is not None else None),
+            rj_travel_p90=(rq[1] if rq is not None else None),
+            travel_pairs_unlocked=int(unlocked_pairs),
+            travel_pairs_unlocked_share=(
+                round(unlocked_weight / total_ordered_weight, 4) if total_ordered_weight > 0.0 else 0.0
+            ),
+        )
+    return res
 
 
 def _dijkstra(adj, start):
@@ -14399,8 +14751,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     if check_only:
         route_vert_per_1000 = None
         route_level_pairs = None
-        smp_t = []
-        walk_pairs_map = {}
+        travel_stats = None
         travel_med = None
         travel_p90 = None
     else:
@@ -14423,20 +14774,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     lvl_pairs += 1
         route_vert_per_1000 = round(1000 * vchg / hlen) if hlen else 0
         route_level_pairs = round(lvl_pairs / pairs, 2) if pairs else 0
-        # v3.3: SIZE as players feel it - walking distance between random spots on reachable floor
-        # (floor area alone overrates vertical maps: stacked floor adds area, not distance)
-        rs = np.random.default_rng(7)
-        smp_t = rs.choice(reach, min(60, len(reach)), replace=False) if len(reach) else []
-        dd = []
-        walk_pairs_map = {}
-        for a_ in smp_t:
-            dist_, _ = dijk(int(a_))
-            for b_ in smp_t:
-                if int(b_) != int(a_) and int(b_) in dist_:
-                    dd.append(dist_[int(b_)])
-                    walk_pairs_map[(int(a_), int(b_))] = dist_[int(b_)]
-        travel_med = float(np.median(dd)) if dd else 0.0
-        travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
+        # v3.3 / v5.3: SIZE as players feel it - walking distance between reachable floor spots
+        # (floor area alone overrates vertical maps: stacked floor adds area, not distance).
+        # Uses deterministic 3D spatially-bucketed, area-weighted sources across all reachable targets.
+        travel_stats = estimate_travel_stats(
+            adj, nodes, x0, y0, C, reach,
+            adj_rj=(rj_bundle['adjacency_rj'] if rj_bundle is not None else None),
+            n_nodes=N,
+        )
+        travel_med = float(travel_stats['travel_median']) if travel_stats['travel_median'] is not None else 0.0
+        travel_p90 = float(travel_stats['travel_p90']) if travel_stats['travel_p90'] is not None else 0.0
     item_h = np.array([F[n] for _, n in keys]) if keys else np.zeros(1)
     if len(FR):
         span = float(np.percentile(FR, 95) - np.percentile(FR, 5))
@@ -14511,20 +14858,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 rj_pairs += 1
                 if hs_r.max() - hs_r.min() >= 64:
                     rj_lvl_pairs += 1
-        dd_rj_paired = []
-        travel_pairs_unlocked = 0
-        for a_ in smp_t:
-            dist_r, _ = dijk_rj(int(a_))
-            for b_ in smp_t:
-                ia, ib = int(a_), int(b_)
-                if ib == ia or ib not in dist_r:
-                    continue
-                if (ia, ib) in walk_pairs_map:
-                    dd_rj_paired.append(dist_r[ib])
-                else:
-                    travel_pairs_unlocked += 1
-        rj_travel_med = float(np.median(dd_rj_paired)) if dd_rj_paired else 0.0
-        rj_travel_p90 = float(np.percentile(dd_rj_paired, 90)) if dd_rj_paired else 0.0
+        rj_travel_med = (
+            float(travel_stats['rj_travel_median'])
+            if travel_stats is not None and travel_stats.get('rj_travel_median') is not None
+            else 0.0
+        )
+        rj_travel_p90 = (
+            float(travel_stats['rj_travel_p90'])
+            if travel_stats is not None and travel_stats.get('rj_travel_p90') is not None
+            else 0.0
+        )
+        travel_pairs_unlocked = int(travel_stats.get('travel_pairs_unlocked', 0)) if travel_stats else 0
+        travel_pairs_unlocked_share = (
+            float(travel_stats.get('travel_pairs_unlocked_share', 0.0)) if travel_stats else 0.0
+        )
         travel_delta = max(0.0, travel_med - rj_travel_med) if travel_med else 0.0
         rj_only_cells = int((RR & ~R).sum())
         res['rj_routing'] = dict(
@@ -14539,6 +14886,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             travel_delta=round(travel_delta),
             travel_speedup_pct=round(100.0 * travel_delta / travel_med, 1) if travel_med else 0.0,
             travel_pairs_unlocked=travel_pairs_unlocked,
+            travel_pairs_unlocked_share=travel_pairs_unlocked_share,
             rj_route_vert_per_1000=round(1000 * rj_vchg / rj_hlen) if rj_hlen else 0,
             rj_route_level_pairs=round(rj_lvl_pairs / rj_pairs, 2) if rj_pairs else 0.0,
             rj_key_items=len(rj_keys),
@@ -14652,18 +15000,21 @@ SIZE_BANDS = [   # (travel median up to, label)
     (10 ** 9, 'large 4v4 TDM or CTF (like schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2, bastion, strata, circuit)'),
 ]
 
-# Measured Dec 2026 on the 12 Quake 2 reference maps in gallery/profiles/q2_refs.json.
+# Measured on the 12 Quake 2 reference maps in gallery/profiles/q2_refs.json.
 # Travel-distance size bands only (per-map player counts depend on DM spawn count and floor area; see q2_refs.json):
 Q2_SIZE_BANDS = [   # (travel median up to, label)
-    (950,  'compact Q2 arena (like q2duel3, koldduel1, q2duel5, q2duel1, q2duel7)'),
-    (1160, 'medium Q2 arena (like q2duel2)'),
-    (1500, 'large Q2 arena (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
+    (950,  'compact Q2 arena (like q2duel3, q2duel5, q2duel1, koldduel1, q2duel7)'),
+    (1160, 'medium Q2 arena (like q2duel2, q2rdm2, q2duel4)'),
+    (1500, 'large Q2 arena (like q2dm3, q2duel6, q2duel8)'),
     (10 ** 9, 'extra-large Q2 arena (like q2dm1)'),
 ]
 
 VALID_REFS = ('duel', 'large', 'q2duel', 'q2dm', 'auto')
-AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]    # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
-AUTO_REF_Q2DM_TRAVEL = Q2_SIZE_BANDS[2][0]  # travel_median > 1500 -> 'q2dm', <= 1500 -> 'q2duel'
+AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]    # QW: travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+AUTO_REF_Q2DM_TRAVEL = 1400                 # Q2 travel-only fallback: travel_median > 1400 -> 'q2dm'
+AUTO_REF_Q2DM_AREA_K = 1700                 # Q2 multi-player floor area floor (matches q2modes TDM 1700k..3600k)
+AUTO_REF_Q2DM_LARGE_AREA_K = 2000           # Q2 8-DM-spawn multi-player area floor
+AUTO_REF_Q2DM_SPAWNS = 10                   # >= 10 total spawns (9+ DM + 1 start, above duel's 5-8 DM range)
 
 
 def load_q2_ref_targets(path=None):
@@ -14745,14 +15096,25 @@ def size_line(res, ref=None):
 def resolve_ref(res, ref=None):
     """Resolve reference pool ('duel', 'large', 'q2duel', 'q2dm', or 'auto') for a profile result dict.
     When ref is None, defaults to 'q2duel' for Q2 results and 'duel' for QW. With ref='auto', selects
-    'large'/'duel' on QW at 1160u and 'q2dm'/'q2duel' on Q2 at 1500u travel_median."""
+    'large'/'duel' on QW at 1160u, and on Q2 selects 'q2dm' when travel_median > 1400u or on
+    multi-player layouts (floor_area_k >= 1700k with spawns >= 10, or floor_area_k >= 2000k with
+    spawns >= 9) at any travel_median, since compact TDM/RA2 maps run 840-1100u; else 'q2duel'."""
     is_q2 = (res.get('game') == 'q2')
     if ref is None:
         return 'q2duel' if is_q2 else 'duel'
     if ref == 'auto':
         tm = res.get('travel_median')
         if is_q2:
-            return 'q2dm' if (tm is not None and tm > AUTO_REF_Q2DM_TRAVEL) else 'q2duel'
+            if tm is not None and tm > AUTO_REF_Q2DM_TRAVEL:
+                return 'q2dm'
+            area_k = res.get('floor_area_k')
+            spawns = res.get('spawns')
+            if area_k is not None and spawns is not None:
+                if area_k >= AUTO_REF_Q2DM_AREA_K and spawns >= AUTO_REF_Q2DM_SPAWNS:
+                    return 'q2dm'
+                if area_k >= AUTO_REF_Q2DM_LARGE_AREA_K and spawns >= 9:
+                    return 'q2dm'
+            return 'q2duel'
         return 'large' if (tm is not None and tm > AUTO_REF_LARGE_TRAVEL) else 'duel'
     if ref in ('duel', 'large', 'q2duel', 'q2dm'):
         return ref
@@ -14764,8 +15126,9 @@ def targets(res, ref=None):
     ref='duel' compares against the five compact QW classics; ref='large' compares against
     the ten larger custom and 4v4 TDM classics; ref='q2duel' and ref='q2dm' compare against
     the Quake 2 reference pools in gallery/profiles/q2_refs.json; ref='auto' selects from
-    game and travel_median (QW: <= 1160 -> duel, > 1160 -> large; Q2: <= 1500 -> q2duel,
-    > 1500 -> q2dm). When ref is None, defaults to 'q2duel' on Q2 BSP38 and 'duel' on QW."""
+    game and geometry (QW: <= 1160 -> duel, > 1160 -> large; Q2: travel_median > 1400 or
+    multi-player area/spawn layout -> q2dm, else q2duel). When ref is None, defaults to
+    'q2duel' on Q2 BSP38 and 'duel' on QW."""
     resolved = resolve_ref(res, ref)
     if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'

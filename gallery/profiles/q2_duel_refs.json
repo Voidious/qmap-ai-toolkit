@@ -1,14 +1,14 @@
 {
  "schema_version": 1,
  "game": "q2",
- "measured_date": "2026-12-31",
+ "measured_date": "2027-01-02",
  "reference_label": "11 Q2 duel reference maps (q2duel1..8, koldduel1, q2dm1, q2rdm2)",
  "tool_sha256": {
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "75eeefc9a235defbb8ec25bf3a4c1bc0ab2d3410254e7223d327f1f863bfa0e9",
-  "vprofile.py": "d9c8af8dc93564121e9c32040d61a2fc491af5e928d20ceb8d2433054810ac00",
-  "combatprofile.py": "d174f54c844aa4d63e5816285dfcb1309ca46c77558260ee0e0f5d18c1ddc16c",
+  "vprofile.py": "c5a083d5e40e6f286d14930839f00b8313a10858eda5d2ae1399c96a7970d5ba",
+  "combatprofile.py": "1ff97a5966e49f10bd90d26c991e128f68d2407ee055885ed41c6d696684502e",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
   "duelprofile.py": "2bae23807973d7755751020d367d4e7cc8bd96628b1aa68941416f063312f7c5"
  },
@@ -119,7 +119,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1337,
-   "travel_median": 861,
+   "travel_median": 837,
    "inventory_counts": {
     "HB": 1,
     "CG": 1,
@@ -205,7 +205,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1730,
-   "travel_median": 1058,
+   "travel_median": 1003,
    "inventory_counts": {
     "SSG": 2,
     "GL": 1,
@@ -377,7 +377,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1190,
-   "travel_median": 765,
+   "travel_median": 808,
    "inventory_counts": {
     "bullets": 6,
     "grenades": 4,
@@ -518,7 +518,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 2153,
-   "travel_median": 1254,
+   "travel_median": 1158,
    "inventory_counts": {
     "shells": 6,
     "BA": 1,
@@ -724,7 +724,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 2664,
-   "travel_median": 1344,
+   "travel_median": 1301,
    "inventory_counts": {
     "bullets": 6,
     "shells": 5,
@@ -832,7 +832,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1725,
-   "travel_median": 934,
+   "travel_median": 896,
    "inventory_counts": {
     "RG": 1,
     "SHARD": 8,
@@ -918,7 +918,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1855,
-   "travel_median": 1374,
+   "travel_median": 1395,
    "inventory_counts": {
     "SSG": 2,
     "shells": 4,
@@ -1064,7 +1064,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 1380,
-   "travel_median": 829,
+   "travel_median": 844,
    "inventory_counts": {
     "RG": 1,
     "slugs": 2,
@@ -1208,7 +1208,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 3571,
-   "travel_median": 1781,
+   "travel_median": 1687,
    "inventory_counts": {
     "H10": 6,
     "shells": 6,
@@ -1356,7 +1356,7 @@
    "walk_speed": 300.0,
    "respawn_hear_dist": 1080.0,
    "floor_area_k": 2024,
-   "travel_median": 1194,
+   "travel_median": 1108,
    "inventory_counts": {
     "H25": 5,
     "bullets": 6,

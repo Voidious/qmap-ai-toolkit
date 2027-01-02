@@ -16,6 +16,9 @@ python3 qmap/combatprofile.py map_b1.bsp --ref large --png-dir figs/
 # Batch multiple maps (or compare against all 15 classics)
 python3 qmap/combatprofile.py map_b1.bsp map_b2.bsp --ref all --png-dir figs/ --json batch.json
 
+# Quake 2 BSP38 map (defaults to --ref q2duel; use --ref q2dm, q2all, or auto)
+python3 qmap/combatprofile.py q2map_b1.bsp --ref auto --json q2map_b1.combat.json
+
 # Instagib rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure)
 python3 qmap/combatprofile.py map_b1.bsp --instagib --json map_b1.instagib.json
 
@@ -118,12 +121,29 @@ Then run `python3 -m unittest tests/test_combatprofile.py` — the parity tests 
 
 ## Quake 2 Mode (`IBSP:38` / `QBSP:38`)
 
-When given a Quake 2 BSP38, `combatprofile.py` automatically switches to Q2 tracing (`trace.py` `MASK_SOLID`, so railgun lines stop at `CONTENTS_WINDOW` glass and static `func_wall` submodels) and prints a one-line `game: q2` header on single and `--diff` reports so they cannot be mistaken for Q1 output. Cross-game Q1 vs. Q2 `--diff` comparisons are rejected.
+When given a Quake 2 BSP38, `combatprofile.py` automatically switches to Q2 tracing (`trace.py` `MASK_SOLID`, so railgun lines stop at `CONTENTS_WINDOW` glass and static `func_wall` submodels), defaults to `--ref q2duel` (or accepts `--ref q2dm`, `--ref q2all`, and `--ref auto`), and prints a one-line `game: q2` header on single and `--diff` reports so they cannot be mistaken for Q1 output. Cross-game Q1 vs. Q2 `--diff` comparisons are rejected.
 
-`combat_model(games.Q2)` separates parameters pulled from `qmap/games.py` from initial uncalibrated defaults (`calibrated: false`, with QW reference band grades omitted until a Q2 reference corpus is calibrated):
+`combat_model(games.Q2)` (`calibrated: true`) combines movement and weapon constants from `qmap/games.py` with Q2 cover parameters calibrated against the 12 Quake 2 reference maps in `gallery/profiles/q2_refs.json`:
 
 - **From `games.Q2`**: `walk_speed = 300 u/s`, `eye_height = 46u`, `body_height = 32u`, rocket `650 u/s` / `120u` splash, railgun `100 dmg` unlimited-range hitscan, and `shelter_max_sightline = 1.5 × rocket.speed = 975u` (keeping narrow corridors on `>= 975u` rail lanes from counting as already sheltered, and reporting `rail_sightline_share`).
-- **Uncalibrated initial defaults**: CLI-overridable `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), and `--shelter-area-k` (`48k` sq u), plus fixed hotspot thresholds `killbox_disengage_s` (`0.25s`) and `slow_zone_disengage_s` (`1.5s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
+- **Calibrated Q2 cover defaults**: CLI-overridable `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), and `--shelter-area-k` (`48k` sq u), plus `killbox_disengage_s` (`0.25s`); slow-zone threshold comes from the active Q2 reference table's `disengage_p90_s` (`1.55s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
+
+Measured across all 12 Quake 2 reference maps in `gallery/profiles/q2_refs.json` (`--ref q2duel`: 9 duel references `q2duel1`–`q2duel8`, `koldduel1`; `--ref q2dm`: 3 DM/TDM references `q2dm1`, `q2dm3`, `q2rdm2`; `--ref q2all`: all 12):
+
+| Metric | Q2 Duel Healthy (`n=9`) | Q2 Duel Extreme | Q2 DM Healthy (`n=3`) | Q2 DM Extreme |
+| --- | --- | --- | --- | --- |
+| `sightline_3d_p90` (u) | `957..1528` | `> 1950` | `1235..1391` | `> 1800` |
+| `sightline_3d_max` (u) | `1126..1765` | `> 2250` | `1653..1946` | `> 2500` |
+| `exposure_p90` (share) | `0.213..0.318` | `> 0.430` | `0.191..0.338` | `> 0.450` |
+| `overlooked_by_area_k_p90` (k sq u) | `78.3..173.1` | `> 235.0` | `58.5..258.6` | `> 340.0` |
+| `overlook_net_p05` (kill-box tail) | `-0.121..-0.037` | `< -0.175` | `-0.134..-0.048` | `< -0.195` |
+| `overlook_net_p95` (perch tail) | `0.059..0.137` | `> 0.205` | `0.063..0.166` | `> 0.245` |
+| `killbox_share` (share) | `0.048..0.271` | `> 0.360` | `0.048..0.279` | `> 0.370` |
+| `perch_share` (share) | `0.017..0.113` | `> 0.180` | `0.016..0.094` | `> 0.160` |
+| `disengage_p50_s` (s) | `0.28..0.64` | `> 0.90` | `0.50..0.71` | `> 1.00` |
+| `disengage_p90_s` (s) | `1.17..1.55` | `> 2.15` | `1.20..1.55` | `> 2.15` |
+| `disengage_overlooked_p90_s` (s) | `0.50..1.14` | `> 1.65` | `0.96..1.53` | `> 2.15` |
+| `rail_sightline_share` (share) | `0.083..0.686` | `> 0.850` | `0.337..0.574` | `> 0.750` |
 
 ### Instagib Rail-Only Sightline Report (`--instagib`)
 
@@ -138,4 +158,4 @@ Pass `--instagib` for a focused rail-only hitscan sightline report (`res['instag
 
 - Inherits `vprofile.py`'s static collision and movement model: `func_wall` submodels are solid and block LOS, free `func_plat` lifts contribute climb edges to `build_floor_graph()`, and `func_door` brushes count as open.
 - Disengage uses walking/stepping/jumping/dropping/teleporter/pad travel at the game's walk speed (`320 u/s` in QW, `300 u/s` in Q2); bunnyhopping/strafe-jumping acceleration, rocket jumps, and CTF grapple hook disengages are not modeled.
-- Outputs are layout diagnostics (calibrated to classic QuakeWorld maps on Q1; uncalibrated initial defaults on Q2), not rigid release gates — an intentional central bowl or arena sniper lane can legitimately exceed a classic band if cover and disengage stay healthy.
+- Outputs are layout diagnostics calibrated to classic QuakeWorld (`combat_refs.json`) and Quake 2 (`q2_refs.json`) reference maps, not rigid release gates — an intentional central bowl or arena sniper lane can legitimately exceed a classic band if cover and disengage stay healthy.

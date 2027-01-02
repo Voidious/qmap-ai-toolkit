@@ -31,8 +31,8 @@
   "key_items": 9,
   "skill_floor_share": 0.001,
   "unreached_share": 0.0,
-  "travel_median": 925,
-  "travel_p90": 1772
+  "travel_median": 918,
+  "travel_p90": 1739
  },
  {
   "map": "dapak12",
@@ -66,8 +66,8 @@
   "key_items": 8,
   "skill_floor_share": 0.069,
   "unreached_share": 0.041,
-  "travel_median": 1021,
-  "travel_p90": 2061
+  "travel_median": 1001,
+  "travel_p90": 1978
  },
  {
   "map": "naked3",
@@ -101,8 +101,8 @@
   "key_items": 6,
   "skill_floor_share": 0.037,
   "unreached_share": 0.0,
-  "travel_median": 748,
-  "travel_p90": 1524
+  "travel_median": 776,
+  "travel_p90": 1734
  },
  {
   "map": "naked4",
@@ -136,8 +136,8 @@
   "key_items": 8,
   "skill_floor_share": 0.014,
   "unreached_share": 0.003,
-  "travel_median": 965,
-  "travel_p90": 1767
+  "travel_median": 1006,
+  "travel_p90": 1778
  },
  {
   "map": "ztndm3",
@@ -171,8 +171,8 @@
   "key_items": 9,
   "skill_floor_share": 0.063,
   "unreached_share": 0.0,
-  "travel_median": 1139,
-  "travel_p90": 1875
+  "travel_median": 1113,
+  "travel_p90": 1803
  },
  {
   "map": "agora",
