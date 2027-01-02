@@ -4779,10 +4779,12 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
     perimeter wedges so nothing leaks or creates hollow cavities behind the curved wall.
     `openings`: iterable of (side_or_angle, width, z_top) or (side_or_angle, width, z_lo, z_top)
     doorway cuts through the curved wall (e.g. ('+y', 128, 160)); validates `width > 0`,
-    `z_top > z_lo`, and vertical overlap with `[z0, z1]`. Forwards `primary=` and `grammar=` to the underlying `carve()` call (including
-    the `TEAM_PAIR` symmetric copy). Pass `per_arc_u=True` to fit/center UVs independently per
-    doorway-split arc segment (preventing sliced focal motifs across opened quadrants); returns
-    the carved bounding box."""
+    `z_top > z_lo`, and vertical overlap with `[z0, z1]`. Forwards `primary=` and `grammar=` to the
+    underlying `carve()` call (including the `TEAM_PAIR` symmetric copy). Pass `per_arc_u=True` to
+    fit/center UVs independently per doorway-split arc segment (preventing sliced focal motifs
+    across opened quadrants; with `fit_u=True`, bays `< 0.75 * u_period` center at unit scale
+    rather than squashing and leave a U-phase step on narrow doorway lintel sides); returns the
+    carved bounding box."""
     assert sides >= 4 and radius >= 32 and z1 > z0
     openings = list(openings)  # consumed more than once below, so a generator/zip() must be materialized
     _validate_rotunda_openings(openings, z0, z1)

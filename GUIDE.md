@@ -1941,11 +1941,15 @@ balance**.
     into `qbsp` dropped faces. `openings` accepts 3-tuples `(side_or_angle, width, z_top)` or
     4-tuples `(side_or_angle, width, z_lo, z_top)` (where `z_top` and `z_lo` are **absolute world
     Z**, not opening height above `z0`; raises `ValueError` on `width <= 0`, `z_top <= z_lo`,
-    openings completely outside `[z0, z1]`, or malformed tuples, and records a `rotunda_warnings` note when stacked openings on the same side
-    differ by a narrow `< 8u`/side sliver). By default (`per_arc_u=False`), `fit_u=True` wraps U
-    globally around the full uncut perimeter; for **focal-motif wall textures in opened rotundas**,
-    pair plain doorway jambs with `per_arc_u=True` so U fits/centers independently on each
-    doorway-split arc segment instead of slicing motifs at quadrant corners.
+    openings completely outside `[z0, z1]`, or malformed tuples, and records a `rotunda_warnings`
+    note when stacked openings on the same side differ by a narrow `< 8u`/side sliver). By default
+    (`per_arc_u=False`), `fit_u=True` wraps U globally around the full uncut perimeter; for
+    **focal-motif wall textures in opened rotundas**, pair plain doorway jambs with
+    `per_arc_u=True` so U fits/centers independently on each doorway-split arc segment instead of
+    slicing motifs at quadrant corners (with `fit_u=True`, bays `>= 0.75 * u_period` — e.g.
+    `>= 96u` for `u_period=128` — fit whole tiles so upper doorway lintels stay seamless with
+    adjacent wall arcs, while narrower bays center at unit scale to avoid squashing and leave a
+    U-phase step on the lintel sides).
 * **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
   (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
   wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`
