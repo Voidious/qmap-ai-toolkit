@@ -540,6 +540,17 @@ spawn(-640, -448, 0, 90, 's1', sym=False)
                 after = [list(c) for row in ns['cols'] for c in row]
                 self.assertEqual(before, after, f'cols mutated on invalid opening {op_src}')
 
+        # Any iterable works: a one-shot generator must cut the same doorways as a list (incl. the SYM copy)
+        for sym in ('none', 'rotate', 'mirror'):
+            with self.subTest(iterable=sym):
+                prisms = []
+                for ops_src in ("[('+y', 128, 160)]", "(op for op in [('+y', 128, 160)])", "()"):
+                    ns = _load_template(sym, layout_src='', items_src='')
+                    ns['rotunda'](512, 0, 224, 0, 256, 'rot', sides=12, openings=eval(ops_src))
+                    prisms.append(ns['PRISMS'])
+                self.assertEqual(prisms[0], prisms[1])
+                self.assertNotEqual(prisms[0], prisms[2])
+
         # 2. primary=True & grammar= forwarding (including TEAM_PAIR symmetric copy)
         for sym in ('none', 'rotate', 'mirror'):
             with self.subTest(sym=sym):

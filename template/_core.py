@@ -4801,6 +4801,7 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
     doorway-split arc segment (preventing sliced focal motifs across opened quadrants); returns
     the carved bounding box."""
     assert sides >= 4 and radius >= 32 and z1 > z0
+    openings = list(openings)  # consumed more than once below, so a generator/zip() must be materialized
     _validate_rotunda_openings(openings, z0)
     r_box = _emit_rotunda_one(
         cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period,
