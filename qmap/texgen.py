@@ -78,7 +78,8 @@ def fbm(h, w, seed, base=4, octaves=4, sy=1, sx=1):
     amp, norm = 1.0, 0.0
     for o in range(octaves):
         f = base * 2 ** o
-        cy, cx = max(1, min(h, f * sy)), max(1, min(w, f * sx))
+        cy = max(1, min(int(h), int(round(f * sy))))
+        cx = max(1, min(int(w), int(round(f * sx))))
         tot += amp * vnoise(h, w, cy, cx, seed + o * 101)
         norm += amp
         amp *= 0.5

@@ -95,7 +95,8 @@ def _format_option_value(value):
 
 
 def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360,
-               strict=False, use_lit=True, tex_dirs=None, **options):
+               strict=False, strict_cameras=False, use_lit=True, tex_dirs=None, **options):
+    strict = bool(strict or strict_cameras)
     options = {k: v for k, v in {'gamma': 1, 'contrast': 1, 'lightmode': 1, 'modulate': 1, 'near': 2, **options}.items()
                if v is not None}
     cameras = camera_list(cameras)

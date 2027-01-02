@@ -367,6 +367,27 @@ class TestViewSheet(RendererFixture):
             view_sheet.make_sheet(self.path, strict_output, cameras, strict=True)
         self.assertFalse(strict_output.exists())
 
+    def test_make_sheet_accepts_strict_cameras_alias(self):
+        unsafe = [('inside', (-1, 0, 0), 0, 0)]
+        safe = [('wall', (16, 0, 0), 180, 0)]
+        strict_output = self.path.with_name('strict_alias.png')
+        with self.assertRaisesRegex(ValueError, 'UNSAFE CAMERA'):
+            view_sheet.make_sheet(self.path, strict_output, unsafe, width=32, height=32, strict_cameras=True)
+        self.assertFalse(strict_output.exists())
+
+        safe_output = self.path.with_name('strict_alias_safe.png')
+        report = view_sheet.make_sheet(self.path, safe_output, safe, width=32, height=32, strict_cameras=True)
+        self.assertTrue(safe_output.is_file())
+        self.assertNotIn('strict_cameras', report['settings'])
+        self.assertEqual(report['warnings'], [[[]]])
+
+        non_strict_output = self.path.with_name('non_strict_alias.png')
+        with contextlib.redirect_stderr(io.StringIO()):
+            report_ns = view_sheet.make_sheet(self.path, non_strict_output, unsafe,
+                                              width=32, height=32, strict_cameras=False)
+        self.assertTrue(non_strict_output.is_file())
+        self.assertEqual(report_ns['means'], [[None]])
+
     def test_json_cli_selection_and_report(self):
         cameras = self.path.with_suffix('.json')
         cameras.write_text(json.dumps([['valid', [16, 0, 0], 180, 0], ['invalid', [-1, 0, 0], 0, 0]]))

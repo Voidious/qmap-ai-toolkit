@@ -31,9 +31,20 @@ Known conservatism (false positive, not false negative):
     unchanged solid wall reports a difference even though solid wins the BSP CSG and nothing can
     reach it. That is the safe direction for a tool whose job is to refuse to certify.
 
-Usage: python3 collide_cmp.py old.map new.map [--step 8] [--game auto|q1|q2] [--path DIR]"""
+Usage: python3 collide_cmp.py old.map new.map [--step 8] [--game auto|q1|q2] [--path DIR] [--declared changes.json]
+
+Optional `--declared changes.json` audits diffs against named axis-aligned boxes: reports
+added/removed voxels per declared box and exits 0 only if every differing voxel across all
+compared classes falls inside a declared box (exit 1 if any undeclared diff exists, exit 2 on
+invalid input or budget refusal). Accepted JSON shapes:
+  - Mapping: `{"box_name": [x0, y0, z0, x1, y1, z1]}` or `{"box_name": [[x0, y0, z0], [x1, y1, z1]]}`
+    or `{"box_name": {"min": [x0, y0, z0], "max": [x1, y1, z1], "classes": ["solid", "proj"]}}`
+  - List: `[{"name": "box_name", "box": [x0, y0, z0, x1, y1, z1]}]` (or `"min"`/`"max"`).
+  `"classes"` is optional; when omitted, a declared box applies to all content classes."""
+import bisect
 from collections import Counter
 import itertools
+import json
 import math
 import os
 import pathlib
@@ -92,6 +103,10 @@ BRACE = 2                            # the one group a brush-interior walk has t
 KEY_WS = ' \t\n\r\v\f'
 MAX_SLICE = 50_000_000        # ~50 MB per 2D bool slice
 MAX_TOTAL_VOXELS = 10_000_000_000  # ~10G voxel evaluations (~25-35s); refuse legibly instead of hanging
+# Sub-rounding micro-delta floor for parallel-plane gap warnings: .map writers round curved/angled
+# coordinates to 2 decimals (round(..., 2)), producing ~0.0002-0.02u plane-distance drift between
+# adjacent curved facets that is rounding noise rather than an unresolved geometric sliver.
+MIN_PLANE_GAP = 0.05
 
 HINT_TEX = frozenset(('hint', 'hintskip'))
 # Content classes, each compared independently: (class, label, DIFFERS banner, space noun).
@@ -106,6 +121,7 @@ CLASSES = (('solid', 'collision',            'COLLISION DIFFERS',            'so
            ('slime', 'slime contents',       'SLIME CONTENTS DIFFER',        'slime volume'),
            ('lava',  'lava contents',        'LAVA CONTENTS DIFFER',         'lava volume'),
            ('ladder', 'ladder contents',     'LADDER CONTENTS DIFFER',       'ladder volume'))
+CLASS_NAMES = frozenset(k for k, *_ in CLASSES)
 LIQUIDS = ('water', 'slime', 'lava')
 
 # Quake 2 native content & surface flag bitmasks (`ericw-tools` `include/common/bspfile_q2.hh`
@@ -1083,27 +1099,133 @@ def roi_grid(comps, s):
     return specs, total, max_sl
 
 
-def compare(A, B, step, kind, label, differs, space):
-    """Voxel-compare one content class's space between the two maps.
-    Returns (differed, status, message, roi_specs) where status is 'exact', 'voxel', 'differ',
-    or 'unresolved'. Exits 2 if --step cannot be resolved within the memory/time budget."""
-    # Exact prefilter: any symmetric difference must lie inside the bbox of brushes whose geometry
-    # is not present in both maps. Cluster differing brushes into overlapping AABB components so
-    # distant changed corners don't inflate one giant ROI box across empty space between them.
-    cA, cB = Counter(b[4] for b in A), Counter(b[4] for b in B)
-    common = cA & cB
-    remA, remB = cA - common, cB - common
-    if not remA and not remB:
-        noun = 'projectile-solid' if kind == 'proj' else kind
-        return False, 'exact', f'{label} identical (all {len(A)} {noun} brush geometries identical)', []
+def _finite_number(val, ctx):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f'{ctx}: expected finite number, got {val!r}')
+    fval = float(val)
+    if not math.isfinite(fval):
+        raise ValueError(f'{ctx}: expected finite number, got {val!r}')
+    return fval
 
-    diff_brushes = [b for b in A if b[4] in remA] + [b for b in B if b[4] in remB]
-    comps = merge_boxes([(b[0], b[1]) for b in diff_brushes])
 
-    # Finest parallel-plane gap among differing brushes: warns when --step is too coarse to resolve
-    # thin cracks/slivers (e.g. a 1-unit gap between two shifted wedge planes).
-    plane_groups = {}
-    for _, _, (N, D), _, _ in diff_brushes:
+def _parse_vec3(raw, ctx):
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        raise ValueError(f'{ctx}: expected 3-element [x, y, z] coordinate list')
+    return tuple(_finite_number(v, f'{ctx}[{idx}]') for idx, v in enumerate(raw))
+
+
+def _parse_aabb(raw, ctx):
+    if isinstance(raw, (list, tuple)):
+        if len(raw) == 6 and not any(isinstance(v, (list, tuple)) for v in raw):
+            nums = [_finite_number(v, f'{ctx}[{idx}]') for idx, v in enumerate(raw)]
+            lo, hi = tuple(nums[:3]), tuple(nums[3:])
+        elif len(raw) == 2:
+            lo = _parse_vec3(raw[0], f'{ctx}[0]')
+            hi = _parse_vec3(raw[1], f'{ctx}[1]')
+        else:
+            raise ValueError(f'{ctx}: expected [x0, y0, z0, x1, y1, z1] or [[x0, y0, z0], [x1, y1, z1]]')
+    else:
+        raise ValueError(f'{ctx}: expected AABB list')
+    for axis, a, b in zip(('x', 'y', 'z'), lo, hi):
+        if not (a < b):
+            raise ValueError(f'{ctx}: min {axis} ({a:g}) must be strictly less than max {axis} ({b:g})')
+    return lo, hi
+
+
+def _parse_declared_classes(raw, ctx):
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f'{ctx}.classes: expected non-empty list of class names')
+    parsed = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or item not in CLASS_NAMES:
+            valid = ', '.join(k for k, *_ in CLASSES)
+            raise ValueError(f'{ctx}.classes[{idx}]: unknown class {item!r} (expected one of: {valid})')
+        parsed.add(item)
+    return frozenset(parsed)
+
+
+def _parse_declared_entry(name, spec, ctx):
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f'{ctx}: box name must be a non-empty string')
+    classes = None
+    if isinstance(spec, dict):
+        if 'box' in spec:
+            lo, hi = _parse_aabb(spec['box'], f'{ctx}.box')
+        elif 'aabb' in spec:
+            lo, hi = _parse_aabb(spec['aabb'], f'{ctx}.aabb')
+        elif 'min' in spec and 'max' in spec:
+            lo = _parse_vec3(spec['min'], f'{ctx}.min')
+            hi = _parse_vec3(spec['max'], f'{ctx}.max')
+            for axis, a, b in zip(('x', 'y', 'z'), lo, hi):
+                if not (a < b):
+                    raise ValueError(f'{ctx}: min {axis} ({a:g}) must be strictly less than max {axis} ({b:g})')
+        elif 'lo' in spec and 'hi' in spec:
+            lo = _parse_vec3(spec['lo'], f'{ctx}.lo')
+            hi = _parse_vec3(spec['hi'], f'{ctx}.hi')
+            for axis, a, b in zip(('x', 'y', 'z'), lo, hi):
+                if not (a < b):
+                    raise ValueError(f'{ctx}: lo {axis} ({a:g}) must be strictly less than hi {axis} ({b:g})')
+        else:
+            raise ValueError(f'{ctx}: expected "box"/"aabb" or "min"+"max" ("lo"+"hi") keys')
+        if 'classes' in spec:
+            classes = _parse_declared_classes(spec['classes'], ctx)
+    else:
+        lo, hi = _parse_aabb(spec, ctx)
+    return {'name': name, 'lo': lo, 'hi': hi, 'classes': classes}
+
+
+def load_declared(path):
+    """Load and validate named AABB change boxes from a `--declared changes.json` file."""
+    p = pathlib.Path(path)
+    try:
+        raw_text = p.read_text(encoding='utf-8')
+    except OSError as exc:
+        raise OSError(f'cannot read declared file {path}: {exc}') from exc
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f'{path}: invalid JSON: {exc}') from exc
+    boxes = []
+    if isinstance(data, dict):
+        for name, spec in data.items():
+            boxes.append(_parse_declared_entry(name, spec, f'{path}[{name!r}]'))
+    elif isinstance(data, list):
+        seen = set()
+        for idx, item in enumerate(data):
+            ctx = f'{path}[{idx}]'
+            if not isinstance(item, dict):
+                raise ValueError(f'{ctx}: expected object with "name" and box bounds')
+            if 'name' not in item:
+                raise ValueError(f'{ctx}: missing required "name" field')
+            entry = _parse_declared_entry(item['name'], item, ctx)
+            if entry['name'] in seen:
+                raise ValueError(f'{ctx}: duplicate declared box name {entry["name"]!r}')
+            seen.add(entry['name'])
+            boxes.append(entry)
+    else:
+        raise ValueError(f'{path}: expected JSON object mapping name -> box or list of named box objects')
+    return boxes
+
+
+def _filter_declared_for_class(declared, kind):
+    return [box for box in declared if box['classes'] is None or kind in box['classes']]
+
+
+def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
+    """Finest parallel-plane gap (>= min_delta) between differing brushes in the same merged ROI
+    whose AABBs overlap within the gap along the plane normal.
+
+    Scoping pairs to each merged ROI and checking AABB overlap avoids false positives between
+    distant unrelated edits, while the `min_delta` floor ignores sub-rounding micro-deltas from
+    2-decimal coordinate rounding on curved/rotated primitives.
+    """
+    extracted = []
+    for blo, bhi, (N, D), _, _ in diff_brushes:
+        lo_t = (float(blo[0]), float(blo[1]), float(blo[2]))
+        hi_t = (float(bhi[0]), float(bhi[1]), float(bhi[2]))
+        planes = []
         for n, d in zip(N, D):
             for c in n:
                 if abs(c) > 1e-6:
@@ -1111,15 +1233,93 @@ def compare(A, B, step, kind, label, differs, space):
                     break
             else:
                 continue
-            cn = (round(float(n[0] * sgn) + 0.0, 5), round(float(n[1] * sgn) + 0.0, 5), round(float(n[2] * sgn) + 0.0, 5))
-            plane_groups.setdefault(cn, []).append(float(d * sgn))
+            cn = (
+                round(float(n[0] * sgn) + 0.0, 5),
+                round(float(n[1] * sgn) + 0.0, 5),
+                round(float(n[2] * sgn) + 0.0, 5),
+            )
+            planes.append((cn, float(d * sgn)))
+        extracted.append((lo_t, hi_t, planes))
+
     min_gap = None
-    for ds in plane_groups.values():
-        ds = sorted(ds)
-        for a_, b_ in zip(ds, ds[1:]):
-            g_ = b_ - a_
-            if g_ > 1e-4 and (min_gap is None or g_ < min_gap):
-                min_gap = g_
+    floor = min_delta - 1e-9
+    for rlo, rhi in comps:
+        plane_groups = {}
+        for lo_t, hi_t, planes in extracted:
+            if (hi_t[0] >= rlo[0] - 1e-6 and lo_t[0] <= rhi[0] + 1e-6 and
+                    hi_t[1] >= rlo[1] - 1e-6 and lo_t[1] <= rhi[1] + 1e-6 and
+                    hi_t[2] >= rlo[2] - 1e-6 and lo_t[2] <= rhi[2] + 1e-6):
+                for cn, cd in planes:
+                    plane_groups.setdefault(cn, []).append((cd, lo_t, hi_t))
+        for cn, items in plane_groups.items():
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda it: it[0])
+            ds = [it[0] for it in items]
+            ax, ay, az = abs(cn[0]), abs(cn[1]), abs(cn[2])
+            n_items = len(items)
+            for i in range(n_items):
+                di, loi, hii = items[i]
+                j = bisect.bisect_left(ds, di + floor)
+                while j < n_items:
+                    dj, loj, hij = items[j]
+                    g = dj - di
+                    if min_gap is not None and g >= min_gap:
+                        break
+                    if g >= floor:
+                        mx = g * ax + 1e-6
+                        my = g * ay + 1e-6
+                        mz = g * az + 1e-6
+                        if (hii[0] >= loj[0] - mx and hij[0] >= loi[0] - mx and
+                                hii[1] >= loj[1] - my and hij[1] >= loi[1] - my and
+                                hii[2] >= loj[2] - mz and hij[2] >= loi[2] - mz):
+                            min_gap = g
+                            break
+                    j += 1
+    return min_gap
+
+
+def compare(A, B, step, kind, label, differs, space, *, declared=None, audit_out=None):
+    """Voxel-compare one content class's space between the two maps.
+    Returns (differed, status, message, roi_specs) where status is 'exact', 'voxel', 'declared',
+    'differ', or 'unresolved'. Exits 2 if --step cannot be resolved within the memory/time budget.
+
+    When `declared` is provided (list of boxes from `load_declared()`), reports added/removed
+    voxels per applicable box and marks `differed=False, status='declared'` when every differing
+    voxel falls inside at least one declared box (or `differed=True, status='differ'` otherwise).
+    """
+    class_boxes = _filter_declared_for_class(declared, kind) if declared is not None else None
+
+    def _record_zero_audit():
+        if audit_out is not None and class_boxes is not None:
+            audit_out.clear()
+            audit_out.update({
+                'total_added': 0,
+                'total_removed': 0,
+                'undeclared_added': 0,
+                'undeclared_removed': 0,
+                'undeclared_samples': [],
+                'boxes': {box['name']: {'added': 0, 'removed': 0} for box in class_boxes},
+            })
+
+    # Exact prefilter: any symmetric difference must lie inside the bbox of brushes whose geometry
+    # is not present in both maps. Cluster differing brushes into overlapping AABB components so
+    # distant changed corners don't inflate one giant ROI box across empty space between them.
+    cA, cB = Counter(b[4] for b in A), Counter(b[4] for b in B)
+    common = cA & cB
+    remA, remB = cA - common, cB - common
+    if not remA and not remB:
+        _record_zero_audit()
+        noun = 'projectile-solid' if kind == 'proj' else kind
+        return False, 'exact', f'{label} identical (all {len(A)} {noun} brush geometries identical)', []
+
+    diff_brushes = [b for b in A if b[4] in remA] + [b for b in B if b[4] in remB]
+    comps = merge_boxes([(b[0], b[1]) for b in diff_brushes])
+
+    # Finest parallel-plane gap among differing brushes within the same merged ROI / overlapping
+    # AABBs (ignoring sub-rounding micro-deltas < MIN_PLANE_GAP): warns when --step is too coarse
+    # to resolve real thin cracks/slivers (e.g. a 1-unit gap between two shifted wedge planes).
+    min_gap = _min_parallel_plane_gap(diff_brushes, comps)
     rec = min_gap / 2.0 if min_gap is not None else None
     gap_s = f'{min_gap:g}' if min_gap is not None else None
     unit = ('unit' if gap_s == '1' else 'units') if gap_s is not None else None
@@ -1197,6 +1397,12 @@ def compare(A, B, step, kind, label, differs, space):
     hiB = np.array([b[1] for b in B]) if B else np.empty((0, 3))
 
     total_diff, sample_pts, shapes, seen_boxes = 0, [], [], []
+    total_added, total_removed = 0, 0
+    undeclared_added, undeclared_removed = 0, 0
+    undeclared_samples = []
+    box_added = [0] * len(class_boxes) if class_boxes is not None else None
+    box_removed = [0] * len(class_boxes) if class_boxes is not None else None
+
     for ilo, ihi, lo, hi, nx, ny, nz in roi_specs:
         shapes.append((nx, ny, nz))
         # Mask cells already covered by an earlier ROI on the shared integer lattice so
@@ -1213,24 +1419,117 @@ def compare(A, B, step, kind, label, differs, space):
         seen_boxes.append((ilo, ihi))
         subA = [A[i] for i in np.flatnonzero(np.all((hiA > lo - 1e-6) & (loA < hi + 1e-6), axis=1))] if A else []
         subB = [B[i] for i in np.flatnonzero(np.all((hiB > lo - 1e-6) & (loB < hi + 1e-6), axis=1))] if B else []
+
+        roi_boxes = []
+        if class_boxes:
+            for b_idx, box in enumerate(class_boxes):
+                blo, bhi = box['lo'], box['hi']
+                if bhi[2] < lo[2] - 1e-4 or blo[2] > hi[2] + 1e-4:
+                    continue
+                bx0 = max(0, int(np.ceil((blo[0] - lo[0] - 1e-4) / step - 0.5)))
+                bx1 = min(nx, int(np.floor((bhi[0] - lo[0] + 1e-4) / step - 0.5)) + 1)
+                by0 = max(0, int(np.ceil((blo[1] - lo[1] - 1e-4) / step - 0.5)))
+                by1 = min(ny, int(np.floor((bhi[1] - lo[1] + 1e-4) / step - 0.5)) + 1)
+                if bx0 < bx1 and by0 < by1:
+                    roi_boxes.append((b_idx, blo[2], bhi[2], bx0, bx1, by0, by1))
+        covered = None
+
         for iz in range(nz):
             zc = lo[2] + (iz + 0.5) * step
-            diff = vox_slice(subA, lo, nx, ny, zc) ^ vox_slice(subB, lo, nx, ny, zc)
+            a_sl = vox_slice(subA, lo, nx, ny, zc)
+            b_sl = vox_slice(subB, lo, nx, ny, zc)
+            diff = a_sl ^ b_sl
             if diff.any():
                 for ox0, ox1, oy0, oy1, oz0, oz1 in overlaps:
                     if oz0 <= iz < oz1:
                         diff[ox0:ox1, oy0:oy1] = False
                 if diff.any():
-                    idx = np.argwhere(diff)
-                    total_diff += len(idx)
-                    for ix, iy in idx[:max(0, 5 - len(sample_pts))]:
-                        sample_pts.append((float(lo[0] + (ix + 0.5) * step), float(lo[1] + (iy + 0.5) * step), float(zc)))
+                    if class_boxes is None:
+                        idx = np.argwhere(diff)
+                        total_diff += len(idx)
+                        for ix, iy in idx[:max(0, 5 - len(sample_pts))]:
+                            sample_pts.append((float(lo[0] + (ix + 0.5) * step), float(lo[1] + (iy + 0.5) * step), float(zc)))
+                    else:
+                        added = diff & b_sl
+                        removed = diff & a_sl
+                        n_add = int(added.sum())
+                        n_rem = int(removed.sum())
+                        total_added += n_add
+                        total_removed += n_rem
+                        total_diff += n_add + n_rem
+                        active_boxes = [
+                            rb for rb in roi_boxes
+                            if rb[1] - 1e-4 <= zc <= rb[2] + 1e-4
+                        ]
+                        if active_boxes:
+                            if covered is None:
+                                covered = np.zeros((nx, ny), bool)
+                            else:
+                                covered.fill(False)
+                            for b_idx, _, _, bx0, bx1, by0, by1 in active_boxes:
+                                box_added[b_idx] += int(added[bx0:bx1, by0:by1].sum())
+                                box_removed[b_idx] += int(removed[bx0:bx1, by0:by1].sum())
+                                covered[bx0:bx1, by0:by1] = True
+                            undec_add = added & ~covered
+                            undec_rem = removed & ~covered
+                        else:
+                            undec_add = added
+                            undec_rem = removed
+                        ua = int(undec_add.sum())
+                        ur = int(undec_rem.sum())
+                        undeclared_added += ua
+                        undeclared_removed += ur
+                        if (ua or ur) and len(undeclared_samples) < 5:
+                            uidx = np.argwhere(undec_add | undec_rem)
+                            for ix, iy in uidx[:max(0, 5 - len(undeclared_samples))]:
+                                undeclared_samples.append(
+                                    (float(lo[0] + (ix + 0.5) * step), float(lo[1] + (iy + 0.5) * step), float(zc))
+                                )
 
     if total_diff:
         caveat = f'; features down to {gap_s} {unit} not examined' if under_resolved else ''
-        return (True, 'differ',
-                f'{differs}: {total_diff} voxels (step={step:g}, {len(roi_specs)} ROI(s){caveat}), e.g. {sample_pts}',
-                roi_specs)
+        if class_boxes is None:
+            return (True, 'differ',
+                    f'{differs}: {total_diff} voxels (step={step:g}, {len(roi_specs)} ROI(s){caveat}), e.g. {sample_pts}',
+                    roi_specs)
+        undeclared_total = undeclared_added + undeclared_removed
+        if audit_out is not None:
+            audit_out.clear()
+            audit_out.update({
+                'total_added': total_added,
+                'total_removed': total_removed,
+                'undeclared_added': undeclared_added,
+                'undeclared_removed': undeclared_removed,
+                'undeclared_samples': list(undeclared_samples),
+                'boxes': {
+                    box['name']: {'added': box_added[idx], 'removed': box_removed[idx]}
+                    for idx, box in enumerate(class_boxes)
+                },
+            })
+        if undeclared_total == 0:
+            lines = [
+                f'{differs} (all declared): {total_diff} voxels '
+                f'(+{total_added}/-{total_removed}, step={step:g}, {len(roi_specs)} ROI(s){caveat})'
+            ]
+        else:
+            lines = [
+                f'{differs}: {total_diff} voxels '
+                f'(+{total_added}/-{total_removed}, step={step:g}, {len(roi_specs)} ROI(s), '
+                f'{undeclared_total} undeclared{caveat})'
+            ]
+        for idx, box in enumerate(class_boxes):
+            a_cnt, r_cnt = box_added[idx], box_removed[idx]
+            lines.append(f'  declared [{box["name"]}]: +{a_cnt}/-{r_cnt} voxels ({a_cnt + r_cnt} total)')
+        if undeclared_total == 0:
+            lines.append('  undeclared: 0 voxels')
+            return False, 'declared', '\n'.join(lines), roi_specs
+        lines.append(
+            f'  UNDECLARED: {undeclared_total} voxels (+{undeclared_added}/-{undeclared_removed}), '
+            f'e.g. {undeclared_samples}'
+        )
+        return True, 'differ', '\n'.join(lines), roi_specs
+
+    _record_zero_audit()
     if under_resolved:
         out_tail = f'rerun with --step {rec:g}' if rec_fits else f'resolving at --step {rec:g} exceeds budget, compare a narrower pair'
         return (False, 'unresolved',
@@ -1248,9 +1547,10 @@ def main():
     step = 8.0
     game = 'auto'
     search_paths = []
+    declared_path = None
     pos = []
     i = 0
-    usage = 'usage: collide_cmp.py old.map new.map [--step N] [--game auto|q1|q2] [--path DIR]'
+    usage = 'usage: collide_cmp.py old.map new.map [--step N] [--game auto|q1|q2] [--path DIR] [--declared changes.json]'
     while i < len(args):
         tok = args[i]
         if tok in ('-h', '--help'):
@@ -1288,6 +1588,18 @@ def main():
                 sys.exit(2)
             search_paths.append(args[i + 1])
             i += 2
+        elif tok == '--declared':
+            if i + 1 >= len(args):
+                print(usage, file=sys.stderr)
+                sys.exit(2)
+            declared_path = args[i + 1]
+            i += 2
+        elif tok.startswith('--declared='):
+            declared_path = tok.split('=', 1)[1]
+            if not declared_path:
+                print(usage, file=sys.stderr)
+                sys.exit(2)
+            i += 1
         elif tok.startswith('-'):
             print(f'unknown option: {tok}\n{usage}', file=sys.stderr)
             sys.exit(2)
@@ -1300,6 +1612,7 @@ def main():
 
     pA, pB = pos[0], pos[1]
     try:
+        declared = load_declared(declared_path) if declared_path is not None else None
         if game == 'auto':
             gA, gB = detect_map_game(_read_map_text(pA)), detect_map_game(_read_map_text(pB))
             resolved_game = 'q2' if (gA == 'q2' or gB == 'q2') else 'q1'
@@ -1329,43 +1642,61 @@ def main():
         print('liquid brushes (not solid, each class compared separately): ' + ', '.join(liq), flush=True)
 
     differed = False
+    any_declared_reported = False
+    any_unresolved = False
     ok_extra = []
     solid_res = None
     for kind, label, banner, space in CLASSES:
         if kind not in ('solid', 'proj') and not A[kind] and not B[kind]:
             continue
         # proj is always a subset of solid (WORLD_ENTITY_TYPES). When the clip/sky brushes excluded
-        # from proj are geometry-identical between both maps and never intersect solid's diff ROIs,
-        # proj's voxel comparison is mathematically identical to solid's -- skip re-voxelizing.
+        # from proj are geometry-identical between both maps and never intersect solid's diff ROIs
+        # (and declared-box applicability matches solid), proj's voxel comparison is mathematically
+        # identical to solid's -- skip re-voxelizing.
         if kind == 'proj' and solid_res is not None:
             pA_ids, pB_ids = {id(b) for b in A['proj']}, {id(b) for b in B['proj']}
             exA = [b for b in A['solid'] if id(b) not in pA_ids]
             exB = [b for b in B['solid'] if id(b) not in pB_ids]
             s_diff, s_status, s_line, s_rois = solid_res
-            if (Counter(b[4] for b in exA) == Counter(b[4] for b in exB) and
+            same_declared = (
+                declared is None
+                or _filter_declared_for_class(declared, 'proj') == _filter_declared_for_class(declared, 'solid')
+            )
+            if (same_declared and
+                    Counter(b[4] for b in exA) == Counter(b[4] for b in exB) and
                     not any(bool(np.all(b[1] > lo - 1e-6) and np.all(b[0] < hi + 1e-6))
                             for b in exA + exB for _, _, lo, hi, *_ in s_rois)):
                 diff, status = s_diff, s_status
-                line = (s_line.replace('COLLISION DIFFERS', banner, 1) if status == 'differ' else
+                line = (s_line.replace('COLLISION DIFFERS', banner, 1) if status in ('differ', 'declared') else
                         s_line.replace('collision:', f'{label}:', 1) if status == 'unresolved' else s_line)
                 differed |= diff
-                if status in ('differ', 'unresolved'):
+                if status == 'declared':
+                    any_declared_reported = True
+                elif status == 'unresolved':
+                    any_unresolved = True
+                if status in ('differ', 'unresolved', 'declared'):
                     print(line, flush=True)
                 else:
                     tag = 'voxel-identical' if status == 'voxel' else f'{len(A[kind])} identical'
                     ok_extra.append(f'{label} ({tag})')
                 continue
-        diff, status, line, rois = compare(A[kind], B[kind], step, kind, label, banner, space)
+        diff, status, line, rois = compare(A[kind], B[kind], step, kind, label, banner, space, declared=declared)
         if kind == 'solid':
             solid_res = (diff, status, line, rois)
         differed |= diff
-        if kind == 'solid' or status in ('differ', 'unresolved'):
+        if status == 'declared':
+            any_declared_reported = True
+        elif status == 'unresolved':
+            any_unresolved = True
+        if kind == 'solid' or status in ('differ', 'unresolved', 'declared'):
             print(line, flush=True)
         else:
             tag = 'voxel-identical' if status == 'voxel' else f'{len(A[kind])} identical'
             ok_extra.append(f'{label} ({tag})')
     if ok_extra:
         print('hull-0/contents identical: ' + ', '.join(ok_extra), flush=True)
+    if declared is not None and not differed and not any_declared_reported and not any_unresolved:
+        print(f'declared audit ({len(declared)} box(es)): 0 diff voxels (0 undeclared)', flush=True)
     if differed:
         sys.exit(1)
 
