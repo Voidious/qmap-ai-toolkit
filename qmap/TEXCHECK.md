@@ -229,7 +229,7 @@ Rec.601 lightmap luminance scale as `dark-floor`:
   both Q1 `-minlight 5` at `3.0` and Q2 `-minlight 0.04` at `5.0`), the count and
   wall-area share of substantial near-black vertical walls (`area >= 4096 u^2`,
   height `>= 48u`, lightmap `p90 <= 6`), and up to 5 darkest wall faces. When
-  broadly under-lit walls are detected (`dark_area_share >= 5%` or `p25 < threshold`),
+  broadly under-lit walls are detected (`dark_area_share >= 5%`),
   CLI prints an `ADVISORY dark-wall:` line naming the worst faces without failing
   `--strict`.
 - **Opt-in strict threshold (`--wall-dark-threshold N`)**: emit `dark-wall`

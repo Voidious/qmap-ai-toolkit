@@ -1604,7 +1604,7 @@ def wall_lighting_checks(bsp, faces, *, threshold=None, min_area=DEFAULT_WALL_MI
                 dark_share=rec['dark_share'],
                 threshold=eff_threshold,
             ))
-    advisory = bool(dark_records) and (dark_area_share >= 0.05 or p25 < eff_threshold)
+    advisory = bool(dark_records) and dark_area_share >= 0.05
     summary = {
         'faces': face_count,
         'luxels': int(len(cat)),

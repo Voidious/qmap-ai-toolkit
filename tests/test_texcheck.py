@@ -2052,6 +2052,49 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertEqual(rep_lit['wall_lighting']['dark_faces'], 0)
             self.assertGreater(rep_lit['wall_lighting']['p50'], 50.0)
 
+            # Low p25 from dark small trim/risers plus a single <5% dark wall face must NOT trigger advisory
+            big_lit_lm = bytes([96, 96, 96] * (33 * 17))
+            small_dark_lm = bytes([5, 5, 5] * (5 * 5))
+            trim_strip_lm = bytes([5, 5, 5] * (33 * 2))
+            off_lit = len(floor_lm)
+            off_small = off_lit + len(big_lit_lm)
+            off_trim = off_small + len(small_dark_lm)
+            big_lit_face = {
+                'verts': [(0.0, 0.0, 0.0), (0.0, 512.0, 0.0), (0.0, 512.0, 256.0), (0.0, 0.0, 256.0)],
+                'normal': (1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_lit,
+            }
+            small_dark_face = {
+                'verts': [(128.0, 0.0, 0.0), (128.0, 64.0, 0.0), (128.0, 64.0, 64.0), (128.0, 0.0, 64.0)],
+                'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_small,
+            }
+            trim_faces = tuple(
+                {
+                    'verts': [(64.0 + i * 16.0, 0.0, 0.0), (64.0 + i * 16.0, 512.0, 0.0),
+                              (64.0 + i * 16.0, 512.0, 16.0), (64.0 + i * 16.0, 0.0, 16.0)],
+                    'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                    'texture': 'custom/wall', 'styles': (0, 255, 255, 255), 'lightofs': off_trim,
+                }
+                for i in range(3)
+            )
+            bsp_low_p25 = _write_q2_test_bsp(
+                root / 'low_p25_wall.bsp',
+                lighting=floor_lm + big_lit_lm + small_dark_lm + trim_strip_lm,
+                extra_faces=(big_lit_face, small_dark_face, *trim_faces),
+            )
+            rep_low_p25 = texcheck.audit(bsp_low_p25, search_paths=[root])
+            wl_p25 = rep_low_p25['wall_lighting']
+            self.assertLessEqual(wl_p25['p25'], 6.0)
+            self.assertEqual(wl_p25['dark_faces'], 1)
+            self.assertLess(wl_p25['dark_area_share'], 0.05)
+            self.assertFalse(wl_p25['advisory'])
+            buf_p25 = io.StringIO()
+            with contextlib.redirect_stdout(buf_p25):
+                rc_p25 = texcheck.main([str(bsp_low_p25), '--path', str(root), '--strict'])
+            self.assertEqual(rc_p25, 0)
+            self.assertNotIn('ADVISORY dark-wall:', buf_p25.getvalue())
+
             # Invalid --wall-dark-threshold rejected with exit code 2
             with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
                 texcheck.main([str(bsp_dark_wall), '--path', str(root), '--wall-dark-threshold', '-1'])
