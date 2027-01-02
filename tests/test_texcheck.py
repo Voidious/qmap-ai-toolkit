@@ -616,16 +616,14 @@ class TestTemplateAnchors(unittest.TestCase):
                 'cw_medallion': (128, 128),
             })
             # Map with 128x96 sliced lift, 128x128 integer lift, 160x128 plain stone floor,
-            # and 128x96 bordered inlay medallion (medallion on top face only, plain sides).
-            medallion_faces = box_faces(256, 0, -16, 384, 96, 0, 'cw_floor')
-            medallion_faces[-1] = medallion_faces[-1].replace(' cw_floor ', ' cw_medallion ')
+            # and 128x96 bordered inlay medallion (including 16u vertical slab sides).
             bad_map = td / 'canal_bad.map'
             bad_map.write_text(
                 entity_block(
                     'worldspawn',
                     brush_block(box_faces(0, 0, -16, 160, 128, 0, 'cw_floor')),
                     brush_block(box_faces(256, 0, -32, 384, 96, -16, 'cw_floor')),
-                    brush_block(medallion_faces),
+                    brush_block(box_faces(256, 0, -16, 384, 96, 0, 'cw_medallion')),
                     extra_epairs=f'"wad" "{wad.name}"\n',
                 )
                 + entity_block('func_plat', brush_block(box_faces(0, 0, 16, 128, 96, 32, 'cw_lift')))
@@ -1884,6 +1882,48 @@ class TestQuake2Texcheck(unittest.TestCase):
             res_q2_bad = texcheck.panel_tile_checks([frag_a, frag_b, thin_rim], decals=bad_decals)
             self.assertEqual(len(res_q2_bad), 1, res_q2_bad)
             self.assertEqual(len(res_q2_bad[0]['faces']), 2)
+
+            # 7. --panel-texture skips <= 16u non-horizontal slab/lift edges, keeps > 16u split
+            #    vertical panels intact, and never skips narrow JSON-declared decals.
+            slab_rim = texcheck.Face(
+                'model *0 face 20', 'cw_lift',
+                np.array([[0.0, 0.0, 0.0], [128.0, 0.0, 0.0], [128.0, 0.0, 16.0], [0.0, 0.0, 16.0]]),
+                np.array([0.0, -1.0, 0.0]),
+                np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 0.0]), period=(64, 64),
+            )
+            self.assertEqual(texcheck.panel_tile_checks([slab_rim], patterns=('cw_lift',)), [])
+            # A 96x96 cropped vertical panel split by qbsp into a 16u strip + 80u strip must merge
+            # before the 16u short-side check so it is still audited via --panel-texture.
+            split_16 = texcheck.Face(
+                'model *0 face 21', 'fl_rel_sluice',
+                np.array([[0.0, 0.0, 64.0], [0.0, 16.0, 64.0], [0.0, 16.0, 160.0], [0.0, 0.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(128, 128),
+            )
+            split_80 = texcheck.Face(
+                'model *0 face 22', 'fl_rel_sluice',
+                np.array([[0.0, 16.0, 64.0], [0.0, 96.0, 64.0], [0.0, 96.0, 160.0], [0.0, 16.0, 160.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 160.0]), period=(128, 128),
+            )
+            res_split = texcheck.panel_tile_checks([split_16, split_80], patterns=('fl_rel_*',))
+            self.assertEqual(len(res_split), 1, res_split)
+            self.assertAlmostEqual(res_split[0]['u_tiles'], 0.75, places=3)
+            # A narrow 16x64 JSON-declared decal is still audited at any size.
+            narrow_decal_face = texcheck.Face(
+                'model *0 face 23', 'fl_banner',
+                np.array([[0.0, 0.0, 64.0], [0.0, 16.0, 64.0], [0.0, 16.0, 128.0], [0.0, 0.0, 128.0]]),
+                np.array([1.0, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]),
+                np.array([0.0, 128.0]), period=(64, 64),
+            )
+            res_narrow_json = texcheck.panel_tile_checks(
+                [narrow_decal_face], decals=[[-4, 0, 64, 0, 16, 128, 'fl_banner', 64]],
+            )
+            self.assertEqual(len(res_narrow_json), 1, res_narrow_json)
 
     def test_blockout_stand_and_pad_are_64x64_and_pass_strict_inlay_audit(self):
         import subprocess

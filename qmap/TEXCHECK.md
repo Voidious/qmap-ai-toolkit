@@ -42,7 +42,7 @@ the existing build/check exit-code conventions.
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide Q1 `*` or Q2 `SURF_WARP` portal whose projected world-U center is not 32 modulo 64. |
-| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` floor/ceiling surface or vertical `panel()` decal from companion `<NAME>.json` (`inlays`/`decals`, checking integer tile span, `(0, 0) mod (w, h)` UV origin alignment, and `panel()` `tex_px` vs actual texture width; opt out plain repeating inlays with `inlay(..., seamless=True)`), or opt-in `--panel-texture GLOB` surface (horizontal, vertical, or angled) whose projected UV span is not an integer multiple of its texture period. |
+| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` floor/ceiling surface or vertical `panel()` decal from companion `<NAME>.json` (`inlays`/`decals`, checking integer tile span, `(0, 0) mod (w, h)` UV origin alignment, and `panel()` `tex_px` vs actual texture width; opt out plain repeating inlays with `inlay(..., seamless=True)`), or opt-in `--panel-texture GLOB` surface (horizontal, vertical, or angled; non-horizontal glob matches skip thin `<= 16u` slab/lift rim faces) whose projected UV span is not an integer multiple of its texture period. |
 | `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
 | `missing-wad` | A Q1 source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied Q1 WAD set or Q2 `textures/` tree, or a compiled face without texture pixels/dimensions. |
@@ -128,7 +128,9 @@ declared in the companion `<NAME>.json` (`inlays`), and any vertical `panel()` w
 declared in `<NAME>.json` (`decals`, auto-discovered beside the `.map`/`.bsp` or passed via
 `--json`, checking integer tile multiples, `(0, 0) mod (w, h)` UV origin alignment, and
 whether `panel()`'s `tex_px` matches the actual texture width in the WAD or Q2 PNG) by default —
-plus any additional surfaces (horizontal, vertical, or angled) matching repeatable
+plus any additional surfaces (horizontal, vertical, or angled; non-horizontal `--panel-texture`
+glob matches skip thin `<= 16u` edge faces such as lift-deck or medallion-slab rims, while
+JSON-declared `decals` are audited at any size) matching repeatable
 `--panel-texture GLOB` — catching bordered lift decks, medallions, or wall plaques sliced
 mid-tile, cropped by a wrong `tex_px`, or shifted off-center (e.g. a `128×96` lift using a
 `64×64` bordered deck at `2.0 × 1.5`, a `128×128` medallion placed on a `96×96` `inlay()`, or

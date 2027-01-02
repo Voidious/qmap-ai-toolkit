@@ -793,7 +793,8 @@ def _load_companion_json(path, map_path, bsp_path, json_path=None):
 def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals=()):
     """Detect non-integer texture tiling (and off-origin UVs / `tex_px` width mismatch) on
     `func_plat` top faces, auto-discovered generator `inlays` and vertical `panel()` `decals`,
-    and opt-in `--panel-texture` panels/inlays of any orientation."""
+    and opt-in `--panel-texture` panels/inlays of any orientation (skipping non-horizontal
+    `--panel-texture` glob matches whose short side is `<= 16u`, such as slab/lift rims)."""
     norm_inlays = _normalize_inlays(inlays)
     norm_decals = _normalize_decals(decals)
     groups = defaultdict(list)
@@ -851,7 +852,21 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=(), decals
                         remaining.remove(neighbour)
                         component.append(group[neighbour][0])
                         pending.append(neighbour)
-            uv = component[0].uv(np.vstack([face.vertices for face in component]))
+            pts = np.vstack([face.vertices for face in component])
+            if kind == 'panel' and not from_json:
+                n = np.asarray(component[0].normal, dtype=float)
+                n_len = float(np.linalg.norm(n))
+                if n_len > EPSILON:
+                    n = n / n_len
+                horiz_len = math.hypot(float(n[0]), float(n[1]))
+                if horiz_len > EPSILON:
+                    h_axis = np.array([-float(n[1]) / horiz_len, float(n[0]) / horiz_len, 0.0], dtype=float)
+                    v_axis = np.cross(n, h_axis)
+                    h_span = float(np.ptp(pts @ h_axis))
+                    v_span = float(np.ptp(pts @ v_axis))
+                    if min(h_span, v_span) <= 16.0 + EPSILON:
+                        continue
+            uv = component[0].uv(pts)
             u_min = float(uv[:, 0].min())
             v_min = float(uv[:, 1].min())
             u_span = float(np.ptp(uv[:, 0]))
