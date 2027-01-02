@@ -530,6 +530,8 @@ spawn(-640, -448, 0, 90, 's1', sym=False)
             "('+y', 128)",
             "('+y', 128, 0, 160, 99)",
             "('+z', 128, 160)",
+            "('+y', 128, 256, 384)",   # entirely above z1
+            "('+y', 128, -160, 0)",    # entirely below z0
         ]
         for op_src in bad_ops:
             with self.subTest(op=op_src):
@@ -539,6 +541,18 @@ spawn(-640, -448, 0, 90, 's1', sym=False)
                     ns['rotunda'](0, 0, 224, 0, 256, 'rot', sides=12, openings=[eval(op_src)], sym=False)
                 after = [list(c) for row in ns['cols'] for c in row]
                 self.assertEqual(before, after, f'cols mutated on invalid opening {op_src}')
+
+        # Elevated room: passing height-above-z0 as a 4-tuple outside [z0, z1] must raise
+        ns_elev = _load_template('none', layout_src='', items_src='')
+        before_elev = [list(c) for row in ns_elev['cols'] for c in row]
+        with self.assertRaises(ValueError):
+            ns_elev['rotunda'](0, 0, 224, 256, 576, 'rot', sides=12, openings=[('+y', 128, 0, 160)], sym=False)
+        self.assertEqual(before_elev, [list(c) for row in ns_elev['cols'] for c in row])
+
+        # Openings that extend past z0 or z1 while still overlapping (z0, z1) remain valid
+        ns_ov = _load_template('none', layout_src='', items_src='')
+        ns_ov['rotunda'](0, 0, 224, 256, 576, 'rot', sides=12, openings=[('+y', 128, 200, 640)], sym=False)
+        self.assertGreater(len(ns_ov['PRISMS']), 0)
 
         # Any iterable works: a one-shot generator must cut the same doorways as a list (incl. the SYM copy)
         for sym in ('none', 'rotate', 'mirror'):

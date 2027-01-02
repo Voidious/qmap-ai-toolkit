@@ -4478,7 +4478,7 @@ def _opening_angle(spec):
     return float(spec)
 
 
-def _validate_rotunda_openings(openings, z0):
+def _validate_rotunda_openings(openings, z0, z1):
     norm_ops = []
     for op in openings:
         if not isinstance(op, (tuple, list)) or len(op) not in (3, 4):
@@ -4501,6 +4501,11 @@ def _validate_rotunda_openings(openings, z0):
             raise ValueError(
                 f'rotunda(): opening {op!r} requires z_top > z_lo '
                 f'(got z_lo={z_lo_op!r}, z_top={z_top!r})'
+            )
+        if float(z_top) <= z0 or float(z_lo_op) >= z1:
+            raise ValueError(
+                f'rotunda(): opening {op!r} lies outside the room z0={z0}..z1={z1} and would cut nothing '
+                f'(z_lo and z_top are absolute world Z, not heights above z0)'
             )
         norm_ops.append((ang_deg, float(width), float(z_lo_op), float(z_top)))
     return norm_ops
@@ -4611,7 +4616,7 @@ def _rotunda_arc_uv(u_a, u_b, perim, arcs, fit_u, u_period):
 
 def _emit_rotunda_one(cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period,
                       primary=False, grammar=None, per_arc_u=False, _warn_slivers=True):
-    norm_ops = _validate_rotunda_openings(openings, z0)
+    norm_ops = _validate_rotunda_openings(openings, z0, z1)
     x0 = int(math.floor((cx - radius) / C)) * C
     x1 = int(math.ceil((cx + radius) / C)) * C
     y0 = int(math.floor((cy - radius) / C)) * C
@@ -4795,14 +4800,14 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
     Carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
     perimeter wedges so nothing leaks or creates hollow cavities behind the curved wall.
     `openings`: iterable of (side_or_angle, width, z_top) or (side_or_angle, width, z_lo, z_top)
-    doorway cuts through the curved wall (e.g. ('+y', 128, 160)); validates `width > 0` and
-    `z_top > z_lo`. Forwards `primary=` and `grammar=` to the underlying `carve()` call (including
+    doorway cuts through the curved wall (e.g. ('+y', 128, 160)); validates `width > 0`,
+    `z_top > z_lo`, and vertical overlap with `[z0, z1]`. Forwards `primary=` and `grammar=` to the underlying `carve()` call (including
     the `TEAM_PAIR` symmetric copy). Pass `per_arc_u=True` to fit/center UVs independently per
     doorway-split arc segment (preventing sliced focal motifs across opened quadrants); returns
     the carved bounding box."""
     assert sides >= 4 and radius >= 32 and z1 > z0
     openings = list(openings)  # consumed more than once below, so a generator/zip() must be materialized
-    _validate_rotunda_openings(openings, z0)
+    _validate_rotunda_openings(openings, z0, z1)
     r_box = _emit_rotunda_one(
         cx, cy, radius, z0, z1, th, sides, angle0, openings, sky, strip, fit_u, u_period,
         primary=primary, grammar=grammar, per_arc_u=per_arc_u, _warn_slivers=True,
