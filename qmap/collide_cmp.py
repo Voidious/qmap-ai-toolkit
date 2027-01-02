@@ -1404,17 +1404,32 @@ def _format_step_recommendation(comps, rec):
     return True, None
 
 
+def _floor_step_str(val, sig=6):
+    """Format positive `val` with up to `sig` significant digits, rounded down so `float(s) <= val`."""
+    s = f'{val:.{sig}g}'
+    if float(s) <= val:
+        return s
+    exp = math.floor(math.log10(val)) - (sig - 1)
+    scale = 10.0 ** (-exp)
+    n = math.floor(val * scale)
+    while n > 1 and float(f'{n / scale:.{sig}g}') > val:
+        n -= 1
+    return f'{n / scale:.{sig}g}'
+
+
 def _declared_step_advice(comps, ugap):
     """Recommend a step for `--declared` certification: prefer `ugap / 2`, falling back to `ugap`
-    itself when `ugap / 2` exceeds the voxel/slice budget (since certification uses strict `<`)."""
-    half = ugap / 2.0
-    half_fits, _ = _format_step_recommendation(comps, half)
+    itself when `ugap / 2` exceeds the voxel/slice budget (since certification uses strict `<`).
+    Suggested values are rounded down so the printed `--step` never exceeds the real gap."""
+    half_s = _floor_step_str(ugap / 2.0)
+    half_fits, _ = _format_step_recommendation(comps, float(half_s))
     if half_fits:
-        return f'rerun with --step {half:g} or extend the declared box'
-    gap_fits, gap_over = _format_step_recommendation(comps, ugap)
+        return f'rerun with --step {half_s} or extend the declared box'
+    gap_s = _floor_step_str(ugap)
+    gap_fits, gap_over = _format_step_recommendation(comps, float(gap_s))
     if gap_fits:
-        return f'rerun with --step {ugap:g} or extend the declared box'
-    return f'resolving at --step {ugap:g} needs {gap_over}; extend the declared box or compare a narrower pair'
+        return f'rerun with --step {gap_s} or extend the declared box'
+    return f'resolving at --step {gap_s} needs {gap_over}; extend the declared box or compare a narrower pair'
 
 
 def _min_parallel_plane_gap(diff_brushes, comps, *, min_delta=MIN_PLANE_GAP):
